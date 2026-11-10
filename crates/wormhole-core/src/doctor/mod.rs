@@ -12,36 +12,27 @@ use core::fmt;
 pub enum Probe {
     UserNamespaces,
     MaxUserNamespaces,
-    SubIdRanges,
-    Landlock,
-    Overlayfs,
+    ConfinedPaths,
     CgroupDelegation,
     Reflink,
-    UidMapOverlap,
 }
 
 impl Probe {
-    pub const ALL: [Probe; 8] = [
+    pub const ALL: [Probe; 5] = [
         Probe::UserNamespaces,
         Probe::MaxUserNamespaces,
-        Probe::SubIdRanges,
-        Probe::Landlock,
-        Probe::Overlayfs,
+        Probe::ConfinedPaths,
         Probe::CgroupDelegation,
         Probe::Reflink,
-        Probe::UidMapOverlap,
     ];
 
     pub fn name(self) -> &'static str {
         match self {
             Probe::UserNamespaces => "unprivileged user namespaces",
             Probe::MaxUserNamespaces => "user.max_user_namespaces",
-            Probe::SubIdRanges => "subuid/subgid ranges",
-            Probe::Landlock => "Landlock",
-            Probe::Overlayfs => "unprivileged overlayfs",
+            Probe::ConfinedPaths => "confined paths (openat2)",
             Probe::CgroupDelegation => "cgroup v2 delegation",
-            Probe::Reflink => "workspace reflink support",
-            Probe::UidMapOverlap => "uid-map overlap",
+            Probe::Reflink => "reflink in the data home",
         }
     }
 }
@@ -175,22 +166,22 @@ mod tests {
         assert!(
             verdict
                 .to_string()
-                .contains("info workspace reflink support: absent\n")
+                .contains("info reflink in the data home: absent\n")
         );
     }
 
     #[test]
     fn two_failures_report_both_lines() {
-        let mut results = with_outcome(Probe::Landlock, Outcome::Fail("ABI missing".to_owned()));
+        let mut results = with_outcome(Probe::UserNamespaces, Outcome::Fail("EPERM".to_owned()));
         for r in &mut results {
-            if r.probe == Probe::Overlayfs {
-                r.outcome = Outcome::Fail("EPERM".to_owned());
+            if r.probe == Probe::ConfinedPaths {
+                r.outcome = Outcome::Fail("ENOSYS".to_owned());
             }
         }
         let verdict = evaluate(results);
         assert_eq!(verdict.status, Status::Unusable);
         let rendered = verdict.to_string();
-        assert!(rendered.contains("FAIL Landlock: ABI missing\n"));
-        assert!(rendered.contains("FAIL unprivileged overlayfs: EPERM\n"));
+        assert!(rendered.contains("FAIL unprivileged user namespaces: EPERM\n"));
+        assert!(rendered.contains("FAIL confined paths (openat2): ENOSYS\n"));
     }
 }

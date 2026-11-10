@@ -72,10 +72,7 @@ fn main() {
         },
         Some("__boxed") => boundary::boxed_child(&args[1..]),
         Some("__build") => boundary::boxed_build(&args[1..]),
-        Some("__probe") => match args.get(1) {
-            Some(name) => probes::child_probe(name),
-            None => usage("__probe needs a name"),
-        },
+        Some("__probe") => probes::child_probe(),
         _ => usage("unknown command"),
     }
 }

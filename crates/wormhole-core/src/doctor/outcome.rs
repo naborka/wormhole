@@ -23,47 +23,13 @@ pub fn max_user_namespaces(content: &str) -> Outcome {
     }
 }
 
-/// Informational: wormhole maps only your own uid into a box — a single
-/// `{uid} {uid} 1` line, or `0 {uid} 1` while building — which needs no
-/// `/etc/subuid` range and no `newuidmap`. A range is for mapping *other*
-/// or *several* uids, which wormhole never does, so its absence stops
-/// nothing. Reported because a person expecting the usual container
-/// prerequisite should hear it is simply not one here.
-pub fn subid(content: &str, user: &str, uid: u32, path: &str) -> Outcome {
-    if parse::has_subid_range(content, user, uid) {
-        Outcome::Pass
-    } else {
-        Outcome::Info(format!(
-            "no range for {user} (uid {uid}) in {path}; not needed — \
-             a box maps only your own uid"
-        ))
-    }
-}
-
-/// Informational: Landlock is a probed prerequisite the boundary does not
-/// yet apply (CONCEPT.md §10), so its absence blocks no box today. Kept as
-/// a probe so the day the boundary adds it, a host that cannot is already
-/// visible.
-pub fn landlock(create: Result<(), String>) -> Outcome {
-    match create {
+/// A start resolves every path in a tree the agent owns through
+/// `openat2`, so a kernel without it cannot start a box safely.
+pub fn confined_paths(open: Result<(), String>) -> Outcome {
+    match open {
         Ok(()) => Outcome::Pass,
-        Err(e) => Outcome::Info(format!(
-            "Landlock ABI v1 unavailable ({e}); the boundary does not yet apply it"
-        )),
-    }
-}
-
-/// Informational: wormhole builds a box from a copied (or read-only bound)
-/// image tree, never an overlay mount, so overlayfs is not a prerequisite.
-/// The probe stays because digest-pinned layers would want it, and a host
-/// that has it is worth knowing.
-pub fn overlayfs(mount: Result<(), String>, fuse_present: bool) -> Outcome {
-    match mount {
-        Ok(()) => Outcome::Pass,
-        Err(_) if fuse_present => Outcome::Pass,
-        Err(e) => Outcome::Info(format!(
-            "unprivileged overlay unavailable ({e}) and no fuse-overlayfs; \
-             not needed — a box copies its image"
+        Err(e) => Outcome::Fail(format!(
+            "openat2 is unavailable ({e}); wormhole needs Linux 5.6 or later"
         )),
     }
 }
@@ -84,9 +50,9 @@ pub fn cgroup_delegation(content: &str) -> Outcome {
     }
 }
 
-/// `copied` is whether `cp --reflink=always` succeeded; `Err` is a
-/// failure to run the experiment at all. Informational either way:
-/// without reflink a box still starts, from a full copy of its image.
+/// `copied` is whether `cp --reflink=always` succeeded where images are
+/// kept; `Err` is a failure to run the experiment at all. Informational
+/// either way: without reflink a box still starts, from a full copy.
 pub fn reflink(copied: Result<bool, String>) -> Outcome {
     match copied {
         Ok(true) => Outcome::Pass,
@@ -95,26 +61,6 @@ pub fn reflink(copied: Result<bool, String>) -> Outcome {
                 .to_owned(),
         ),
         Err(e) => Outcome::Info(format!("probe could not run: {e}")),
-    }
-}
-
-/// Assumption #1: can a uid map point two inside uids at one outside
-/// uid? Without CAP_SETUID the write fails EPERM either way, so the
-/// result is conclusive only as root. Informational always — it decides
-/// a design alternative, not whether this host works.
-pub fn uid_map_overlap(write: Result<(), String>, is_root: bool) -> Outcome {
-    match write {
-        Ok(()) => Outcome::Info(
-            "overlapping uid map ACCEPTED — assumption #1 is false; \
-             uid-per-agent separation is possible"
-                .to_owned(),
-        ),
-        Err(e) if is_root => Outcome::Info(format!(
-            "overlapping uid map rejected as root ({e}) — assumption #1 holds"
-        )),
-        Err(e) => Outcome::Info(format!(
-            "inconclusive without root ({e}); to decide assumption #1 run: sudo wormhole doctor"
-        )),
     }
 }
 
@@ -144,41 +90,10 @@ mod tests {
         );
     }
 
-    /// A missing subid range is informational, not a failure: wormhole
-    /// maps only the invoking uid, which needs none. Proven by boxes that
-    /// run on a host with no `/etc/subuid` at all.
     #[test]
-    fn a_missing_subid_range_does_not_block_the_host() {
-        assert_eq!(
-            subid("nabor:100000:65536\n", "nabor", 1000, "/etc/subuid"),
-            Outcome::Pass
-        );
-        assert!(matches!(
-            subid("", "nabor", 1000, "/etc/subgid"),
-            Outcome::Info(_)
-        ));
-    }
-
-    /// Landlock is not applied yet, so its absence informs rather than
-    /// blocks — a Fail here would say the host cannot run a box it can.
-    #[test]
-    fn landlock_is_informational_until_the_boundary_applies_it() {
-        assert_eq!(landlock(Ok(())), Outcome::Pass);
-        assert!(matches!(landlock(err()), Outcome::Info(_)));
-    }
-
-    #[test]
-    fn overlayfs_mount_success_passes_regardless_of_fuse() {
-        assert_eq!(overlayfs(Ok(()), false), Outcome::Pass);
-        assert_eq!(overlayfs(Ok(()), true), Outcome::Pass);
-    }
-
-    /// wormhole copies its image rather than stacking it, so a host with
-    /// no unprivileged overlay still runs boxes: the probe informs.
-    #[test]
-    fn overlayfs_absence_is_informational_not_a_failure() {
-        assert_eq!(overlayfs(err(), true), Outcome::Pass);
-        assert!(matches!(overlayfs(err(), false), Outcome::Info(_)));
+    fn a_kernel_without_openat2_cannot_run_wormhole() {
+        assert_eq!(confined_paths(Ok(())), Outcome::Pass);
+        assert!(matches!(confined_paths(err()), Outcome::Fail(_)));
     }
 
     /// Only `[limits]` needs delegation, and a start that cannot apply a
@@ -200,30 +115,5 @@ mod tests {
         assert_eq!(reflink(Ok(true)), Outcome::Pass);
         assert!(matches!(reflink(Ok(false)), Outcome::Info(_)));
         assert!(matches!(reflink(Err("no cp".to_owned())), Outcome::Info(_)));
-    }
-
-    #[test]
-    fn uid_map_overlap_is_informational_and_conclusive_only_as_root() {
-        assert!(
-            uid_map_overlap(Ok(()), false).eq(&Outcome::Info(
-                "overlapping uid map ACCEPTED — assumption #1 is false; \
-                     uid-per-agent separation is possible"
-                    .to_owned()
-            ))
-        );
-        assert_eq!(
-            uid_map_overlap(err(), true),
-            Outcome::Info(
-                "overlapping uid map rejected as root (EPERM) — assumption #1 holds".to_owned()
-            )
-        );
-        assert_eq!(
-            uid_map_overlap(err(), false),
-            Outcome::Info(
-                "inconclusive without root (EPERM); to decide assumption #1 run: \
-                 sudo wormhole doctor"
-                    .to_owned()
-            )
-        );
     }
 }

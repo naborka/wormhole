@@ -40,7 +40,7 @@ The rest of the commands:
 | | |
 |---|---|
 | `wormhole help` | the whole tool on one page — start here |
-| `wormhole doctor` | eight host probes and a plain verdict — run this first |
+| `wormhole doctor` | five host probes and a plain verdict — run this first |
 | `wormhole ps [--all \| <id\|name>]` / `attach <id\|name>` | what is running or kept, one box with its environment, and a shell in it |
 | `wormhole stop <id\|name>` | end a running box, from anywhere |
 | `wormhole rename <id\|name> <new>` | call a box something else, without starting it |

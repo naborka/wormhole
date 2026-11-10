@@ -16,7 +16,7 @@ Then check the host before anything else:
 wormhole doctor
 ```
 
-It runs eight probes — user namespaces, mount propagation, the pieces a box
+It runs five probes — user namespaces and the other pieces a box
 needs — and says plainly what works, what does not, and what that rules
 out. Exit code 0 means boxes will run.
 
@@ -30,7 +30,8 @@ wormhole help
 ## Requirements
 
 - Rust 1.97 or newer, to build it
-- Linux with unprivileged user namespaces enabled (most desktop distros)
+- Linux 5.6 or newer with unprivileged user namespaces enabled (most
+  desktop distros)
 - `curl`, `tar`, `cp` with reflink support on the filesystem for cheap
   image copies (Btrfs, XFS; works without, just slower)
 
