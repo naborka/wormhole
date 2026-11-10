@@ -1993,34 +1993,36 @@ pub struct RoleRow {
     pub state: String,
 }
 
+impl RoleRow {
+    /// The columns [`RoleRow::cells`] fills.
+    pub const COLUMNS: [&'static str; 3] = ["NAME", "FROM", "STATE"];
+
+    /// One row of a listing of the installed roles.
+    #[must_use]
+    pub fn cells(&self) -> Vec<String> {
+        vec![self.name.clone(), self.from.clone(), self.state.clone()]
+    }
+
+    fn ready(&self) -> bool {
+        self.state == crate::source::Missing::Nothing.state()
+    }
+}
+
 /// The roles tab: what is installed, and whether each can start.
 #[must_use]
 pub fn roles_sheet(roles: &[RoleRow], at: &str) -> Sheet {
     Sheet {
-        columns: ["NAME", "FROM", "STATE"].map(str::to_owned).to_vec(),
+        columns: RoleRow::COLUMNS.map(str::to_owned).to_vec(),
         rows: roles
             .iter()
             .map(|role| SheetRow {
                 key: role.name.clone(),
-                cells: vec![role.name.clone(), role.from.clone(), role.state.clone()],
-                // A role that cannot start is still installed, and the
-                // row is where you find out one command is missing.
-                tone: if role.state.is_empty() {
-                    Tone::Plain
-                } else {
-                    Tone::Bad
-                },
+                cells: role.cells(),
+                tone: if role.ready() { Tone::Plain } else { Tone::Bad },
                 detail: vec![
                     ("name", role.name.clone()),
                     ("from", role.from.clone()),
-                    (
-                        "state",
-                        if role.state.is_empty() {
-                            "ready".to_owned()
-                        } else {
-                            role.state.clone()
-                        },
-                    ),
+                    ("state", role.state.clone()),
                 ],
             })
             .collect(),
@@ -2029,19 +2031,11 @@ pub fn roles_sheet(roles: &[RoleRow], at: &str) -> Sheet {
     }
 }
 
-/// The store tab: what the data home holds and what of it can go.
-///
-/// The same items and verdicts `wormhole gc` reports, so the screen and
-/// the command cannot disagree about what is provably dead.
+/// The store tab: the rows and the total `wormhole gc` reports.
 #[must_use]
 pub fn store_sheet(items: &[crate::gc::Item], sweep: crate::gc::Sweep) -> Sheet {
     let plan = crate::gc::plan(items, sweep);
-    let (taken, kept) = crate::gc::weights(&plan);
-    let mut summary = format!(
-        "{} reclaimable, {} kept",
-        crate::gc::Bytes(taken),
-        crate::gc::Bytes(kept)
-    );
+    let mut summary = crate::gc::totals(&plan);
     if plan.offered > 0 {
         summary.push_str(&format!(
             "   {} takes {} more that no box here references",
@@ -2050,16 +2044,12 @@ pub fn store_sheet(items: &[crate::gc::Item], sweep: crate::gc::Sweep) -> Sheet 
         ));
     }
     Sheet {
-        columns: ["WHAT", "SIZE", "PATH"].map(str::to_owned).to_vec(),
+        columns: crate::gc::COLUMNS.map(str::to_owned).to_vec(),
         rows: items
             .iter()
             .map(|item| SheetRow {
                 key: item.path.display().to_string(),
-                cells: vec![
-                    item.verdict.word().to_owned(),
-                    crate::gc::Bytes(item.bytes).to_string(),
-                    item.path.display().to_string(),
-                ],
+                cells: item.cells(),
                 tone: if item.verdict.taken_by(sweep) {
                     Tone::Bad
                 } else {
@@ -2073,7 +2063,7 @@ pub fn store_sheet(items: &[crate::gc::Item], sweep: crate::gc::Sweep) -> Sheet 
                 ],
             })
             .collect(),
-        empty: "nothing in the data home yet".to_owned(),
+        empty: crate::gc::EMPTY.to_owned(),
         summary: Some(summary),
     }
 }
@@ -2102,48 +2092,35 @@ pub fn secrets_sheet(names: &[String]) -> Sheet {
     }
 }
 
-/// The host tab: what `wormhole doctor` probed, and its verdict.
+/// The host tab: the words and the verdict `wormhole doctor` prints.
 #[must_use]
 pub fn doctor_sheet(verdict: &crate::doctor::Verdict) -> Sheet {
-    use crate::doctor::{Outcome, Status};
+    use crate::doctor::Outcome;
     Sheet {
         columns: ["PROBE", "RESULT"].map(str::to_owned).to_vec(),
         rows: verdict
             .results
             .iter()
             .map(|result| {
-                let (word, tone, detail) = match &result.outcome {
-                    Outcome::Pass => ("ok", Tone::Good, String::new()),
-                    Outcome::Fail(why) => ("FAIL", Tone::Bad, why.clone()),
-                    Outcome::Info(said) => ("info", Tone::Dim, said.clone()),
-                };
+                let (name, word) = (result.probe.name(), result.outcome.word());
                 SheetRow {
-                    key: result.probe.name().to_owned(),
-                    cells: vec![result.probe.name().to_owned(), word.to_owned()],
-                    tone,
+                    key: name.to_owned(),
+                    cells: vec![name.to_owned(), word.to_owned()],
+                    tone: match result.outcome {
+                        Outcome::Pass => Tone::Good,
+                        Outcome::Fail(_) => Tone::Bad,
+                        Outcome::Info(_) => Tone::Dim,
+                    },
                     detail: vec![
-                        ("probe", result.probe.name().to_owned()),
+                        ("probe", name.to_owned()),
                         ("result", word.to_owned()),
-                        (
-                            "detail",
-                            if detail.is_empty() {
-                                "-".to_owned()
-                            } else {
-                                detail
-                            },
-                        ),
+                        ("detail", crate::table::or_dash(result.outcome.detail())),
                     ],
                 }
             })
             .collect(),
         empty: "nothing probed yet".to_owned(),
-        summary: Some(
-            match verdict.status {
-                Status::Ok => "verdict: ok",
-                Status::Unusable => "verdict: this host cannot run wormhole",
-            }
-            .to_owned(),
-        ),
+        summary: Some(verdict.status.sentence().to_owned()),
     }
 }
 
@@ -4547,5 +4524,19 @@ mod tests {
         let line = form.command();
         let shown = line.strip_prefix("wormhole box ").expect("the command");
         assert_eq!(words(shown), Ok(argv));
+    }
+
+    #[test]
+    fn only_a_role_that_cannot_start_is_toned_as_broken() {
+        let role = |state: &str| RoleRow {
+            name: "java".to_owned(),
+            from: "/roles/java".to_owned(),
+            state: state.to_owned(),
+        };
+        let ready = crate::source::Missing::Nothing.state();
+        let unfetched = crate::source::Missing::Checkout.state();
+        let sheet = roles_sheet(&[role(ready), role(unfetched)], "/config/roles");
+        assert_eq!(sheet.rows[0].tone, Tone::Plain);
+        assert_eq!(sheet.rows[1].tone, Tone::Bad);
     }
 }

@@ -43,6 +43,27 @@ pub enum Outcome {
     Info(String),
 }
 
+impl Outcome {
+    /// The one word `wormhole doctor` and the host tab both say for this.
+    #[must_use]
+    pub fn word(&self) -> &'static str {
+        match self {
+            Outcome::Pass => "ok",
+            Outcome::Fail(_) => "FAIL",
+            Outcome::Info(_) => "info",
+        }
+    }
+
+    /// What was found, when there is more to say than the word.
+    #[must_use]
+    pub fn detail(&self) -> Option<&str> {
+        match self {
+            Outcome::Pass => None,
+            Outcome::Fail(detail) | Outcome::Info(detail) => Some(detail),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProbeResult {
     pub probe: Probe,
@@ -62,6 +83,15 @@ impl Status {
             Status::Unusable => 1,
         }
     }
+
+    /// The last line of every report of the probes.
+    #[must_use]
+    pub fn sentence(self) -> &'static str {
+        match self {
+            Status::Ok => "verdict: ok",
+            Status::Unusable => "verdict: this host cannot run wormhole",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -73,16 +103,13 @@ pub struct Verdict {
 impl fmt::Display for Verdict {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         for r in &self.results {
-            match &r.outcome {
-                Outcome::Pass => writeln!(f, "ok   {}", r.probe.name())?,
-                Outcome::Fail(detail) => writeln!(f, "FAIL {}: {detail}", r.probe.name())?,
-                Outcome::Info(detail) => writeln!(f, "info {}: {detail}", r.probe.name())?,
+            let (word, name) = (r.outcome.word(), r.probe.name());
+            match r.outcome.detail() {
+                None => writeln!(f, "{word:<4} {name}")?,
+                Some(detail) => writeln!(f, "{word:<4} {name}: {detail}")?,
             }
         }
-        match self.status {
-            Status::Ok => writeln!(f, "verdict: ok"),
-            Status::Unusable => writeln!(f, "verdict: this host cannot run wormhole"),
-        }
+        writeln!(f, "{}", self.status.sentence())
     }
 }
 

@@ -29,6 +29,25 @@ pub enum Verdict {
     Unproven(String),
 }
 
+/// The columns [`Item::cells`] fills, for a listing that titles them.
+pub const COLUMNS: [&str; 3] = ["WHAT", "SIZE", "PATH"];
+
+/// What a listing of a data home with nothing in it says.
+pub const EMPTY: &str = "nothing in the data home yet";
+
+impl Item {
+    /// One row of a listing of the store: `wormhole gc` and the store tab
+    /// both draw this.
+    #[must_use]
+    pub fn cells(&self) -> Vec<String> {
+        vec![
+            self.verdict.word().to_owned(),
+            Bytes(self.bytes).to_string(),
+            self.path.display().to_string(),
+        ]
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Sweep {
     /// Remove what the scan proved dead. Off: a bare `gc` only looks.
@@ -247,17 +266,20 @@ pub fn weights(plan: &Plan<'_>) -> (u64, u64) {
     (weight(&plan.take), weight(&plan.keep))
 }
 
+/// The total under every listing of the store.
+#[must_use]
+pub fn totals(plan: &Plan<'_>) -> String {
+    let (taken, kept) = weights(plan);
+    format!("{} reclaimable, {} kept", Bytes(taken), Bytes(kept))
+}
+
 pub fn report(items: &[Item], sweep: Sweep, plan: &Plan<'_>) -> String {
     if items.is_empty() {
-        return "nothing in the data home yet\n".to_owned();
+        return format!("{EMPTY}\n");
     }
     let mut rows: Vec<Vec<String>> = Vec::with_capacity(items.len() * 2);
     for item in items {
-        rows.push(vec![
-            item.verdict.word().to_owned(),
-            Bytes(item.bytes).to_string(),
-            item.path.display().to_string(),
-        ]);
+        rows.push(item.cells());
         // The reason on its own row, so a long sentence never widens the size column.
         rows.push(vec![
             String::new(),
@@ -266,12 +288,7 @@ pub fn report(items: &[Item], sweep: Sweep, plan: &Plan<'_>) -> String {
         ]);
     }
     let mut text = crate::table::render(&rows);
-    let (taken, kept) = weights(plan);
-    text.push_str(&format!(
-        "\n{} reclaimable, {} kept\n",
-        Bytes(taken),
-        Bytes(kept)
-    ));
+    text.push_str(&format!("\n{}\n", totals(plan)));
     if !sweep.delete && !plan.take.is_empty() {
         text.push_str("nothing was removed; run `wormhole gc --delete` to give it back\n");
     }
