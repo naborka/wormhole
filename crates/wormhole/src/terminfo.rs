@@ -12,16 +12,18 @@
 //! decided in `wormhole_core::terminfo`; this only moves the bytes.
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use wormhole_core::terminfo;
+
+use crate::confined::Confined;
 
 /// The host environment as a box may be given it: the terminal's
 /// description carried into the home, and `TERM` dropped when it could not
 /// be — a name with no description behind it is worse than the merely
 /// approximate one the manifest declares, and dropping it is what lets
 /// that declaration stand.
-pub fn carried(mut host: BTreeMap<String, String>, home: &Path) -> BTreeMap<String, String> {
+pub fn carried(mut host: BTreeMap<String, String>, home: &Confined) -> BTreeMap<String, String> {
     if carry(&host, home).is_none() {
         host.remove("TERM");
     }
@@ -30,11 +32,11 @@ pub fn carried(mut host: BTreeMap<String, String>, home: &Path) -> BTreeMap<Stri
 
 /// Carries the host's description of `TERM` into the box home. Returns the
 /// name the box can now look up, or `None` when nothing could be carried.
-pub fn carry(host: &BTreeMap<String, String>, home: &Path) -> Option<String> {
+pub fn carry(host: &BTreeMap<String, String>, home: &Confined) -> Option<String> {
     let term = host.get("TERM")?;
-    let target = home.join(terminfo::seeded_at(term)?);
+    let target = terminfo::seeded_at(term)?;
     let description = std::fs::read(found(host, term)?).ok()?;
-    crate::replace_file(&target, &description).ok()?;
+    home.write(target, &description, 0o644).ok()?;
     Some(term.clone())
 }
 
@@ -56,7 +58,13 @@ fn found(host: &BTreeMap<String, String>, term: &str) -> Option<PathBuf> {
 mod tests {
     use super::*;
 
+    use std::path::Path;
+
     use tempfile::TempDir;
+
+    fn kept(home: &TempDir) -> Confined {
+        Confined::beneath(home.path()).expect("opens")
+    }
 
     fn scratch() -> TempDir {
         TempDir::new().expect("temporary directory")
@@ -93,7 +101,7 @@ mod tests {
 
         let carried = carry(
             &env(&[("TERM", "xterm-ghostty"), ("TERMINFO", &root)]),
-            home.path(),
+            &kept(&home),
         );
 
         assert_eq!(carried.as_deref(), Some("xterm-ghostty"));
@@ -113,7 +121,7 @@ mod tests {
 
         let carried = carry(
             &env(&[("TERM", "xterm-kitty"), ("TERMINFO", &root)]),
-            home.path(),
+            &kept(&home),
         );
 
         assert_eq!(carried, None);
@@ -126,7 +134,7 @@ mod tests {
     #[test]
     fn a_host_that_names_no_terminal_carries_nothing() {
         let home = scratch();
-        assert_eq!(carry(&BTreeMap::new(), home.path()), None);
+        assert_eq!(carry(&BTreeMap::new(), &kept(&home)), None);
         assert!(!home.path().join(".terminfo").exists());
     }
 
@@ -140,7 +148,7 @@ mod tests {
         assert_eq!(
             carry(
                 &env(&[("TERM", "x/../../etc/passwd"), ("TERMINFO", &root)]),
-                home.path()
+                &kept(&home)
             ),
             None
         );
@@ -157,11 +165,11 @@ mod tests {
 
         carry(
             &env(&[("TERM", "xterm-ghostty"), ("TERMINFO", &first)]),
-            home.path(),
+            &kept(&home),
         );
         let carried = carry(
             &env(&[("TERM", "xterm-kitty"), ("TERMINFO", &second)]),
-            home.path(),
+            &kept(&home),
         );
 
         assert_eq!(carried.as_deref(), Some("xterm-kitty"));
@@ -189,7 +197,7 @@ mod tests {
                 ("TERM", "xterm-ghostty"),
                 ("HOME", &host_home.path().display().to_string()),
             ]),
-            home.path(),
+            &kept(&home),
         );
 
         assert_eq!(carried.as_deref(), Some("xterm-ghostty"));
@@ -210,13 +218,13 @@ mod tests {
 
         let told = carried(
             env(&[("TERM", "xterm-ghostty"), ("TERMINFO", &root)]),
-            home.path(),
+            &kept(&home),
         );
         assert_eq!(told.get("TERM").map(String::as_str), Some("xterm-ghostty"));
 
         let told = carried(
             env(&[("TERM", "xterm-kitty"), ("TERMINFO", &root)]),
-            home.path(),
+            &kept(&home),
         );
         assert_eq!(
             told.get("TERM"),

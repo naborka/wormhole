@@ -1,4 +1,5 @@
 mod boundary;
+mod confined;
 mod image;
 mod lock;
 mod panel;
@@ -13,6 +14,7 @@ use std::path::{Path, PathBuf};
 
 use nix::fcntl::Flock;
 
+use crate::confined::Confined;
 use wormhole_core::{
     boxenv, doctor, gc, help, home, launch, limits_cgroup, manifest, paths, registry, run, tui,
 };
@@ -170,9 +172,11 @@ fn ensure_image(manifest: &manifest::Manifest, data_home: &Path) -> PathBuf {
 
     if let Some(script) = manifest::build_script(manifest) {
         println!("installing into {}", partial.display());
-        let ca = seed::host_ca(manifest).inspect(|bundle| {
-            println!("the build trusts host CA bundle {bundle}");
-        });
+        let ca = seed::host_ca(manifest)
+            .unwrap_or_else(|e| fail(&e))
+            .inspect(|bundle| {
+                println!("the build trusts host CA bundle {bundle}");
+            });
         if let Err(e) = boundary::build_in(&partial, &script, manifest.access.dns, &artifacts, ca) {
             image::discard(&partial);
             fail(&e);
@@ -374,7 +378,8 @@ fn run_box(args: &[String]) -> ! {
     // but the line that says so. The box is told which terminal it is in
     // only once it can look that terminal up, hence `carried` after the
     // home exists.
-    let host = terminfo::carried(host_env(), &home);
+    let kept = Confined::beneath(&home).unwrap_or_else(|e| fail(&e));
+    let host = terminfo::carried(host_env(), &kept);
     let declared = manifest::declarations(&manifest);
     let store = read_secrets();
     let mut baked = boxenv::resolve(&declared, &parsed.env, &host, &store);
@@ -440,12 +445,17 @@ fn run_box(args: &[String]) -> ! {
             started_unix: now,
         },
     );
-    seed::seed_instructions(&manifest, &manifest_dir, &home);
-    seed::seed_preflight(&manifest, &manifest_dir, &home);
-    seed::seed_rules(&manifest, &manifest_dir, &home);
-    seed::seed_agent_config(&manifest, &workspace, &home, credentials);
-    seed::seed_owned_files(&manifest, &home);
-    let shared_credentials = seed::seed_credentials(credentials, &manifest, &home);
+    let source = Confined::beneath(&manifest_dir).unwrap_or_else(|e| fail(&e));
+    let shared_credentials = seed::home(
+        &kept,
+        &seed::Seeds {
+            manifest: &manifest,
+            source: &source,
+            workspace: &workspace,
+            credentials,
+        },
+    )
+    .unwrap_or_else(|e| fail(&e));
     if manifest.access.dns.is_none() && !Path::new("/etc/resolv.conf").exists() {
         fail("the host has no /etc/resolv.conf; set [access] dns");
     }
@@ -468,12 +478,15 @@ fn run_box(args: &[String]) -> ! {
             .grants
             .iter()
             .map(|g| seed::expand_home(g))
-            .collect(),
+            .collect::<Result<_, _>>()
+            .unwrap_or_else(|e| fail(&e)),
         shared_credentials,
         dns: manifest.access.dns,
         image: Some(root.display().to_string()),
         pidfile: Some(box_dir.join("init.pid").display().to_string()),
-        ca: seed::host_ca(&manifest).inspect(|bundle| println!("trusting host CA bundle {bundle}")),
+        ca: seed::host_ca(&manifest)
+            .unwrap_or_else(|e| fail(&e))
+            .inspect(|bundle| println!("trusting host CA bundle {bundle}")),
         artifacts: Vec::new(),
         root: manifest.runtime.rootfs,
         command,
@@ -550,11 +563,16 @@ fn read_record(data_home: &Path, key: &str) -> Result<home::Record, String> {
         Err(e) => return Err(format!("cannot read {}: {e}", file.display())),
     }
     let home = paths::home_dir(data_home, key);
-    if let Ok(text) = std::fs::read_to_string(home.join(home::LEGACY_RECORD)) {
+    let legacy = |file| {
+        Confined::beneath(&home)
+            .and_then(|kept| kept.read_text(file))
+            .ok()
+            .flatten()
+    };
+    if let Some(text) = legacy(home::LEGACY_RECORD) {
         return home::parse(&text, key).map_err(|e| format!("{}: {e}", home.display()));
     }
-    std::fs::read_to_string(home.join(home::LEGACY_STAMP))
-        .ok()
+    legacy(home::LEGACY_STAMP)
         .and_then(|stamped| home::from_legacy(&home, &stamped))
         .ok_or_else(|| format!("{} holds no box record", home.display()))
 }
@@ -1547,9 +1565,13 @@ fn write_box_record(data_home: &Path, record: &home::Record) -> Result<(), Strin
         home::to_toml(record)?,
     )?;
     let home = paths::home_dir(data_home, &record.key);
+    if !home.is_dir() {
+        return Ok(());
+    }
+    let kept = Confined::beneath(&home)?;
     [home::LEGACY_RECORD, home::LEGACY_STAMP]
         .iter()
-        .try_for_each(|legacy| image::remove(&home.join(legacy)))
+        .try_for_each(|legacy| kept.remove(legacy))
 }
 
 /// `wormhole remove <id|name>...`: take boxes away.
@@ -1691,7 +1713,9 @@ fn attach_box(id: &str, command: Vec<String>, env_args: &[run::EnvArg]) -> ! {
     // this terminal would be named to the box without being resolvable in
     // it. A terminal the host itself cannot describe is left as it is:
     // there is nothing truer to say about it from here.
-    terminfo::carry(&host, &paths::home_dir(&data_home, &entry.key()));
+    if let Ok(kept) = Confined::beneath(&paths::home_dir(&data_home, &entry.key())) {
+        terminfo::carry(&host, &kept);
+    }
     let init = init_pid(&data_home, entry.pid).unwrap_or_else(|e| fail(&e));
     boundary::attach(init, &entry.workspace, &command, env.as_ref())
 }

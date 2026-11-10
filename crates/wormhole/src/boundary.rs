@@ -21,6 +21,7 @@ use std::convert::Infallible;
 use std::ffi::{CString, OsString};
 use std::fs;
 use std::net::IpAddr;
+use std::os::fd::OwnedFd;
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -31,6 +32,8 @@ use nix::sys::signal::{SaFlags, SigAction, SigHandler, SigSet, Signal, sigaction
 use nix::sys::wait::{WaitStatus, waitpid};
 use nix::unistd::{ForkResult, Pid, execvp, fork};
 use wormhole_core::ca;
+
+use crate::confined::{Confined, procfd};
 use wormhole_core::launch;
 use wormhole_core::limits_cgroup;
 use wormhole_core::mount_plan::{self, BOX_HOSTNAME, MountOp, Root, User, home_in_box};
@@ -797,81 +800,80 @@ fn make_host_mounts_private() -> Result<(), String> {
     .map_err(|e| format!("cannot make mounts private: {e}"))
 }
 
-fn apply(root: &Path, op: &MountOp) -> Result<(), String> {
+/// Every path made in the root goes through `Confined`: the image and
+/// the kept home are the agent's, and before the pivot a link in either
+/// would otherwise resolve against the host.
+fn apply(scratch: &Path, op: &MountOp) -> Result<(), String> {
+    if matches!(op, MountOp::TmpfsRoot) {
+        return mount_tmpfs(scratch, 0o755);
+    }
+    let root = Confined::as_root(scratch)?;
     match op {
-        MountOp::TmpfsRoot => mount_tmpfs(root, 0o755),
-        MountOp::Tmpfs { target, mode } => {
-            let target = make_dir(root, target)?;
-            mount_tmpfs(&target, *mode)
-        }
-        MountOp::File { target, content } => {
-            let target = in_root(root, target);
-            create_parent(&target)?;
-            fs::write(&target, content)
-                .map_err(|e| format!("cannot write {}: {e}", target.display()))
-        }
-        MountOp::TmpfsFrom { target, seed, mode } => {
-            let target = make_dir(root, target)?;
-            mount_tmpfs(&target, *mode)?;
-            // The seed is the image's own directory on the host, named
-            // before the pivot, so it is still readable now that an empty
-            // tmpfs covers where it will land.
-            let copied = Command::new("cp")
-                .args(["--archive", "--reflink=auto"])
-                .arg(format!("{}/.", seed.display()))
-                .arg(&target)
-                .status()
-                .map_err(|e| format!("cannot seed {}: {e}", target.display()))?;
-            if copied.success() {
-                Ok(())
-            } else {
-                Err(format!(
-                    "cannot seed {} from {}: cp exited {}",
-                    target.display(),
-                    seed.display(),
-                    copied.code().unwrap_or(-1)
-                ))
+        MountOp::TmpfsRoot => Ok(()),
+        MountOp::Tmpfs { target, mode } => mount_tmpfs(&procfd(&root.make_dir(target)?), *mode),
+        MountOp::File { target, content } => root.write(target, content.as_bytes(), 0o644),
+        MountOp::TmpfsFrom {
+            target,
+            image,
+            mode,
+        } => {
+            mount_tmpfs(&procfd(&root.make_dir(target)?), *mode)?;
+            match Confined::as_root(image)?.dir(target)? {
+                Some(seed) => copy_into(&seed, &root.handle(target)?),
+                None => Ok(()),
             }
         }
-        MountOp::Bind { source, target, rw } => bind(root, source, target, *rw),
-        MountOp::Device { path } => bind(root, path, path, true),
-        MountOp::Proc { target } => {
-            let target = make_dir(root, target)?;
-            mount(
-                Some("proc"),
-                &target,
-                Some("proc"),
-                MsFlags::MS_NOSUID | MsFlags::MS_NODEV | MsFlags::MS_NOEXEC,
-                None::<&str>,
-            )
-            .map_err(|e| format!("cannot mount proc on {}: {e}", target.display()))
-        }
+        MountOp::Bind { source, target, rw } => bind(&root, source, target, *rw),
+        MountOp::Device { path } => bind(&root, path, path, true),
+        MountOp::Proc { target } => mount(
+            Some("proc"),
+            &procfd(&root.make_dir(target)?),
+            Some("proc"),
+            MsFlags::MS_NOSUID | MsFlags::MS_NODEV | MsFlags::MS_NOEXEC,
+            None::<&str>,
+        )
+        .map_err(|e| format!("cannot mount proc on {}: {e}", target.display())),
         // `newinstance` keeps the host's terminals out; `ptmxmode` lets
         // an unprivileged user open new ones through `pts/ptmx`.
-        MountOp::DevPts { target } => {
-            let target = make_dir(root, target)?;
-            mount(
-                Some("devpts"),
-                &target,
-                Some("devpts"),
-                MsFlags::MS_NOSUID | MsFlags::MS_NOEXEC,
-                Some("newinstance,ptmxmode=0666,mode=0620"),
-            )
-            .map_err(|e| format!("cannot mount devpts on {}: {e}", target.display()))
-        }
-        MountOp::Symlink { link, to } => {
-            let link = in_root(root, link);
-            std::os::unix::fs::symlink(to, &link)
-                .map_err(|e| format!("cannot symlink {}: {e}", link.display()))
-        }
-        MountOp::Mirror { image, dir, except } => mirror(root, image, dir, except),
+        MountOp::DevPts { target } => mount(
+            Some("devpts"),
+            &procfd(&root.make_dir(target)?),
+            Some("devpts"),
+            MsFlags::MS_NOSUID | MsFlags::MS_NOEXEC,
+            Some("newinstance,ptmxmode=0666,mode=0620"),
+        )
+        .map_err(|e| format!("cannot mount devpts on {}: {e}", target.display())),
+        MountOp::Symlink { link, to } => root.link(link, &to.display().to_string()),
+        MountOp::Mirror { image, dir, except } => mirror(&root, image, dir, except),
+    }
+}
+
+/// `cp` is another process, so it is handed descriptors it inherits:
+/// ours close on exec.
+fn copy_into(from: &OwnedFd, to: &OwnedFd) -> Result<(), String> {
+    let inherited = |fd: &OwnedFd| nix::unistd::dup(fd).map_err(|e| format!("cannot dup: {e}"));
+    let (from, to) = (inherited(from)?, inherited(to)?);
+    let copied = Command::new("cp")
+        .args(["--archive", "--reflink=auto"])
+        .arg(procfd(&from).join("."))
+        .arg(procfd(&to))
+        .status()
+        .map_err(|e| format!("cannot run cp: {e}"))?;
+    if copied.success() {
+        Ok(())
+    } else {
+        Err(format!(
+            "cannot seed a writable directory: cp exited {}",
+            copied.code().unwrap_or(-1)
+        ))
     }
 }
 
 /// The image's entries in `dir`, bound read-only into the writable layer
-/// at the same place in `root`. A `dir` the image reaches through a symlink
-/// lends nothing: following one here would read the host, not the image.
-fn mirror(root: &Path, image: &Path, dir: &Path, except: &[OsString]) -> Result<(), String> {
+/// at the same place in the root. A `dir` the image reaches through a
+/// symlink lends nothing: following one here would read the host, not the
+/// image.
+fn mirror(root: &Confined, image: &Path, dir: &Path, except: &[OsString]) -> Result<(), String> {
     let mut source = image.to_owned();
     for part in dir.components().skip(1) {
         source.push(part);
@@ -880,7 +882,7 @@ fn mirror(root: &Path, image: &Path, dir: &Path, except: &[OsString]) -> Result<
             _ => return Ok(()),
         }
     }
-    let target = make_dir(root, dir)?;
+    root.make_dir(dir)?;
     let entries =
         fs::read_dir(&source).map_err(|e| format!("cannot read {}: {e}", source.display()))?;
     for entry in entries {
@@ -890,38 +892,32 @@ fn mirror(root: &Path, image: &Path, dir: &Path, except: &[OsString]) -> Result<
             continue;
         }
         let from = entry.path();
-        let to = target.join(&name);
+        let to = dir.join(&name);
         let kind = entry
             .file_type()
             .map_err(|e| format!("cannot read {}: {e}", from.display()))?;
         if kind.is_symlink() {
             let link =
                 fs::read_link(&from).map_err(|e| format!("cannot read {}: {e}", from.display()))?;
-            std::os::unix::fs::symlink(&link, &to)
-                .map_err(|e| format!("cannot symlink {}: {e}", to.display()))?;
+            root.link(&to, &link.display().to_string())?;
         } else {
-            bind_into(&from, &to, false)?;
+            bind(root, &from, &to, false)?;
         }
     }
     Ok(())
 }
 
-fn bind(root: &Path, source: &Path, target: &Path, rw: bool) -> Result<(), String> {
-    bind_into(source, &in_root(root, target), rw)
-}
-
-/// `target` is a path in the scratch root, made here as a mount point.
-fn bind_into(source: &Path, target: &Path, rw: bool) -> Result<(), String> {
-    if source.is_dir() {
-        fs::create_dir_all(target)
-            .map_err(|e| format!("cannot create {}: {e}", target.display()))?;
+/// Mounts on the descriptor of the mount point, never on its name: the
+/// name was resolved once, inside the root, and is not resolved again.
+fn bind(root: &Confined, source: &Path, target: &Path, rw: bool) -> Result<(), String> {
+    let point = if source.is_dir() {
+        root.make_dir(target)?
     } else {
-        create_parent(target)?;
-        fs::File::create(target).map_err(|e| format!("cannot create {}: {e}", target.display()))?;
-    }
+        root.make_file(target)?
+    };
     mount(
         Some(source),
-        target,
+        &procfd(&point),
         None::<&str>,
         MsFlags::MS_BIND | MsFlags::MS_REC,
         None::<&str>,
@@ -933,16 +929,21 @@ fn bind_into(source: &Path, target: &Path, rw: bool) -> Result<(), String> {
             target.display()
         )
     })?;
-    if rw { Ok(()) } else { remount_ro(target) }
+    if rw {
+        Ok(())
+    } else {
+        // Opened again: the first descriptor is what the bind covered.
+        remount_ro(&procfd(&root.handle(target)?), target)
+    }
 }
 
 /// Read-only remount of a bind. The kernel refuses to drop flags a less
 /// privileged userns inherited, so every flag the mount already carries
 /// must be repeated alongside MS_RDONLY.
-fn remount_ro(target: &Path) -> Result<(), String> {
+fn remount_ro(mounted: &Path, target: &Path) -> Result<(), String> {
     use nix::sys::statvfs::{FsFlags, statvfs};
 
-    let held = statvfs(target)
+    let held = statvfs(mounted)
         .map_err(|e| format!("cannot statvfs {}: {e}", target.display()))?
         .flags();
     // musl's statvfs has no ST_RELATIME bit, so nix omits the constant
@@ -967,7 +968,7 @@ fn remount_ro(target: &Path) -> Result<(), String> {
             flags |= ms_flag;
         }
     }
-    mount(None::<&str>, target, None::<&str>, flags, None::<&str>)
+    mount(None::<&str>, mounted, None::<&str>, flags, None::<&str>)
         .map_err(|e| format!("cannot remount {} read-only: {e}", target.display()))
 }
 
@@ -987,25 +988,6 @@ fn pivot(new_root: &Path) -> Result<(), String> {
     nix::unistd::pivot_root(".", ".").map_err(|e| format!("pivot_root failed: {e}"))?;
     umount2(".", MntFlags::MNT_DETACH).map_err(|e| format!("cannot detach old root: {e}"))?;
     nix::unistd::chdir("/").map_err(|e| format!("cannot chdir to /: {e}"))
-}
-
-fn make_dir(root: &Path, target: &Path) -> Result<PathBuf, String> {
-    let target = in_root(root, target);
-    fs::create_dir_all(&target).map_err(|e| format!("cannot create {}: {e}", target.display()))?;
-    Ok(target)
-}
-
-fn in_root(root: &Path, absolute: &Path) -> PathBuf {
-    let relative = absolute.strip_prefix("/").unwrap_or(absolute);
-    root.join(relative)
-}
-
-fn create_parent(path: &Path) -> Result<(), String> {
-    match path.parent() {
-        Some(parent) => fs::create_dir_all(parent)
-            .map_err(|e| format!("cannot create {}: {e}", parent.display())),
-        None => Ok(()),
-    }
 }
 
 fn write(path: &str, content: &str) -> Result<(), String> {

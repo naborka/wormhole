@@ -1,237 +1,168 @@
 //! What a start writes into the box home before the agent runs: the
-//! instructions, the preflight hook, the agent's first-run answers and
-//! its login.
+//! instructions, the preflight hook, the rules, the agent's first-run
+//! answers and its login.
+//!
+//! Both sides are confined. The home is the agent's, and a workspace's
+//! manifest directory is the workspace, so neither may lead a read or a
+//! write anywhere else on the host.
 
 use std::path::{Path, PathBuf};
 
 use wormhole_core::manifest;
 
-use crate::{DEFAULT_INSTRUCTIONS, fail, replace_file, replace_file_private};
+use crate::DEFAULT_INSTRUCTIONS;
+use crate::confined::Confined;
 
-/// Writes the agent's instructions into the kept home, freshly on every
-/// start: the manifest's own directory (workspace or role) and the binary
-/// are its source of truth, so nothing a past box wrote there can drift
-/// away from them.
-///
-/// The text lands once, in the canonical `AGENTS.md` at the home root;
-/// what goes at the path the agent actually reads is a pointer — an
-/// import line, or a symlink for an agent with no import syntax. One
-/// source of truth however many agents learn to read it.
-pub(crate) fn seed_instructions(manifest: &manifest::Manifest, manifest_dir: &Path, home: &Path) {
-    let Some((target, pointer)) = manifest::instructions_pointer(manifest) else {
-        return;
+const PUBLIC: u32 = 0o644;
+const PRIVATE: u32 = 0o600;
+
+pub(crate) struct Seeds<'a> {
+    pub(crate) manifest: &'a manifest::Manifest,
+    /// The manifest's own directory: what its relative paths name.
+    pub(crate) source: &'a Confined,
+    pub(crate) workspace: &'a Path,
+    pub(crate) credentials: manifest::Credentials,
+}
+
+/// Seeds the kept home, fresh on every start, so nothing a past box wrote
+/// there outlives the manifest. Returns the host login files a `share`
+/// binds read-write, as `(host file, path in the box home)`.
+pub(crate) fn home(home: &Confined, seeds: &Seeds<'_>) -> Result<Vec<(String, String)>, String> {
+    instructions(home, seeds)?;
+    preflight(home, seeds)?;
+    rules(home, seeds)?;
+    agent_config(home, seeds)?;
+    for (target, content) in manifest::owned_files(seeds.manifest) {
+        home.write(target, content.as_bytes(), PUBLIC)?;
+    }
+    credentials(home, seeds)
+}
+
+/// The text lands once, in `AGENTS.md` at the home root. The path the
+/// agent reads holds a pointer to it: an import line, or a symlink for an
+/// agent with no import syntax.
+fn instructions(home: &Confined, seeds: &Seeds<'_>) -> Result<(), String> {
+    let Some((target, pointer)) = manifest::instructions_pointer(seeds.manifest) else {
+        return Ok(());
     };
-    let extra = manifest.agent.instructions.as_ref().map(|path| {
-        std::fs::read_to_string(manifest_dir.join(path))
-            .unwrap_or_else(|e| fail(&format!("cannot read instructions {path}: {e}")))
-    });
-    // The role's own file last, so it still wins where it disagrees with
-    // the built-in instructions.
-    seed_file(
-        home,
-        manifest::INSTRUCTIONS_SEED,
-        &manifest::compose_instructions(DEFAULT_INSTRUCTIONS, extra.as_deref()),
-    );
+    let extra = match &seeds.manifest.agent.instructions {
+        Some(path) => Some(named(seeds.source, "instructions", path)?),
+        None => None,
+    };
+    let text = manifest::compose_instructions(DEFAULT_INSTRUCTIONS, extra.as_deref());
+    home.write(manifest::INSTRUCTIONS_SEED, text.as_bytes(), PUBLIC)?;
     match pointer {
-        manifest::Pointer::Import(line) => seed_file(home, target, line),
-        manifest::Pointer::Symlink => seed_symlink(home, target),
+        manifest::Pointer::Import(line) => home.write(target, line.as_bytes(), PUBLIC),
+        manifest::Pointer::Symlink => home.link(target, &manifest::pointer_link(target)),
     }
 }
 
-/// Plants a symlink at `target` (relative to the box home) pointing at
-/// the canonical instructions file, replacing whatever a past start left
-/// there — a stale regular file would shadow the one source of truth.
-fn seed_symlink(home: &Path, target: &str) {
-    let link = home.join(target);
-    if let Some(parent) = link.parent() {
-        std::fs::create_dir_all(parent)
-            .unwrap_or_else(|e| fail(&format!("cannot create {}: {e}", parent.display())));
-    }
-    let to = manifest::pointer_link(target);
-    match std::fs::symlink_metadata(&link) {
-        Ok(_) => std::fs::remove_file(&link)
-            .unwrap_or_else(|e| fail(&format!("cannot replace {}: {e}", link.display()))),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => fail(&format!("cannot read {}: {e}", link.display())),
-    }
-    std::os::unix::fs::symlink(&to, &link)
-        .unwrap_or_else(|e| fail(&format!("cannot link {}: {e}", link.display())));
-}
-
-/// Writes one seeded file into the kept home, creating its directory —
-/// the single body behind every artifact a box start plants there.
-fn seed_file(home: &Path, target: &str, content: &str) {
-    let file = home.join(target);
-    if let Some(parent) = file.parent() {
-        std::fs::create_dir_all(parent)
-            .unwrap_or_else(|e| fail(&format!("cannot create {}: {e}", parent.display())));
-    }
-    std::fs::write(&file, content)
-        .unwrap_or_else(|e| fail(&format!("cannot write {}: {e}", file.display())));
-}
-
-/// Copies the preflight hook into the kept home, where the launch script
-/// runs it — the manifest's directory (a role's especially) is not in the
-/// box. Fresh on every start, and gone when the manifest names none, so
-/// nothing stale survives a manifest change. A named hook that does not
-/// exist stops the launch here, on the host, with the path in the error —
-/// not in the box with a bare "not found".
-pub(crate) fn seed_preflight(manifest: &manifest::Manifest, manifest_dir: &Path, home: &Path) {
-    let seed = home.join(manifest::PREFLIGHT_SEED);
-    let Some(path) = manifest.agent.preflight.as_ref() else {
-        if let Err(e) = std::fs::remove_file(&seed)
-            && e.kind() != std::io::ErrorKind::NotFound
-        {
-            fail(&format!("cannot remove stale {}: {e}", seed.display()));
+fn preflight(home: &Confined, seeds: &Seeds<'_>) -> Result<(), String> {
+    match &seeds.manifest.agent.preflight {
+        Some(path) => {
+            let script = named(seeds.source, "preflight hook", path)?;
+            home.write(manifest::PREFLIGHT_SEED, script.as_bytes(), PUBLIC)
         }
-        return;
-    };
-    let script = std::fs::read_to_string(manifest_dir.join(path))
-        .unwrap_or_else(|e| fail(&format!("cannot read preflight hook {path}: {e}")));
-    seed_file(home, manifest::PREFLIGHT_SEED, &script);
+        None => home.remove(manifest::PREFLIGHT_SEED),
+    }
 }
 
-/// Copies the role's rule files into `rules/` at the kept home, where the
-/// instructions can point the agent at them. The whole directory is made
-/// afresh on every start and gone when the manifest names none, so a rule
-/// the role dropped does not linger in the box. Flat on purpose: a rule
-/// is a file the instructions name by one path. A directory or file the
-/// manifest names but the role does not carry stops the launch here, on
-/// the host, with the path in the error.
-pub(crate) fn seed_rules(manifest: &manifest::Manifest, manifest_dir: &Path, home: &Path) {
-    let source = manifest.agent.rules.as_ref().map(|path| {
-        let dir = manifest_dir.join(path);
-        let entries = std::fs::read_dir(&dir)
-            .unwrap_or_else(|e| fail(&format!("cannot read rules directory {path}: {e}")));
-        let mut files = Vec::new();
-        for entry in entries {
-            let entry =
-                entry.unwrap_or_else(|e| fail(&format!("cannot read rules directory {path}: {e}")));
-            let file = entry.path();
-            if !file.is_file() {
-                fail(&format!(
-                    "rules directory {path} holds {}, which is not a file",
-                    file.display()
-                ));
-            }
-            files.push(file);
+/// Flat on purpose: a rule is a file the instructions name by one path.
+fn rules(home: &Confined, seeds: &Seeds<'_>) -> Result<(), String> {
+    home.remove(manifest::RULES_SEED)?;
+    let Some(path) = &seeds.manifest.agent.rules else {
+        return Ok(());
+    };
+    for (name, is_file) in seeds.source.entries(path)? {
+        let file = Path::new(path).join(&name);
+        if !is_file {
+            return Err(format!(
+                "rules directory {path} holds {}, which is not a file",
+                file.display()
+            ));
         }
-        files
-    });
-    let seed = home.join(manifest::RULES_SEED);
-    if let Err(e) = std::fs::remove_dir_all(&seed)
-        && e.kind() != std::io::ErrorKind::NotFound
-    {
-        fail(&format!("cannot remove stale {}: {e}", seed.display()));
+        let rule = seeds.source.read(&file)?.unwrap_or_default();
+        home.write(Path::new(manifest::RULES_SEED).join(&name), &rule, PUBLIC)?;
     }
-    let Some(files) = source else {
-        return;
-    };
-    std::fs::create_dir_all(&seed)
-        .unwrap_or_else(|e| fail(&format!("cannot create {}: {e}", seed.display())));
-    for file in files {
-        let name = file.file_name().expect("read_dir yields named entries");
-        std::fs::copy(&file, seed.join(name))
-            .unwrap_or_else(|e| fail(&format!("cannot copy rule {}: {e}", file.display())));
-    }
+    Ok(())
 }
 
-/// Writes what the box settles into each of the agent's config files —
-/// merged, never overwritten, so logins and the agent's own choices in
-/// the kept home survive. Which files, keys and values is the registry's
-/// answer, not a string compared here. A login handed over carries the
-/// host's account fields along, where the box has none of its own.
-pub(crate) fn seed_agent_config(
-    manifest: &manifest::Manifest,
-    workspace: &Path,
-    home: &Path,
-    credentials: manifest::Credentials,
-) {
-    let workspace = workspace.display().to_string();
-    for write in manifest::config_writes(manifest, &workspace) {
-        let file = home.join(write.file);
-        let existing = read_if_present(&file);
-        let host = match credentials {
-            manifest::Credentials::None => None,
-            _ if write.login_fields.is_empty() => None,
-            _ => read_if_present(&host_home().join(write.file)),
-        };
-        let config = wormhole_core::seed::config_file(&write, existing.as_deref(), host.as_deref())
-            .unwrap_or_else(|e| fail(&e));
-        replace_file(&file, config).unwrap_or_else(|e| fail(&e));
-    }
+/// A file the manifest names, which must be there.
+fn named(source: &Confined, what: &str, path: &str) -> Result<String, String> {
+    source
+        .read_text(path)?
+        .ok_or_else(|| format!("cannot read {what} {path}: no such file"))
 }
 
-/// Writes the files the box owns in the agent's home, fresh on every
-/// start, so what the registry says is what the agent reads.
-pub(crate) fn seed_owned_files(manifest: &manifest::Manifest, home: &Path) {
-    for (target, content) in manifest::owned_files(manifest) {
-        seed_file(home, target, content);
+/// Merged, never overwritten, so logins and the agent's own choices in
+/// the kept home survive. A login handed over carries the host's account
+/// fields along, where the box has none of its own.
+fn agent_config(home: &Confined, seeds: &Seeds<'_>) -> Result<(), String> {
+    let workspace = seeds.workspace.display().to_string();
+    for write in manifest::config_writes(seeds.manifest, &workspace) {
+        let existing = home.read_text(write.file)?;
+        let host =
+            if seeds.credentials == manifest::Credentials::None || write.login_fields.is_empty() {
+                None
+            } else {
+                read_if_present(&host_home()?.join(write.file))?
+            };
+        let config =
+            wormhole_core::seed::config_file(&write, existing.as_deref(), host.as_deref())?;
+        home.write(write.file, config.as_bytes(), PUBLIC)?;
     }
+    Ok(())
 }
 
-/// A file's text, `None` when there is no such file.
-fn read_if_present(file: &Path) -> Option<String> {
+fn read_if_present(file: &Path) -> Result<Option<String>, String> {
     match std::fs::read_to_string(file) {
-        Ok(text) => Some(text),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-        Err(e) => fail(&format!("cannot read {}: {e}", file.display())),
+        Ok(text) => Ok(Some(text)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("cannot read {}: {e}", file.display())),
     }
 }
 
-/// Hands the box the login this start asked for. Returns the host files a
-/// `share` binds read-write, as `(host file, path in the box home)`; the
-/// bind is the boundary's, the mount point is made here.
-///
-/// A `copy` is once: a box that already has the file keeps it. A host
-/// with no login to give is refused by name.
-pub(crate) fn seed_credentials(
-    mode: manifest::Credentials,
-    manifest: &manifest::Manifest,
-    home: &Path,
-) -> Vec<(String, String)> {
+/// A `copy` is once: a box that already holds a login keeps it. A `share`
+/// only needs something to mount on; the bind is the boundary's.
+fn credentials(home: &Confined, seeds: &Seeds<'_>) -> Result<Vec<(String, String)>, String> {
+    let mode = seeds.credentials;
     if mode == manifest::Credentials::None {
-        return Vec::new();
+        return Ok(Vec::new());
     }
-    let host = host_home();
+    let host = host_home()?;
     let mut shared = Vec::new();
-    for file in manifest::credential_files(manifest) {
+    for file in manifest::credential_files(seeds.manifest) {
         let source = host.join(file);
         if !source.is_file() {
-            fail(&format!(
+            return Err(format!(
                 "credentials = \"{mode}\", but the host has no {}; \
                  log in on the host first, or start with --credentials none",
                 source.display()
             ));
         }
-        let target = home.join(file);
+        let held = home.read(file)?;
         if mode == manifest::Credentials::Share {
             println!("credentials: sharing {} read-write", source.display());
             shared.push((source.display().to_string(), (*file).to_owned()));
-        }
-        if target.exists() {
-            continue;
-        }
-        let seed = match mode {
-            manifest::Credentials::Copy => {
-                println!("credentials: copied {} into the box home", source.display());
-                std::fs::read(&source)
-                    .unwrap_or_else(|e| fail(&format!("cannot read {}: {e}", source.display())))
+            if held.is_none() {
+                home.write(file, b"", PRIVATE)?;
             }
-            _ => Vec::new(),
-        };
-        replace_file_private(&target, seed).unwrap_or_else(|e| fail(&e));
+        } else if held.is_none_or(|login| login.is_empty()) {
+            println!("credentials: copied {} into the box home", source.display());
+            let login = std::fs::read(&source)
+                .map_err(|e| format!("cannot read {}: {e}", source.display()))?;
+            home.write(file, &login, PRIVATE)?;
+        }
     }
-    shared
+    Ok(shared)
 }
 
 /// The host's CA bundle, when the manifest asks to trust it: the first of
 /// the paths distros keep it at, followed through symlinks to the real
-/// file so the mount cannot dangle. A host without any is an error the
-/// user must see — they asked for a trust the box cannot get.
-pub(crate) fn host_ca(manifest: &manifest::Manifest) -> Option<String> {
+/// file so the mount cannot dangle.
+pub(crate) fn host_ca(manifest: &manifest::Manifest) -> Result<Option<String>, String> {
     if !manifest.access.host_ca {
-        return None;
+        return Ok(None);
     }
     let candidates = [
         "/etc/ssl/certs/ca-certificates.crt", // Debian, Arch, Alpine
@@ -243,26 +174,22 @@ pub(crate) fn host_ca(manifest: &manifest::Manifest) -> Option<String> {
     let found = candidates
         .iter()
         .find(|path| Path::new(path).is_file())
-        .unwrap_or_else(|| {
-            fail("[access] host_ca is set, but no CA bundle exists at any known host path")
-        });
+        .ok_or("[access] host_ca is set, but no CA bundle exists at any known host path")?;
     let real = std::fs::canonicalize(found)
-        .unwrap_or_else(|e| fail(&format!("cannot resolve the host CA bundle {found}: {e}")));
-    Some(real.display().to_string())
+        .map_err(|e| format!("cannot resolve the host CA bundle {found}: {e}"))?;
+    Ok(Some(real.display().to_string()))
 }
 
-/// `~` in a manifest grant means the host's home, expanded here because a
-/// home directory is not something the pure core can know.
-pub(crate) fn expand_home(path: &str) -> String {
+/// `~` in a manifest grant means the host's home.
+pub(crate) fn expand_home(path: &str) -> Result<String, String> {
     match path.strip_prefix("~/") {
-        Some(rest) => host_home().join(rest).display().to_string(),
-        None => path.to_owned(),
+        Some(rest) => Ok(host_home()?.join(rest).display().to_string()),
+        None => Ok(path.to_owned()),
     }
 }
 
-fn host_home() -> PathBuf {
-    match std::env::var_os("HOME") {
-        Some(home) => PathBuf::from(home),
-        None => fail("HOME is not set, so `~` in a grant cannot be expanded"),
-    }
+fn host_home() -> Result<PathBuf, String> {
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .ok_or_else(|| "HOME is not set, so the host's home cannot be found".to_owned())
 }

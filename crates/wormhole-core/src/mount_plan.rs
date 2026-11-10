@@ -76,15 +76,13 @@ pub enum MountOp {
         /// Permission bits for the mount point, as passed in `mode=`.
         mode: u32,
     },
-    /// A tmpfs that starts out holding a copy of `seed`. What makes a
-    /// read-only root usable: `/etc` and `/var` must be writable, and a
-    /// bare tmpfs over either would hide the image's own contents — the CA
-    /// bundle, `apk`'s configuration — rather than let the box change them.
-    /// Both are small, so the copy is cheap where copying the whole image
-    /// is not.
+    /// A tmpfs that starts out holding a copy of the image's own directory
+    /// at `target`. What makes a read-only root usable: `/etc` and `/var`
+    /// must be writable, and a bare tmpfs over either would hide the
+    /// image's own contents rather than let the box change them.
     TmpfsFrom {
         target: PathBuf,
-        seed: PathBuf,
+        image: PathBuf,
         mode: u32,
     },
     /// Synthetic file written into the box, never bound from the host.
@@ -436,7 +434,7 @@ pub fn compute(
             for target in WRITABLE_OVER_READONLY {
                 ops.push(MountOp::TmpfsFrom {
                     target: PathBuf::from(target),
-                    seed: image.join(target.trim_start_matches('/')),
+                    image: image.to_owned(),
                     mode: 0o755,
                 });
             }
@@ -925,14 +923,11 @@ mod tests {
             &host_resolver(),
         )
         .expect("plan");
-        for (target, seed) in [
-            ("/etc", "/data/images/abc/etc"),
-            ("/var", "/data/images/abc/var"),
-        ] {
+        for target in ["/etc", "/var"] {
             assert!(
                 ops.contains(&MountOp::TmpfsFrom {
                     target: PathBuf::from(target),
-                    seed: PathBuf::from(seed),
+                    image: PathBuf::from("/data/images/abc"),
                     mode: 0o755,
                 }),
                 "{target} missing from {ops:#?}"
