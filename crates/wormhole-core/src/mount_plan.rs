@@ -554,7 +554,7 @@ fn lend(image: &Path, ops: &[MountOp]) -> Vec<MountOp> {
 }
 
 /// Rejects escapes, collapses duplicates and covered nested grants, and
-/// orders parents before children so binds mount inside their parents.
+/// orders the rest so each bind mounts inside the ones above it.
 fn validate_and_normalize(workspace: &Path, grants: &[Grant]) -> Result<Vec<Grant>, PlanError> {
     for g in grants {
         if !g.requested.is_absolute() {
@@ -578,7 +578,8 @@ fn validate_and_normalize(workspace: &Path, grants: &[Grant]) -> Result<Vec<Gran
     }
 
     let mut sorted: Vec<Grant> = grants.to_vec();
-    sorted.sort_by(|a, b| (&a.requested, &a.target).cmp(&(&b.requested, &b.target)));
+    // By where it lands: a mount inside another must come after it.
+    sorted.sort_by(|a, b| (&a.target, &a.requested).cmp(&(&b.target, &b.requested)));
     // The same source at the same target merges to one mount; rw wins
     // because the user explicitly granted it.
     sorted.dedup_by(|dup, kept| {
@@ -1085,6 +1086,25 @@ mod tests {
             .position(|t| *t == Path::new("/opt/data/sub"))
             .unwrap();
         assert!(parent < child);
+    }
+
+    #[test]
+    fn a_retargeted_grant_mounts_after_the_grant_it_lands_inside() {
+        let grants = [
+            Grant::bound("/etc/ca/bundle.pem", "/opt/ssl/certs/bundle.pem", false),
+            Grant::direct("/opt/ssl", true),
+        ];
+        let ops = plan(&grants).unwrap();
+        let targets: Vec<&Path> = binds(&ops).into_iter().map(|(_, t, _)| t).collect();
+        let outer = targets
+            .iter()
+            .position(|t| *t == Path::new("/opt/ssl"))
+            .unwrap();
+        let inner = targets
+            .iter()
+            .position(|t| *t == Path::new("/opt/ssl/certs/bundle.pem"))
+            .unwrap();
+        assert!(outer < inner, "{targets:?}");
     }
 
     #[test]
