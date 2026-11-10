@@ -28,7 +28,7 @@ pub fn ensure_base(manifest: &Manifest, data_home: &Path) -> Result<PathBuf, Str
     fetch(&manifest.image.base, &tarball)?;
     verify(&tarball, &manifest.image.base_sha256, "rootfs")?;
     extract(&tarball, &partial)?;
-    remove_file(&tarball)?;
+    remove(&tarball)?;
 
     finish(&partial, &base)
 }
@@ -127,15 +127,17 @@ fn verify(file: &Path, expected: &str, what: &str) -> Result<(), String> {
     }
 }
 
-/// `./dev` is skipped because its device nodes cannot be created without
-/// privileges, and the box mounts its own `/dev` anyway.
+/// The archive's `/dev` is skipped: its device nodes cannot be made
+/// without privilege, and the box mounts its own.
 fn extract(tarball: &Path, into: &Path) -> Result<(), String> {
     run(
         Command::new("tar")
             .arg("--extract")
             .arg("--auto-compress")
             .arg("--no-same-owner")
-            .arg("--exclude=./dev/*")
+            // Anchored: only the archive's own top-level `dev`, spelled
+            // with or without the leading `./`.
+            .args(["--anchored", "--exclude=./dev/*", "--exclude=dev/*"])
             .arg("--file")
             .arg(tarball)
             .arg("--directory")
@@ -171,8 +173,4 @@ pub fn remove(path: &Path) -> Result<(), String> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(format!("cannot clear {}: {e}", path.display())),
     }
-}
-
-fn remove_file(path: &Path) -> Result<(), String> {
-    fs::remove_file(path).map_err(|e| format!("cannot remove {}: {e}", path.display()))
 }
