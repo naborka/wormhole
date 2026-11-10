@@ -1,6 +1,5 @@
-//! Fact gathering for `wormhole doctor`. Each probe reads a file, runs a
-//! syscall, or spawns a child; the judgement — message and severity —
-//! lives in `wormhole_core::doctor::outcome`.
+//! Fact gathering for `wormhole doctor`. A probe only gathers: message
+//! and severity are decided in `wormhole_core::doctor::outcome`.
 
 use std::fs;
 use std::process::Command;
@@ -31,7 +30,6 @@ fn run(probe: Probe) -> Outcome {
     }
 }
 
-/// Read `path` and judge its content; a read error is its own failure.
 fn read_and_check(path: &str, check: impl FnOnce(&str) -> Outcome) -> Outcome {
     match fs::read_to_string(path) {
         Ok(content) => check(&content),
@@ -61,8 +59,8 @@ fn limited_scope() -> Result<(), String> {
     }
 }
 
-/// `cp --reflink=always` in the data home, where a box's root is copied
-/// from its image: whether that copy is free or the whole image again.
+/// Tried in the data home, where a box's root is copied from its image.
+/// `Ok(false)` means that copy is the whole image again.
 fn reflink_copy() -> Result<bool, String> {
     let data = crate::data_home().join("wormhole");
     fs::create_dir_all(&data).map_err(|e| format!("cannot create {}: {e}", data.display()))?;
@@ -79,8 +77,8 @@ fn reflink_copy() -> Result<bool, String> {
     Ok(output.status.success())
 }
 
-/// Runs `wormhole __probe`, which tries a user namespace in a process
-/// of its own: a failed unshare must not be this process's.
+/// In a process of its own: an unshare that worked would leave the
+/// doctor itself inside the new user namespace.
 fn userns_probe() -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let output = Command::new(exe)
@@ -94,7 +92,6 @@ fn userns_probe() -> Result<(), String> {
     }
 }
 
-/// Child side of `userns_probe`. Exits the process.
 pub fn child_probe() -> ! {
     let entered = nix::sched::unshare(nix::sched::CloneFlags::CLONE_NEWUSER);
     match entered {

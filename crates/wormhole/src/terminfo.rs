@@ -1,15 +1,10 @@
-//! Carrying the host's description of its own terminal into the box.
+//! Carries the host's description of its terminal into the box home.
 //!
-//! `TERM` is only a name; every curses program turns it into a description
-//! by looking it up, and a box carries only what its image ships. So a box
-//! handed the name and not the description behind it does not know what it
-//! is drawing on — and a box handed a name the image happens to carry has
-//! been told something untrue instead.
-//!
-//! Both are the same hole: the box's terminal is decided without the box
-//! being able to resolve it. Carrying the description closes it, and the
-//! name can then be the true one. Where to read and where to write is
-//! decided in `wormhole_core::terminfo`; this only moves the bytes.
+//! `TERM` is only a name: a program looks its description up, and a box
+//! holds only the descriptions its image ships. So the description
+//! travels with the name, or the name does not travel. Where to read and
+//! where to write is decided in `wormhole_core::terminfo`; this only
+//! moves the bytes.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -18,11 +13,8 @@ use wormhole_core::terminfo;
 
 use crate::confined::Confined;
 
-/// The host environment as a box may be given it: the terminal's
-/// description carried into the home, and `TERM` dropped when it could not
-/// be — a name with no description behind it is worse than the merely
-/// approximate one the manifest declares, and dropping it is what lets
-/// that declaration stand.
+/// Drops `TERM` when its description could not be carried, so the
+/// fallback `box_env` names stands instead.
 pub fn carried(mut host: BTreeMap<String, String>, home: &Confined) -> BTreeMap<String, String> {
     if carry(&host, home).is_none() {
         host.remove("TERM");
@@ -30,8 +22,8 @@ pub fn carried(mut host: BTreeMap<String, String>, home: &Confined) -> BTreeMap<
     host
 }
 
-/// Carries the host's description of `TERM` into the box home. Returns the
-/// name the box can now look up, or `None` when nothing could be carried.
+/// Returns the name the box can now look up, or `None` when nothing
+/// could be carried.
 pub fn carry(host: &BTreeMap<String, String>, home: &Confined) -> Option<String> {
     let term = host.get("TERM")?;
     let target = terminfo::seeded_at(term)?;
@@ -112,8 +104,6 @@ mod tests {
         );
     }
 
-    /// The name means nothing without the description, so a terminal the
-    /// host cannot describe must not be named to the box.
     #[test]
     fn a_terminal_the_host_cannot_describe_is_not_named_to_the_box() {
         let (_host, root) = host_database("xterm-ghostty", b"x");
@@ -138,8 +128,6 @@ mod tests {
         assert!(!home.path().join(".terminfo").exists());
     }
 
-    /// The name is used as a path. One that is really a path must find
-    /// nothing, rather than reach out of the database or into the home.
     #[test]
     fn a_terminal_name_that_is_really_a_path_carries_nothing() {
         let (_host, root) = host_database("xterm-ghostty", b"x");
@@ -155,8 +143,6 @@ mod tests {
         assert!(!home.path().join(".terminfo").exists());
     }
 
-    /// A box home is kept and started again. A second start in another
-    /// terminal must describe that one too.
     #[test]
     fn a_second_start_in_another_terminal_carries_that_one_too() {
         let (_first, first) = host_database("xterm-ghostty", b"ghostty");
@@ -179,9 +165,6 @@ mod tests {
         );
     }
 
-    /// A description the user compiled for themselves lives in their own
-    /// home, and that user is exactly the one whose terminal the image
-    /// does not ship.
     #[test]
     fn a_description_the_user_compiled_for_themselves_travels_too() {
         let host_home = scratch();
@@ -207,10 +190,6 @@ mod tests {
         );
     }
 
-    /// The environment handed on keeps `TERM` only when the description
-    /// went with it. What the manifest then makes of an absent `TERM` is
-    /// `box_env`'s own rule, proved against the shipped manifests in
-    /// `tests/manifests.rs`.
     #[test]
     fn the_environment_handed_on_names_the_terminal_only_once_it_resolves() {
         let (_host, root) = host_database("xterm-ghostty", b"ghostty");

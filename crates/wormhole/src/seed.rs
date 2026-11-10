@@ -27,9 +27,9 @@ pub(crate) struct Seeds<'a> {
     pub(crate) credentials: manifest::Credentials,
 }
 
-/// Seeds the kept home, fresh on every start, so nothing a past box wrote
-/// there outlives the manifest. Returns the host login files a `share`
-/// binds read-write, as `(host file, path in the box home)`.
+/// Runs on every start, so nothing an earlier start seeded outlives the
+/// manifest. Returns the host login files a `share` binds read-write, as
+/// `(host file, path in the box home)`.
 pub(crate) fn home(home: &Confined, seeds: &Seeds<'_>) -> Result<Vec<(String, String)>, String> {
     instructions(home, seeds)?;
     preflight(home, seeds)?;
@@ -167,9 +167,8 @@ fn credentials(home: &Confined, seeds: &Seeds<'_>) -> Result<Vec<(String, String
     Ok(shared)
 }
 
-/// The host's CA bundle, when the manifest asks to trust it: the first of
-/// the paths distros keep it at, followed through symlinks to the real
-/// file so the mount cannot dangle.
+/// The first of the paths distros keep the CA bundle at, resolved to the
+/// real file so the mount cannot dangle.
 pub(crate) fn host_ca(manifest: &manifest::Manifest) -> Result<Option<String>, String> {
     if !manifest.access.host_ca {
         return Ok(None);
