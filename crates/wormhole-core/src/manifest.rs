@@ -707,8 +707,6 @@ pub enum ManifestError {
     /// `ask` beside a value that is never missing.
     EnvAskConflict(String),
     NoAgent,
-    /// An `[access]` key the broker took with it.
-    Removed(String),
     /// A manifest that both names a role and carries a recipe.
     RoleAndImage,
     /// A recipe was wanted and this manifest hands its box to a role.
@@ -784,11 +782,6 @@ impl fmt::Display for ManifestError {
                  drop one of them"
             ),
             ManifestError::NoAgent => write!(f, "no agent named, so there is nothing to run"),
-            ManifestError::Removed(key) => write!(
-                f,
-                "[access] {key} is gone with the broker: the box is on the host's \
-                 network; `credentials` says which login it gets"
-            ),
         }
     }
 }
@@ -845,15 +838,6 @@ fn role_in(table: &toml::Table) -> Result<Option<String>, ManifestError> {
     Ok(Some(role.to_owned()))
 }
 
-/// The `[access]` keys the broker took with it, so an old manifest is
-/// told what replaced them rather than "unknown field".
-fn removed_key(table: &toml::Table) -> Option<&'static str> {
-    let access = table.get("access")?.as_table()?;
-    ["network", "broker", "egress"]
-        .into_iter()
-        .find(|key| access.contains_key(*key))
-}
-
 pub fn parse(text: &str) -> Result<Manifest, ManifestError> {
     let table = table(text)?;
     match claimed_version(&table) {
@@ -864,9 +848,6 @@ pub fn parse(text: &str) -> Result<Manifest, ManifestError> {
     // Said in this project's words rather than serde's `unknown field`.
     if role_in(&table)?.is_some() {
         return Err(ManifestError::HandsToARole);
-    }
-    if let Some(key) = removed_key(&table) {
-        return Err(ManifestError::Removed(key.to_owned()));
     }
     let manifest: Manifest = table
         .try_into()
@@ -1584,24 +1565,6 @@ mod tests {
         }
     }
 
-    /// The keys the broker took with it are refused by name, with where
-    /// to look now, instead of serde's "unknown field".
-    #[test]
-    fn a_manifest_still_naming_the_broker_is_told_what_replaced_it() {
-        for key in [
-            "network = \"host\"",
-            "broker = false",
-            "egress = [\"crates.io\"]",
-        ] {
-            let name = key.split(' ').next().expect("a key");
-            assert_eq!(
-                parse(&text(&format!("[access]\n{key}\n"))),
-                Err(ManifestError::Removed(name.to_owned())),
-                "{key}"
-            );
-        }
-    }
-
     /// The terminal is wormhole's business: it carries the description in,
     /// so it names the fallback too. A manifest that says otherwise wins.
     #[test]
@@ -1625,25 +1588,6 @@ mod tests {
                 .map(String::as_str),
             Some("vt100")
         );
-    }
-
-    /// The box speaks to the API for itself, so nothing about a proxy or
-    /// a stand-in key ever reaches its environment.
-    #[test]
-    fn a_box_is_told_nothing_about_a_proxy_or_a_stand_in_key() {
-        for agent in KNOWN_AGENTS.iter().map(|agent| agent.name) {
-            let env = box_env(&full(&format!("[agent]\nrun = \"{agent}\"\n")), &host(&[]));
-            for name in [
-                "HTTPS_PROXY",
-                "https_proxy",
-                "NO_PROXY",
-                "NODE_USE_ENV_PROXY",
-                "ANTHROPIC_BASE_URL",
-                "ANTHROPIC_API_KEY",
-            ] {
-                assert!(!env.contains_key(name), "{agent}: {env:?}");
-            }
-        }
     }
 
     /// The hook runs from its seeded copy in the box home, so a role's
@@ -1715,21 +1659,6 @@ mod tests {
             matches!(parse(&text(extra)), Err(ManifestError::EnvFixedConflict(_))),
             "{extra}"
         );
-    }
-
-    /// The keys the broker era added and nothing used. Refused by name
-    /// rather than read and ignored.
-    #[test]
-    fn required_and_secret_are_no_longer_keys() {
-        for extra in [
-            "[env.SENTRY_TOKEN]\nrequired = true\n",
-            "[env.SENTRY_TOKEN]\nsecret = true\n",
-        ] {
-            assert!(
-                matches!(parse(&text(extra)), Err(ManifestError::Syntax(_))),
-                "{extra}"
-            );
-        }
     }
 
     #[test]

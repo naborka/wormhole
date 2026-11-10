@@ -216,11 +216,9 @@ Nothing here filters a connection; what `[access]` decides is what of
 with no `[access]` table holds no login of yours and reaches the
 workspace and nothing else.
 
-A manifest from before the broker went that still says `network`,
-`broker` or `egress` is refused by name, with `credentials` as the
-pointer. A host with no `/etc/resolv.conf` and no `dns` line is refused
-too: a box on the host's network with no resolver would fail every
-lookup and blame the network.
+A host with no `/etc/resolv.conf` and no `dns` line is refused: a box on
+the host's network with no resolver would fail every lookup and blame
+the network.
 
 ## `[runtime]` — how the box is made
 
