@@ -35,7 +35,7 @@ Three things follow.
 | Host files outside the workspace | mount namespace: unmounted paths do not exist | strong |
 | A start led onto the host by a planted link | every path in a tree the agent owns is opened through a directory handle the kernel keeps inside (`openat2`) | strong |
 | Host kernel compromise | no capability, `no_new_privs`, a seccomp filter. A kernel bug reachable through an allowed syscall still wins | weak, narrowed |
-| Runaway resource use | `[limits]`: cgroup v2 caps on cpu, memory and process count, only when the manifest asks | see section 7 |
+| Runaway resource use | `[limits]`: caps on cpu, memory and process count, held by a scope of your systemd, only when the manifest asks | see section 7 |
 
 ## 2. The boundary
 
@@ -249,10 +249,14 @@ Accepted risks, said plainly.
    shape only: absolute, no `..`, no symlink, no overlap with the
    workspace. A role that asks for `~` gets your home, read-write, once you
    approve it. The approval screen is the whole defence.
-7. **`[limits]` is unverified.** No test runs a box under a limit. The
-   cgroup is made inside the launcher's own, and the kernel can refuse that
-   where the launcher's cgroup holds processes. The start is then refused;
-   a limit is never skipped in silence. Disk use has no limit at all.
+7. **`[limits]` needs systemd, and is unproven against a real one.** A
+   limited box runs in a scope made by `systemd-run --user`. The kernel
+   lets a cgroup limit its children only when it holds no process itself,
+   and wormhole's own always holds wormhole, so wormhole cannot make that
+   place by hand. A host with no systemd user session refuses the start;
+   a limit is never skipped in silence. The tests prove wormhole asks for
+   the scope correctly. None runs under a real systemd. Disk use has no
+   limit at all.
 8. **Boxes that share.** Two boxes on one tree overwrite each other's
    uncommitted edits. A box shared by several workspaces lets an agent in
    one read what the others left in its home.

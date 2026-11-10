@@ -7,7 +7,7 @@ pub mod gc;
 pub mod help;
 pub mod home;
 pub mod launch;
-pub mod limits_cgroup;
+pub mod limits;
 pub mod manifest;
 pub mod mount_plan;
 pub mod paths;

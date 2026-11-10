@@ -137,8 +137,9 @@ over never goes uncounted.
 
 ## What it can use of the machine
 
-`[limits]` caps cpu, memory and process count through cgroup v2. Absent
-means the kernel's default, which is no limit. A limit that cannot be
+`[limits]` caps cpu, memory and process count. The box runs in a scope
+of your own systemd, made with `systemd-run --user`, which holds the
+caps. Absent means the kernel's default, which is no limit. A limit that cannot be
 applied stops the box rather than being skipped, because a manifest that
 asked for a ceiling and silently got none is the failure the limit exists
 to prevent. The box starts inside its limits, so nothing it forks runs

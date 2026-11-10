@@ -33,9 +33,12 @@ true.
 - **`wormhole attach` never borrows your whole environment.** A box whose
   recorded environment could not be read got the attaching shell's
   variables instead. It refuses, and says to restart the box.
-- **`[limits]` holds from the first moment.** The limits were applied
-  after the box started, so its first process could slip out. The box now
-  starts inside them, and a bad value is refused before anything runs.
+- **`[limits]` works.** It never did: wormhole made the box's cgroup
+  inside its own, and the kernel refuses to limit the children of a
+  cgroup that holds a process, which wormhole's always does. A limited
+  box now runs in a scope made by your systemd (`systemd-run --user`),
+  starts inside it, and a bad value is refused before anything runs. A
+  host with no systemd user session refuses a manifest with `[limits]`.
 - **The panel's command list asks before it removes.** Choosing "remove"
   from the `:` list deleted the box at once. It asks, as the `x` key does.
 - **Ctrl plus a letter is not that letter.** In the panel Ctrl-D acted as
@@ -53,7 +56,7 @@ true.
 - An image whose `/etc/resolv.conf` is a link starts.
 - `wormhole doctor` runs five checks, each one about something a box
   needs: user namespaces, their limit, safe path opening (Linux 5.6),
-  cgroup delegation, and cheap copies where images are kept.
+  a limited systemd scope, and cheap copies where images are kept.
 - A manifest that still names a removed key is refused like any unknown
   key.
 - The test suite runs on every push, and the kernel tests start real

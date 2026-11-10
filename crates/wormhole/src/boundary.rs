@@ -34,7 +34,7 @@ use nix::sys::wait::{WaitStatus, waitpid};
 use nix::unistd::{ForkResult, Pid, execve, fork};
 use wormhole_core::ca;
 use wormhole_core::launch;
-use wormhole_core::limits_cgroup;
+use wormhole_core::limits;
 use wormhole_core::mount_plan::{self, BOX_HOSTNAME, MountOp, Root, User, home_in_box};
 use wormhole_core::run::{RootMode, WaitOutcome, exit_code};
 use wormhole_core::spec::{self, BoxSpec, RunsAs, Start};
@@ -87,23 +87,19 @@ pub fn plan(start: &Start) -> Result<BoxSpec, String> {
 }
 
 /// Runs a planned box and returns the exit code to report.
-pub fn run(spec: &BoxSpec, limits: &limits_cgroup::Limits) -> Result<i32, String> {
-    let (mut child, _dir) = boxed(spec)?;
-    // The box goes in the cgroup, this process does not: an OOM kill must
-    // take the box and leave the thing that reports how it died.
-    let cgroup = limited_cgroup(limits)?;
-    if let Some(cgroup) = &cgroup {
-        start_inside(&mut child, cgroup)?;
-    }
-    let mut child = child
-        .spawn()
-        .map_err(|e| format!("cannot spawn the box: {e}"))?;
+pub fn run(spec: &BoxSpec, limits: &limits::Limits) -> Result<i32, String> {
+    let properties = limits.properties().map_err(|e| e.to_string())?;
+    let (mut child, _dir) = boxed(spec, &properties)?;
+    let mut child = child.spawn().map_err(|e| match e.kind() {
+        std::io::ErrorKind::NotFound if !properties.is_empty() => format!(
+            "[limits] needs `{SCOPE_MAKER}`, and this host has none: a box is \
+             limited by the scope the user's systemd runs it in"
+        ),
+        _ => format!("cannot spawn the box: {e}"),
+    })?;
     let _quiet = ignore_terminal_signals();
-    let ended = child.wait();
-    if let Some(cgroup) = &cgroup {
-        let _ = fs::remove_dir(cgroup);
-    }
-    ended
+    child
+        .wait()
         .map(|status| exit_code(wait_outcome(status)))
         .map_err(|e| format!("cannot wait for the box: {e}"))
 }
@@ -145,7 +141,7 @@ pub fn build(
     };
     // Terminal signals stay on: Ctrl-C ends this process, and the build
     // box with it.
-    let (mut child, _dir) = boxed(&spec)?;
+    let (mut child, _dir) = boxed(&spec, &[])?;
     let status = child
         .status()
         .map_err(|e| format!("cannot start the build box: {e}"))?;
@@ -159,17 +155,34 @@ pub fn build(
     }
 }
 
+/// What makes the scope a limited box runs in.
+const SCOPE_MAKER: &str = "systemd-run";
+
 /// `wormhole __boxed <dir>`, ready to spawn, and the private directory it
 /// reads its spec from and assembles its root in. The directory goes when
 /// the handle does.
-fn boxed(spec: &BoxSpec) -> Result<(Command, tempfile::TempDir), String> {
+///
+/// With `limits`, the box starts inside a scope of the user's systemd
+/// carrying them: `systemd-run --scope` makes the scope, enters it and
+/// becomes the command, so the box is never outside its limits.
+fn boxed(spec: &BoxSpec, limits: &[String]) -> Result<(Command, tempfile::TempDir), String> {
     let exe = std::env::current_exe().map_err(|e| format!("cannot find own binary: {e}"))?;
     let dir = tempfile::tempdir().map_err(|e| format!("cannot create the box's directory: {e}"))?;
     let text = spec::to_json(spec)?;
     fs::create_dir(dir.path().join(ROOT))
         .and_then(|()| fs::write(dir.path().join(SPEC), text))
         .map_err(|e| format!("cannot write the box spec: {e}"))?;
-    let mut child = Command::new(exe);
+    let mut child = if limits.is_empty() {
+        Command::new(exe)
+    } else {
+        let mut scoped = Command::new(SCOPE_MAKER);
+        scoped.args(["--user", "--scope", "--quiet", "--collect"]);
+        for property in limits {
+            scoped.arg("--property").arg(property);
+        }
+        scoped.arg("--").arg(exe);
+        scoped
+    };
     child.arg("__boxed").arg(dir.path());
     die_with_launcher(&mut child);
     Ok((child, dir))
@@ -514,76 +527,6 @@ fn enter_namespaces(runs_as: RunsAs) -> Result<(), String> {
     write("/proc/self/uid_map", &runs_as.id_map(uid))?;
     write("/proc/self/gid_map", &runs_as.id_map(gid))?;
     nix::unistd::sethostname(BOX_HOSTNAME).map_err(|e| format!("cannot set hostname: {e}"))
-}
-
-/// Makes the box's cgroup, with the manifest's limits already in it.
-/// `None` when the manifest asks for none.
-///
-/// Refuses rather than warns: a box told to cap its memory that silently
-/// did not is the failure this exists to prevent.
-///
-/// The cgroup is a child of our own, the only place an unprivileged
-/// process may make one. Its parent must delegate the controllers first,
-/// or the child's limit files are simply absent.
-fn limited_cgroup(limits: &limits_cgroup::Limits) -> Result<Option<PathBuf>, String> {
-    let files = limits.files().map_err(|e| e.to_string())?;
-    if files.is_empty() {
-        return Ok(None);
-    }
-    // `0::/user.slice/...` is the v2 line, and on a v2-only host the only
-    // line.
-    let own = fs::read_to_string("/proc/self/cgroup")
-        .map_err(|e| format!("cannot read this process's cgroup: {e}"))?
-        .lines()
-        .find_map(|line| line.strip_prefix("0::").map(str::to_owned))
-        .ok_or_else(|| {
-            "[limits] needs cgroup v2 and this host has no unified hierarchy; run `wormhole doctor`"
-                .to_owned()
-        })?;
-    let parent = PathBuf::from("/sys/fs/cgroup").join(own.trim_start_matches('/'));
-
-    // Before the directory: once the parent has a child the kernel
-    // refuses the change.
-    let wanted = limits.controllers();
-    let enable: String = wanted.iter().map(|c| format!("+{c} ")).collect();
-    fs::write(parent.join("cgroup.subtree_control"), enable.trim_end()).map_err(|e| {
-        format!(
-            "cannot delegate {} to {}: {e}; cgroup v2 delegation is what [limits] needs",
-            wanted.join(", "),
-            parent.display()
-        )
-    })?;
-
-    let group = parent.join(format!("wormhole-{}", std::process::id()));
-    fs::create_dir_all(&group).map_err(|e| format!("cannot create {}: {e}", group.display()))?;
-    for (file, content) in files {
-        fs::write(group.join(file), &content)
-            .map_err(|e| format!("cannot write {file} = {content}: {e}"))?;
-    }
-    Ok(Some(group))
-}
-
-/// Puts the child in the cgroup before it runs anything, so nothing it
-/// forks can start outside the limits.
-fn start_inside(child: &mut Command, cgroup: &Path) -> Result<(), String> {
-    use std::os::unix::process::CommandExt as _;
-    let procs = CString::new(cgroup.join("cgroup.procs").as_os_str().as_bytes())
-        .map_err(|e| format!("cannot name the box's cgroup: {e}"))?;
-    #[expect(
-        unsafe_code,
-        reason = "pre_exec runs in the forked child; open and write are async-signal-safe"
-    )]
-    unsafe {
-        child.pre_exec(move || {
-            use nix::fcntl::{OFlag, open};
-            use nix::sys::stat::Mode;
-            // `0` is "the process writing this".
-            let file = open(procs.as_c_str(), OFlag::O_WRONLY, Mode::empty())?;
-            nix::unistd::write(&file, b"0")?;
-            Ok(())
-        });
-    }
-    Ok(())
 }
 
 /// The named resolver, or the host's own `resolv.conf` with its symlink

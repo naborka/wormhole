@@ -44,7 +44,7 @@ pub struct Manifest {
     pub runtime: Runtime,
     /// What the box may use of the machine.
     #[serde(default)]
-    pub limits: crate::limits_cgroup::Limits,
+    pub limits: crate::limits::Limits,
     /// The box's whole environment, declared. Nothing else reaches it.
     #[serde(default)]
     pub env: BTreeMap<String, EnvVar>,

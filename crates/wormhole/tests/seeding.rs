@@ -199,3 +199,49 @@ fn a_copy_keeps_the_login_the_box_already_has() {
         "box\n"
     );
 }
+
+#[test]
+fn a_limit_on_a_host_with_nothing_to_make_a_scope_is_refused_by_name() {
+    let world = World::new("run = \"claude\"\n");
+    let manifest = world.workspace.join("wormhole.toml");
+    let mut text = std::fs::read_to_string(&manifest).expect("manifest");
+    // Read-only, so the start copies no root and needs no tool on PATH.
+    text.push_str("[runtime]\nrootfs = \"readonly\"\n[limits]\nmemory = \"64M\"\n");
+    std::fs::write(&manifest, text).expect("manifest");
+    assert!(build_in(&world.workspace, &world.data).status.success());
+
+    let refused = common::binary()
+        .args(["box", "--", "/bin/true"])
+        .current_dir(&world.workspace)
+        .env("XDG_DATA_HOME", &world.data)
+        .env("XDG_CONFIG_HOME", world.temp.path().join("config"))
+        .env("HOME", world.host_home())
+        .env("PATH", world.temp.path().join("no-tools-here"))
+        .output()
+        .expect("wormhole should spawn");
+
+    assert!(!refused.status.success());
+    assert!(
+        stderr(&refused).contains("[limits] needs `systemd-run`"),
+        "{}",
+        stderr(&refused)
+    );
+}
+
+#[test]
+fn a_limit_that_cannot_be_read_is_refused_before_anything_runs() {
+    let world = World::new("run = \"claude\"\n");
+    let manifest = world.workspace.join("wormhole.toml");
+    let mut text = std::fs::read_to_string(&manifest).expect("manifest");
+    text.push_str("[runtime]\nrootfs = \"readonly\"\n[limits]\nmemory = \"lots\"\n");
+    std::fs::write(&manifest, text).expect("manifest");
+    assert!(build_in(&world.workspace, &world.data).status.success());
+
+    let refused = world.start(&[]);
+
+    assert!(
+        stderr(&refused).contains("[limits] memory wants a size"),
+        "{}",
+        stderr(&refused)
+    );
+}

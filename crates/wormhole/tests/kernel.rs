@@ -682,3 +682,54 @@ fn a_box_holds_no_environment_but_the_declared() {
     let said = String::from_utf8_lossy(&output.stdout);
     assert!(said.contains("leak=[]"), "{said}");
 }
+
+/// A stand-in for `systemd-run --scope`: records what it was asked for,
+/// then becomes the command, as the real one does.
+fn fake_scope_maker(dir: &Path) -> PathBuf {
+    let bin = dir.join("bin");
+    std::fs::create_dir_all(&bin).expect("bin");
+    let script = bin.join("systemd-run");
+    std::fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\necho \"$@\" > {}\nwhile [ \"$1\" != \"--\" ]; do shift; done\nshift\nexec \"$@\"\n",
+            dir.join("asked").display()
+        ),
+    )
+    .expect("script");
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).expect("mode");
+    bin
+}
+
+#[test]
+fn a_limited_box_starts_inside_a_scope_carrying_its_limits() {
+    let real = RealBox::new("[limits]\nmemory = \"64M\"\npids = 20\ncpu = \"1.5\"\n");
+    let bin = fake_scope_maker(real.temp.path());
+    let path = format!(
+        "{}:{}",
+        bin.display(),
+        std::env::var("PATH").expect("a PATH")
+    );
+
+    let output = real
+        .wormhole(&["box", "--", "/bin/sh", "-c", "echo inside"])
+        .env("PATH", path)
+        .output()
+        .expect("wormhole should spawn");
+
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(String::from_utf8_lossy(&output.stdout).contains("inside"));
+    let asked = std::fs::read_to_string(real.temp.path().join("asked")).expect("it was asked");
+    assert!(
+        asked.starts_with(
+            "--user --scope --quiet --collect \
+             --property CPUQuota=150% --property MemoryMax=67108864 --property TasksMax=20 -- "
+        ),
+        "{asked}"
+    );
+    assert!(asked.contains("__boxed"), "{asked}");
+}

@@ -13,7 +13,7 @@ pub enum Probe {
     UserNamespaces,
     MaxUserNamespaces,
     ConfinedPaths,
-    CgroupDelegation,
+    Limits,
     Reflink,
 }
 
@@ -22,7 +22,7 @@ impl Probe {
         Probe::UserNamespaces,
         Probe::MaxUserNamespaces,
         Probe::ConfinedPaths,
-        Probe::CgroupDelegation,
+        Probe::Limits,
         Probe::Reflink,
     ];
 
@@ -31,7 +31,7 @@ impl Probe {
             Probe::UserNamespaces => "unprivileged user namespaces",
             Probe::MaxUserNamespaces => "user.max_user_namespaces",
             Probe::ConfinedPaths => "confined paths (openat2)",
-            Probe::CgroupDelegation => "cgroup v2 delegation",
+            Probe::Limits => "limits (a systemd scope)",
             Probe::Reflink => "reflink in the data home",
         }
     }

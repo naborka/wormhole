@@ -248,11 +248,12 @@ memory = "512M"    # also "2G", or plain bytes
 pids = 256         # the cheap answer to a fork bomb
 ```
 
-cgroup v2 caps, applied to the box and not to the process reporting on it.
+Caps on the box, not on the process reporting on it. The box runs in a
+scope of your own systemd, made with `systemd-run --user`, which holds them.
 The box starts inside them, and a bad value is refused before anything
 runs. A limit that cannot be applied **stops the box**: a manifest that
 asked for a ceiling and silently got none is the exact failure the limit
-exists to prevent. Applying them needs a delegated cgroup hierarchy;
+exists to prevent. Applying them needs a systemd user session;
 `wormhole doctor` says whether your host has one.
 
 ## `[env.NAME]`: the environment

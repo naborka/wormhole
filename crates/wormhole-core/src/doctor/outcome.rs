@@ -34,19 +34,15 @@ pub fn confined_paths(open: Result<(), String>) -> Outcome {
     }
 }
 
-/// Informational: only `[limits]` needs a delegated cgroup hierarchy, and a
-/// start that asks for a limit it cannot apply already refuses loudly. A
-/// box with no `[limits]` runs without it, so its absence is not a reason
-/// the host cannot run wormhole.
-pub fn cgroup_delegation(content: &str) -> Outcome {
-    let missing = parse::missing_cgroup_controllers(content);
-    if missing.is_empty() {
-        Outcome::Pass
-    } else {
-        Outcome::Info(format!(
-            "controllers not delegated: {}; needed only for [limits]",
-            missing.join(", ")
-        ))
+/// Informational: only `[limits]` needs the user's systemd to make a
+/// scope, and a start that asks for a limit it cannot get already
+/// refuses. `made` is whether a limited scope could be made right now.
+pub fn limits(made: Result<(), String>) -> Outcome {
+    match made {
+        Ok(()) => Outcome::Pass,
+        Err(e) => Outcome::Info(format!(
+            "no limited systemd scope could be made ({e}); needed only for [limits]"
+        )),
     }
 }
 
@@ -96,18 +92,10 @@ mod tests {
         assert!(matches!(confined_paths(err()), Outcome::Fail(_)));
     }
 
-    /// Only `[limits]` needs delegation, and a start that cannot apply a
-    /// limit refuses on its own, so the missing controllers inform here.
     #[test]
-    fn cgroup_delegation_informs_because_only_limits_need_it() {
-        assert_eq!(
-            cgroup_delegation("cpuset cpu io memory pids\n"),
-            Outcome::Pass
-        );
-        assert!(matches!(
-            cgroup_delegation("cpuset io memory\n"),
-            Outcome::Info(_)
-        ));
+    fn a_host_that_cannot_limit_a_box_can_still_run_one() {
+        assert_eq!(limits(Ok(())), Outcome::Pass);
+        assert!(matches!(limits(err()), Outcome::Info(_)));
     }
 
     #[test]

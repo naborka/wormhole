@@ -26,7 +26,7 @@ fn run(probe: Probe) -> Outcome {
                 .and_then(|root| root.handle("."))
                 .map(|_| ()),
         ),
-        Probe::CgroupDelegation => cgroup_delegation(),
+        Probe::Limits => outcome::limits(limited_scope()),
         Probe::Reflink => outcome::reflink(reflink_copy()),
     }
 }
@@ -46,16 +46,19 @@ fn max_user_namespaces() -> Outcome {
     )
 }
 
-fn cgroup_delegation() -> Outcome {
-    let uid = nix::unistd::getuid();
-    let path =
-        format!("/sys/fs/cgroup/user.slice/user-{uid}.slice/user@{uid}.service/cgroup.controllers");
-    // No file means no controllers delegated, which the grader treats as
-    // informational: only `[limits]` needs delegation, and a start that
-    // asks for a limit it cannot apply refuses on its own. Failing closed
-    // here would say the host cannot run a box it runs fine.
-    let content = fs::read_to_string(&path).unwrap_or_default();
-    outcome::cgroup_delegation(&content)
+/// A limited scope, made for real and thrown away: the only way to know
+/// the user's systemd will make one when a box asks.
+fn limited_scope() -> Result<(), String> {
+    let made = Command::new("systemd-run")
+        .args(["--user", "--scope", "--quiet", "--collect"])
+        .args(["--property", "MemoryMax=64M", "--", "true"])
+        .output()
+        .map_err(|e| format!("systemd-run: {e}"))?;
+    if made.status.success() {
+        Ok(())
+    } else {
+        Err(String::from_utf8_lossy(&made.stderr).trim().to_owned())
+    }
 }
 
 /// `cp --reflink=always` in the data home, where a box's root is copied
