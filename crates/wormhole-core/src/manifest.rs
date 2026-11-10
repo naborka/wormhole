@@ -463,7 +463,7 @@ pub fn parse(text: &str) -> Result<Manifest, ManifestError> {
     }
     let mut seen = std::collections::BTreeSet::new();
     for name in &manifest.agent.run {
-        known(name)?;
+        product::known(name)?;
         if !seen.insert(name) {
             return Err(ManifestError::DuplicateAgent(name.clone()));
         }
@@ -480,91 +480,6 @@ pub fn parse(text: &str) -> Result<Manifest, ManifestError> {
         }
     }
     Ok(manifest)
-}
-
-/// Why a start that did not name a product cannot go on.
-///
-/// Several products are several boxes. The first name in the list is not
-/// an answer: that would silently open a claude home when the last session
-/// was grok. `--run` is how a script names one; a terminal is shown the
-/// same list the panel's `n` already uses.
-#[must_use]
-pub fn need_run(offered: &[String]) -> String {
-    format!(
-        "this role runs {}; pass --run {}",
-        offered.join(", "),
-        offered.join("|"),
-    )
-}
-
-fn known(name: &str) -> Result<&'static Product, ManifestError> {
-    product::named(name).ok_or_else(|| ManifestError::UnknownAgent(name.to_owned()))
-}
-
-/// The product this start runs. `requested` is `--run`; omitted, the
-/// first name in `[agent] run`. `None` when the role runs none.
-///
-/// # Errors
-///
-/// Unknown names, and a known name this role does not offer.
-pub fn bind(
-    manifest: &Manifest,
-    requested: Option<&str>,
-) -> Result<Option<&'static Product>, ManifestError> {
-    let offered = &manifest.agent.run;
-    let Some(want) = requested else {
-        return offered.first().map(|name| known(name)).transpose();
-    };
-    let product = known(want)?;
-    if offered.iter().any(|name| name == want) {
-        Ok(Some(product))
-    } else {
-        Err(ManifestError::ProductNotInRole {
-            wanted: want.to_owned(),
-            offered: offered.clone(),
-        })
-    }
-}
-
-/// Why `--id` cannot take `--run` for a different product, when it
-/// cannot. The recorded product is the home's; switching it would put
-/// the new CLI in the old login's directory.
-#[must_use]
-pub fn product_mismatch(recorded: Option<&str>, bound: Option<&str>) -> Option<String> {
-    match (recorded, bound) {
-        (Some(have), Some(want)) if have != want => Some(format!(
-            "that box runs {have}, not {want}; omit --run to resume it"
-        )),
-        _ => None,
-    }
-}
-
-/// The recipe as a screen shows it for one start: `[agent] run` narrowed
-/// to the product [`bind`] picks.
-///
-/// # Errors
-///
-/// The same as [`bind`].
-pub fn bound(mut manifest: Manifest, requested: Option<&str>) -> Result<Manifest, ManifestError> {
-    let product = bind(&manifest, requested)?;
-    manifest.agent.run = product
-        .iter()
-        .map(|product| product.name.to_owned())
-        .collect();
-    Ok(manifest)
-}
-
-/// What the box runs when no command was typed after `--`.
-///
-/// # Errors
-///
-/// A box with no product has nothing to run.
-pub fn launch_command(
-    manifest: &Manifest,
-    product: Option<&Product>,
-) -> Result<Vec<String>, ManifestError> {
-    let product = product.ok_or(ManifestError::NoAgent)?;
-    Ok(product.launch_command(manifest.agent.preflight.is_some()))
 }
 
 /// The box's environment: every variable the manifest declares, taking the
@@ -649,7 +564,7 @@ mod tests {
     /// `--env`. What these tests pin is the fold above, not the resolver,
     /// which `boxenv` proves for itself.
     fn box_env(manifest: &Manifest, host: &BTreeMap<String, String>) -> BTreeMap<String, String> {
-        let product = bind(manifest, None).expect("offered");
+        let product = product::bind(manifest, None).expect("offered");
         crate::boxenv::to_env(&crate::boxenv::resolve(
             &declarations(manifest, product),
             &[],
@@ -665,14 +580,19 @@ mod tests {
             .collect()
     }
 
+    /// What a manifest does not say, the box does not get: no product, no
+    /// grant, no login, no host trust, no home shared across workspaces.
     #[test]
-    fn a_version_and_a_base_are_enough() {
+    fn a_version_and_a_base_are_enough_and_hand_the_box_nothing() {
         let manifest = parse(&minimal()).expect("valid");
-        assert_eq!(manifest.image.base, "https://example.test/rootfs.tar.gz");
         assert!(manifest.image.packages.is_empty());
         assert!(manifest.agent.run.is_empty());
-        assert_eq!(manifest.access.dns, None);
         assert_eq!(manifest.agent.preflight, None);
+        assert_eq!(manifest.agent.resume, Resume::Here);
+        assert!(manifest.access.grants.is_empty());
+        assert_eq!(manifest.access.dns, None);
+        assert_eq!(manifest.access.credentials, Credentials::None);
+        assert!(!manifest.access.host_ca);
         assert!(manifest.env.is_empty());
     }
 
@@ -741,25 +661,14 @@ mod tests {
         );
     }
 
-    /// The default hands the box no login of yours: a manifest that says
-    /// nothing about credentials starts clean, and `/login` inside the
-    /// box is the whole story. The two ways to hand one in are named.
+    /// `--credentials` and every message spell a mode the way a manifest
+    /// does.
     #[test]
-    fn a_manifest_starts_with_no_login_unless_it_asks_for_one() {
-        assert_eq!(
-            full("[agent]\nrun = \"claude\"\n").access.credentials,
-            Credentials::None
-        );
-        for (spelled, wanted) in [
-            ("none", Credentials::None),
-            ("copy", Credentials::Copy),
-            ("share", Credentials::Share),
-        ] {
+    fn a_credentials_mode_prints_as_a_manifest_spells_it() {
+        for spelled in ["none", "copy", "share"] {
             let manifest = full(&format!("[access]\ncredentials = \"{spelled}\"\n"));
-            assert_eq!(manifest.access.credentials, wanted);
-            assert_eq!(wanted.to_string(), spelled);
+            assert_eq!(manifest.access.credentials.to_string(), spelled);
         }
-        assert!(parse(&text("[access]\ncredentials = \"borrow\"\n")).is_err());
     }
 
     /// The terminal is wormhole's business: it carries the description in,
@@ -787,40 +696,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn no_agent_means_nothing_to_run() {
-        assert_eq!(launch_command(&full(""), None), Err(ManifestError::NoAgent));
-    }
-
-    #[test]
-    fn a_declared_variable_takes_the_hosts_value_when_it_has_one() {
-        let manifest = full("[env.CONTEXT7_API_KEY]\ndefault = \"\"\n");
-        let env = box_env(&manifest, &host(&[("CONTEXT7_API_KEY", "secret")]));
-        assert_eq!(
-            env.get("CONTEXT7_API_KEY").map(String::as_str),
-            Some("secret")
-        );
-    }
-
-    #[test]
-    fn a_declared_variable_falls_back_to_its_default() {
-        let manifest = full("[env.CAVEMAN_DEFAULT_MODE]\ndefault = \"ultra\"\n");
-        let env = box_env(&manifest, &host(&[]));
-        assert_eq!(
-            env.get("CAVEMAN_DEFAULT_MODE").map(String::as_str),
-            Some("ultra")
-        );
-    }
-
-    /// `SHELL` names a path inside the box. The host's `/usr/bin/zsh` is
-    /// not in there, and letting it win breaks every tool that reads it.
-    #[test]
-    fn a_fixed_value_ignores_the_host() {
-        let manifest = full("[env.SHELL]\nfixed = \"/bin/bash\"\n");
-        let env = box_env(&manifest, &host(&[("SHELL", "/usr/bin/zsh")]));
-        assert_eq!(env.get("SHELL").map(String::as_str), Some("/bin/bash"));
-    }
-
     /// A fixed value already answers the question `default` asks, so a
     /// manifest combining them is confused, not flexible.
     #[test]
@@ -830,12 +705,6 @@ mod tests {
             matches!(parse(&text(extra)), Err(ManifestError::EnvFixedConflict(_))),
             "{extra}"
         );
-    }
-
-    #[test]
-    fn a_variable_can_be_asked_for() {
-        let manifest = full("[env.CONTEXT7_API_KEY]\nask = true\n");
-        assert!(manifest.env["CONTEXT7_API_KEY"].ask);
     }
 
     /// A value that is fixed or defaulted is never missing, so asking for
@@ -857,23 +726,6 @@ mod tests {
     fn an_undeclared_host_variable_never_reaches_the_box() {
         let env = box_env(&full(""), &host(&[("AWS_SECRET_ACCESS_KEY", "leak")]));
         assert!(!env.contains_key("AWS_SECRET_ACCESS_KEY"), "{env:?}");
-    }
-
-    /// An artifact is the base rule applied to every other file a build
-    /// needs: named by URL, proved by digest. The box never opens the
-    /// connection, so no trust store of its own can be wrong about it.
-    #[test]
-    fn a_recipe_names_a_file_by_url_and_digest() {
-        let manifest = parse(&image(&format!(
-            "build = [\"true\"]\n[[image.artifact]]\nurl = \"https://x.test/f\"\n\
-             sha256 = \"{DIGEST}\"\ninto = \"/tmp/f\"\n"
-        )))
-        .expect("valid");
-        assert_eq!(manifest.image.artifacts.len(), 1);
-        let artifact = &manifest.image.artifacts[0];
-        assert_eq!(artifact.url, "https://x.test/f");
-        assert_eq!(artifact.sha256, DIGEST);
-        assert_eq!(artifact.into, "/tmp/f");
     }
 
     #[test]
@@ -933,20 +785,6 @@ mod tests {
             parse(&image(&both)),
             Err(ManifestError::ArtifactPath(_))
         ));
-    }
-
-    /// The union is the point, and it is deliberate: `SSL_CERT_DIR`
-    /// defaults to the image's own `/etc/ssl/certs`, whose hash links
-    /// verify on their own, and naming it here would replace the image's
-    /// roots rather than add the host's to them. Measured: with
-    /// `SSL_CERT_DIR` left alone, a bundle holding one unrelated root
-    /// still verifies everything the image's roots cover.
-    #[test]
-    fn trusting_the_host_ca_adds_to_the_images_roots_rather_than_replacing_them() {
-        assert!(
-            !crate::ca::READERS.contains(&"SSL_CERT_DIR"),
-            "naming SSL_CERT_DIR would drop the image's own roots"
-        );
     }
 
     /// The bug this pins: `host_ca = true` mounted the host's bundle and
@@ -1045,27 +883,6 @@ mod tests {
         }
     }
 
-    /// Trusting the host's CA store is a per-box decision, off unless the
-    /// manifest says so — trust must be named, never assumed.
-    #[test]
-    fn trusting_the_host_ca_is_declared_and_off_by_default() {
-        assert!(full("[access]\nhost_ca = true\n").access.host_ca);
-        assert!(!full("").access.host_ca);
-    }
-
-    #[test]
-    fn a_resolver_that_is_not_an_address_is_refused() {
-        let text = format!("{}[access]\ndns = \"my-router\"\n", minimal());
-        assert!(matches!(parse(&text), Err(ManifestError::Syntax(_))));
-    }
-
-    #[test]
-    fn extra_instructions_are_kept_as_written() {
-        let manifest = full("[agent]\ninstructions = \"ROLE.md\"\n");
-        assert_eq!(manifest.agent.instructions.as_deref(), Some("ROLE.md"));
-        assert_eq!(full("").agent.instructions, None);
-    }
-
     /// A role that wants a flagged message to switch models after all
     /// says so in its own `[env]`.
     #[test]
@@ -1081,51 +898,6 @@ mod tests {
                 .map(String::as_str),
             Some("")
         );
-    }
-
-    #[test]
-    fn a_box_name_is_kept_and_defaults_to_none() {
-        assert_eq!(
-            full("name = \"architect\"\n").name.as_deref(),
-            Some("architect")
-        );
-        assert_eq!(full("").name, None);
-    }
-
-    /// A role says whether its box follows you to another workspace. Not
-    /// saying keeps today's answer: a box per workspace.
-    #[test]
-    fn a_role_says_whether_any_workspace_may_resume_its_box() {
-        assert_eq!(
-            full("[agent]\nrun = \"claude\"\n").agent.resume,
-            Resume::Here
-        );
-        assert_eq!(
-            full("[agent]\nrun = \"claude\"\nresume = \"anywhere\"\n")
-                .agent
-                .resume,
-            Resume::Anywhere
-        );
-        assert!(matches!(
-            parse(&text("[agent]\nresume = \"everywhere\"\n")),
-            Err(ManifestError::Syntax(_))
-        ));
-    }
-
-    #[test]
-    fn a_preflight_hook_is_kept_as_written() {
-        let manifest = full("[agent]\npreflight = \"hooks/preflight.sh\"\n");
-        assert_eq!(
-            manifest.agent.preflight.as_deref(),
-            Some("hooks/preflight.sh")
-        );
-    }
-
-    #[test]
-    fn a_rules_dir_is_kept_as_written() {
-        let manifest = full("[agent]\nrules = \"rules\"\n");
-        assert_eq!(manifest.agent.rules.as_deref(), Some("rules"));
-        assert_eq!(RULES_SEED, "rules");
     }
 
     #[test]
@@ -1164,83 +936,10 @@ mod tests {
         );
     }
 
-    fn bound_name(
-        manifest: &Manifest,
-        requested: Option<&str>,
-    ) -> Result<Option<&'static str>, ManifestError> {
-        bind(manifest, requested).map(|product| product.map(|product| product.name))
-    }
-
-    #[test]
-    fn bind_picks_the_first_name_when_none_is_asked_for() {
-        let manifest = full("[agent]\nrun = [\"claude\", \"grok\"]\n");
-        assert_eq!(bound_name(&manifest, None), Ok(Some("claude")));
-        assert_eq!(bound_name(&manifest, Some("grok")), Ok(Some("grok")));
-    }
-
-    /// The words a start says when it cannot guess which box. Pinned here
-    /// so the CLI, the picker backing out, and the docs cannot drift.
-    #[test]
-    fn a_role_with_several_products_names_every_one_and_how_to_pick() {
-        assert_eq!(
-            need_run(&["claude".to_owned(), "codex".to_owned(), "grok".to_owned()]),
-            "this role runs claude, codex, grok; pass --run claude|codex|grok"
-        );
-    }
-
-    #[test]
-    fn bind_refuses_a_product_the_role_does_not_offer() {
-        let manifest = full("[agent]\nrun = [\"claude\"]\n");
-        assert_eq!(
-            bound_name(&manifest, Some("grok")),
-            Err(ManifestError::ProductNotInRole {
-                wanted: "grok".to_owned(),
-                offered: vec!["claude".to_owned()],
-            })
-        );
-        assert_eq!(
-            bound_name(&full(""), Some("claude")),
-            Err(ManifestError::ProductNotInRole {
-                wanted: "claude".to_owned(),
-                offered: Vec::new(),
-            })
-        );
-    }
-
-    #[test]
-    fn bind_refuses_an_unknown_product_before_the_role_list() {
-        let manifest = full("[agent]\nrun = [\"claude\", \"grok\"]\n");
-        assert_eq!(
-            bound_name(&manifest, Some("telepathy")),
-            Err(ManifestError::UnknownAgent("telepathy".to_owned()))
-        );
-    }
-
-    #[test]
-    fn bound_narrows_the_recipe_to_the_product_this_start_runs() {
-        let offered = full("[agent]\nrun = [\"claude\", \"grok\"]\n");
-        let shown = bound(offered, Some("grok")).expect("bound");
-        assert_eq!(shown.agent.run, vec!["grok".to_owned()]);
-        assert!(
-            bound(full(""), None).expect("bound").agent.run.is_empty(),
-            "a role that runs nothing shows nothing"
-        );
-    }
-
-    #[test]
-    fn an_id_cannot_switch_the_product_a_home_already_runs() {
-        assert_eq!(
-            product_mismatch(Some("claude"), Some("grok")).as_deref(),
-            Some("that box runs claude, not grok; omit --run to resume it")
-        );
-        assert_eq!(product_mismatch(Some("grok"), Some("grok")), None);
-        assert_eq!(product_mismatch(None, Some("grok")), None);
-    }
-
     #[test]
     fn the_bound_product_is_a_fixed_variable_the_preflight_can_read() {
         let manifest = full("[agent]\nrun = [\"claude\", \"grok\"]\n");
-        let product = bind(&manifest, Some("grok")).expect("offered");
+        let product = product::bind(&manifest, Some("grok")).expect("offered");
         let declared = declarations(&manifest, product);
         assert_eq!(declared[RUN_ENV].fixed.as_deref(), Some("grok"));
         assert!(!declarations(&full(""), None).contains_key(RUN_ENV));

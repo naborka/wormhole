@@ -171,6 +171,7 @@ mod tests {
 
     use super::*;
     use crate::manifest::{self, Manifest};
+    use crate::product;
 
     const WORKSPACE: &str = "/home/me/proj";
     const CLAUDE: &str = "run = \"claude\"\n";
@@ -194,7 +195,7 @@ mod tests {
         host: Option<&str>,
     ) -> Result<BTreeMap<&'static str, String>, String> {
         let manifest = manifest(agent);
-        manifest::bind(&manifest, None)
+        product::bind(&manifest, None)
             .expect("offered")
             .expect("a product")
             .config_writes(WORKSPACE, manifest.agent.model.as_deref())

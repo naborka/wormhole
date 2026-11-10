@@ -16,7 +16,8 @@ use nix::fcntl::Flock;
 
 use crate::confined::Confined;
 use wormhole_core::{
-    boxenv, doctor, gc, help, home, launch, manifest, paths, recipe, registry, run, spec, tui,
+    boxenv, doctor, gc, help, home, launch, manifest, paths, product, recipe, registry, run, spec,
+    tui,
 };
 
 const MANIFEST: &str = "wormhole.toml";
@@ -232,11 +233,11 @@ pub(crate) fn claim_build(data_home: &Path, digest: &str, what: &str) -> Flock<s
 /// list `n` in the panel already shows; off one, `--run` is the answer.
 fn pick_product(names: &[String]) -> String {
     if !roles::someone_is_present() {
-        fail(&manifest::need_run(names));
+        fail(&product::need_run(names));
     }
     match panel::choose_from(tui::RUN_HEADING, names).unwrap_or_else(|e| fail(&e)) {
         Some(index) => names[index].clone(),
-        None => fail(&manifest::need_run(names)),
+        None => fail(&product::need_run(names)),
     }
 }
 
@@ -317,10 +318,10 @@ fn run_box(args: &[String]) -> ! {
     let mut product = if unbound {
         None
     } else {
-        manifest::bind(&manifest, requested.as_deref()).unwrap_or_else(|e| fail(&e.to_string()))
+        product::bind(&manifest, requested.as_deref()).unwrap_or_else(|e| fail(&e.to_string()))
     };
     if let Some(refusal) =
-        manifest::product_mismatch(recorded.as_deref(), product.map(|product| product.name))
+        product::mismatch(recorded.as_deref(), product.map(|product| product.name))
     {
         fail(&refusal);
     }
@@ -358,8 +359,8 @@ fn run_box(args: &[String]) -> ! {
             .ok()
             .and_then(|record| record.agent)
             .or_else(|| tui::pick_run(&manifest).map(pick_product));
-        product = manifest::bind(&manifest, requested.as_deref())
-            .unwrap_or_else(|e| fail(&e.to_string()));
+        product =
+            product::bind(&manifest, requested.as_deref()).unwrap_or_else(|e| fail(&e.to_string()));
     }
 
     // What this box answers to besides its id. `--as` renames it; without
@@ -421,7 +422,7 @@ fn run_box(args: &[String]) -> ! {
 
     let command = match parsed.command {
         None => {
-            manifest::launch_command(&manifest, product).unwrap_or_else(|e| fail(&e.to_string()))
+            product::launch_command(&manifest, product).unwrap_or_else(|e| fail(&e.to_string()))
         }
         Some(command) => command,
     };
@@ -1315,7 +1316,7 @@ fn widening(data_home: &Path, record: &home::Record, here: &Path) -> bool {
     // still has a home, so this is reachable — and it is a sentence on a
     // screen, never the end of the panel. One unstartable box must not
     // take the list of every other one with it.
-    let shown = match manifest::bound(resolved.manifest, record.agent.as_deref()) {
+    let shown = match product::bound(resolved.manifest, record.agent.as_deref()) {
         Ok(shown) => shown,
         Err(why) => {
             say(&why.to_string());
@@ -1390,7 +1391,7 @@ fn new_box_from_panel(data_home: &Path) {
         } else {
             None
         };
-        let shown = manifest::bound(resolved.manifest, run.as_deref())
+        let shown = product::bound(resolved.manifest, run.as_deref())
             .unwrap_or_else(|e| fail(&e.to_string()));
         let digest = recipe::digest(&shown.image);
         let image = paths::image_dir(data_home, &digest);

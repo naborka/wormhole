@@ -82,6 +82,20 @@ pub fn readers_pointing_at(bundle: &str) -> impl Iterator<Item = (&'static str, 
 mod tests {
     use super::*;
 
+    /// The union is the point, and it is deliberate: `SSL_CERT_DIR`
+    /// defaults to the image's own `/etc/ssl/certs`, whose hash links
+    /// verify on their own, and naming it here would replace the image's
+    /// roots rather than add the host's to them. Measured: with
+    /// `SSL_CERT_DIR` left alone, a bundle holding one unrelated root
+    /// still verifies everything the image's roots cover.
+    #[test]
+    fn trusting_the_host_ca_adds_to_the_images_roots_rather_than_replacing_them() {
+        assert!(
+            !READERS.contains(&"SSL_CERT_DIR"),
+            "naming SSL_CERT_DIR would drop the image's own roots"
+        );
+    }
+
     /// The one the agent itself needs. Node reads no trust store from the
     /// filesystem, so without this `host_ca = true` mounts a bundle that
     /// the thing wormhole exists to run never opens.

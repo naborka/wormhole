@@ -2,7 +2,7 @@
 //! one: its command, where it reads its instructions, where its login
 //! lives, and what a start writes into its own config.
 
-use crate::manifest::{Credentials, PREFLIGHT_SEED};
+use crate::manifest::{Credentials, Manifest, ManifestError, PREFLIGHT_SEED};
 
 /// The one file every product's instructions live in, at the box home
 /// root. A start writes it once and plants a pointer at the path the
@@ -407,6 +407,91 @@ pub fn names() -> impl Iterator<Item = &'static str> {
     PRODUCTS.iter().map(|product| product.name)
 }
 
+/// Why a start that did not name a product cannot go on.
+///
+/// Several products are several boxes. The first name in the list is not
+/// an answer: that would silently open a claude home when the last session
+/// was grok. `--run` is how a script names one; a terminal is shown the
+/// same list the panel's `n` already uses.
+#[must_use]
+pub fn need_run(offered: &[String]) -> String {
+    format!(
+        "this role runs {}; pass --run {}",
+        offered.join(", "),
+        offered.join("|"),
+    )
+}
+
+pub(crate) fn known(name: &str) -> Result<&'static Product, ManifestError> {
+    named(name).ok_or_else(|| ManifestError::UnknownAgent(name.to_owned()))
+}
+
+/// The product this start runs. `requested` is `--run`; omitted, the
+/// first name in `[agent] run`. `None` when the role runs none.
+///
+/// # Errors
+///
+/// Unknown names, and a known name this role does not offer.
+pub fn bind(
+    manifest: &Manifest,
+    requested: Option<&str>,
+) -> Result<Option<&'static Product>, ManifestError> {
+    let offered = &manifest.agent.run;
+    let Some(want) = requested else {
+        return offered.first().map(|name| known(name)).transpose();
+    };
+    let product = known(want)?;
+    if offered.iter().any(|name| name == want) {
+        Ok(Some(product))
+    } else {
+        Err(ManifestError::ProductNotInRole {
+            wanted: want.to_owned(),
+            offered: offered.clone(),
+        })
+    }
+}
+
+/// Why `--id` cannot take `--run` for a different product, when it
+/// cannot. The recorded product is the home's; switching it would put
+/// the new CLI in the old login's directory.
+#[must_use]
+pub fn mismatch(recorded: Option<&str>, bound: Option<&str>) -> Option<String> {
+    match (recorded, bound) {
+        (Some(have), Some(want)) if have != want => Some(format!(
+            "that box runs {have}, not {want}; omit --run to resume it"
+        )),
+        _ => None,
+    }
+}
+
+/// The recipe as a screen shows it for one start: `[agent] run` narrowed
+/// to the product [`bind`] picks.
+///
+/// # Errors
+///
+/// The same as [`bind`].
+pub fn bound(mut manifest: Manifest, requested: Option<&str>) -> Result<Manifest, ManifestError> {
+    let product = bind(&manifest, requested)?;
+    manifest.agent.run = product
+        .iter()
+        .map(|product| product.name.to_owned())
+        .collect();
+    Ok(manifest)
+}
+
+/// What the box runs when no command was typed after `--`.
+///
+/// # Errors
+///
+/// A box with no product has nothing to run.
+pub fn launch_command(
+    manifest: &Manifest,
+    product: Option<&Product>,
+) -> Result<Vec<String>, ManifestError> {
+    let product = product.ok_or(ManifestError::NoAgent)?;
+    Ok(product.launch_command(manifest.agent.preflight.is_some()))
+}
+
 impl Product {
     /// What the box runs. With a preflight hook that is a shell which runs
     /// the seeded hook and then replaces itself with the product, so the
@@ -646,6 +731,106 @@ mod tests {
                 assert_eq!(product.credentials_refusal(mode), None, "{}", product.name);
             }
         }
+    }
+
+    /// A manifest whose role offers `names`, in that order.
+    fn offering(names: &[&str]) -> Manifest {
+        let agent = match names {
+            [] => String::new(),
+            names => format!("[agent]\nrun = [\"{}\"]\n", names.join("\", \"")),
+        };
+        crate::manifest::parse(&format!(
+            "version = {}\n{agent}[image]\nbase = \"https://example.test/rootfs.tar.gz\"\n\
+             base_sha256 = \"{}\"\n",
+            crate::manifest::VERSION,
+            "0".repeat(64)
+        ))
+        .expect("valid")
+    }
+
+    #[test]
+    fn no_agent_means_nothing_to_run() {
+        assert_eq!(
+            launch_command(&offering(&[]), None),
+            Err(ManifestError::NoAgent)
+        );
+    }
+
+    fn bound_name(
+        manifest: &Manifest,
+        requested: Option<&str>,
+    ) -> Result<Option<&'static str>, ManifestError> {
+        bind(manifest, requested).map(|product| product.map(|product| product.name))
+    }
+
+    #[test]
+    fn bind_picks_the_first_name_when_none_is_asked_for() {
+        let manifest = offering(&["claude", "grok"]);
+        assert_eq!(bound_name(&manifest, None), Ok(Some("claude")));
+        assert_eq!(bound_name(&manifest, Some("grok")), Ok(Some("grok")));
+    }
+
+    /// The words a start says when it cannot guess which box. Pinned here
+    /// so the CLI, the picker backing out, and the docs cannot drift.
+    #[test]
+    fn a_role_with_several_products_names_every_one_and_how_to_pick() {
+        assert_eq!(
+            need_run(&["claude".to_owned(), "codex".to_owned(), "grok".to_owned()]),
+            "this role runs claude, codex, grok; pass --run claude|codex|grok"
+        );
+    }
+
+    #[test]
+    fn bind_refuses_a_product_the_role_does_not_offer() {
+        let manifest = offering(&["claude"]);
+        assert_eq!(
+            bound_name(&manifest, Some("grok")),
+            Err(ManifestError::ProductNotInRole {
+                wanted: "grok".to_owned(),
+                offered: vec!["claude".to_owned()],
+            })
+        );
+        assert_eq!(
+            bound_name(&offering(&[]), Some("claude")),
+            Err(ManifestError::ProductNotInRole {
+                wanted: "claude".to_owned(),
+                offered: Vec::new(),
+            })
+        );
+    }
+
+    #[test]
+    fn bind_refuses_an_unknown_product_before_the_role_list() {
+        let manifest = offering(&["claude", "grok"]);
+        assert_eq!(
+            bound_name(&manifest, Some("telepathy")),
+            Err(ManifestError::UnknownAgent("telepathy".to_owned()))
+        );
+    }
+
+    #[test]
+    fn bound_narrows_the_recipe_to_the_product_this_start_runs() {
+        let offered = offering(&["claude", "grok"]);
+        let shown = bound(offered, Some("grok")).expect("bound");
+        assert_eq!(shown.agent.run, vec!["grok".to_owned()]);
+        assert!(
+            bound(offering(&[]), None)
+                .expect("bound")
+                .agent
+                .run
+                .is_empty(),
+            "a role that runs nothing shows nothing"
+        );
+    }
+
+    #[test]
+    fn an_id_cannot_switch_the_product_a_home_already_runs() {
+        assert_eq!(
+            mismatch(Some("claude"), Some("grok")).as_deref(),
+            Some("that box runs claude, not grok; omit --run to resume it")
+        );
+        assert_eq!(mismatch(Some("grok"), Some("grok")), None);
+        assert_eq!(mismatch(None, Some("grok")), None);
     }
 
     #[test]
