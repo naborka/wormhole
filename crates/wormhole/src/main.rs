@@ -124,7 +124,8 @@ fn init_cmd(args: &[String]) -> ! {
     // The same screen every install shows. What `init` writes grants a
     // credential and runs shell on this machine when the image is built,
     // so it is read out rather than left for somebody to find.
-    print!("{}", roles::preview_of(Path::new("."), WORKSPACE_LABEL));
+    let preview = roles::preview_of(Path::new("."), WORKSPACE_LABEL).unwrap_or_else(|e| fail(&e));
+    print!("{preview}");
     println!("wrote {MANIFEST}; `wormhole box` starts a box from it");
     std::process::exit(0);
 }
@@ -265,15 +266,23 @@ fn run_box(args: &[String]) -> ! {
     // Which role this is has to be settled before the search for a box to
     // resume: `--role alphaca` and `--role ./roles/alphaca` name one role,
     // and only resolving them says so.
-    let resolved = roles::resolve_manifest(role.as_deref());
+    let roles::Resolved {
+        manifest,
+        dir: manifest_dir,
+        role,
+    } = roles::resolve_manifest(role.as_deref());
+    let (role_source, role_typed) = match role {
+        Some(role) => (Some(role.source), Some(role.typed)),
+        None => (None, None),
+    };
     if let Some(refusal) =
-        named_record.and_then(|record| home::refused_as(record, resolved.source.as_deref()))
+        named_record.and_then(|record| home::refused_as(record, role_source.as_deref()))
     {
         fail(&refusal);
     }
     // A box made from a workspace's own file runs only in that workspace,
     // and a cloned repository must not decide how far its box reaches.
-    if resolved.source.is_none() && resolved.manifest.agent.resume == manifest::Resume::Anywhere {
+    if role_source.is_none() && manifest.agent.resume == manifest::Resume::Anywhere {
         fail(&format!(
             "this workspace's {MANIFEST} says resume = \"anywhere\", but a box made \
              from a workspace's own {MANIFEST} runs only there; that line belongs in a role"
@@ -285,13 +294,6 @@ fn run_box(args: &[String]) -> ! {
     // is a refusal, not a silent switch of the home's agent.
     let recorded = named_record.and_then(|record| record.agent.clone());
     let mut requested = parsed.run.clone().or(recorded.clone());
-    let roles::Resolved {
-        manifest,
-        dir: manifest_dir,
-        source: role_source,
-        typed: role_typed,
-        ..
-    } = resolved;
     // A new box with several products and no `--run` has nothing to
     // resume, so the product is asked before the box exists. `--id` and
     // `--run` already named one; a single product is not a choice.

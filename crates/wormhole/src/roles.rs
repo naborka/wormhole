@@ -1,5 +1,5 @@
 //! Roles: installing one, listing them, and resolving the manifest a
-//! start uses — the workspace's own, or a role reached by name, by
+//! start uses: the workspace's own, or a role reached by name, by
 //! directory, or by pinned commit.
 
 use std::path::{Path, PathBuf};
@@ -9,83 +9,81 @@ use wormhole_core::{manifest, paths, source};
 use crate::{MANIFEST, config_home, data_home, fail, image, panel, replace_file, usage};
 
 pub(crate) fn role_cmd(args: &[String]) -> ! {
-    match args {
-        [verb, reference] if verb == "add" => role_add(reference, None),
+    let done = match args {
+        [verb, reference] if verb == "add" => add(reference, None),
         [verb, reference, flag, name] if verb == "add" && flag == "--as" => {
-            role_add(reference, Some(name.clone()))
+            add(reference, Some(name))
         }
-        [verb] if verb == "list" => role_list(),
-        [verb, name] if verb == "show" => role_show(name),
-        [verb, name] if verb == "remove" => role_remove(name),
+        [verb] if verb == "list" => {
+            list();
+            Ok(())
+        }
+        [verb, name] if verb == "show" => recipe_of(name).map(|recipe| print!("{recipe}")),
+        [verb, name] if verb == "remove" => {
+            uninstall(name).map(|()| println!("role {name} removed"))
+        }
         _ => usage(ROLE_USAGE),
+    };
+    match done {
+        Ok(()) => std::process::exit(0),
+        Err(e) => fail(&e),
     }
 }
 
 const ROLE_USAGE: &str = "usage: wormhole role add <dir|<url|github:owner/repo>@<sha>> [--as <name>] \
      | wormhole role list | wormhole role show <name|dir> | wormhole role remove <name>";
 
-/// The name a role is installed under: what was asked for, or what its
-/// source implies. One rule about what may name a role, applied once,
-/// whichever kind of source it came from.
-fn role_name(given: Option<String>, implied: impl FnOnce() -> String) -> String {
-    let name = given.unwrap_or_else(implied);
-    if !source::is_usable_name(&name) {
-        fail(&source::SourceError::UnusableName(name).to_string());
+/// Only two kinds of source, unlike `--role`: an installed name is what
+/// `add` produces, never what it takes, so a bare word here is a
+/// directory.
+fn add(reference: &str, name: Option<&str>) -> Result<(), String> {
+    let name = match source::names(reference) {
+        source::Names::Repo(_) => add_pinned(reference, name)?,
+        source::Names::Dir(_) | source::Names::Installed(_) => {
+            let (name, dir) = link(Path::new(reference), name)?;
+            let line = format!("role {name} at {}", dir.display());
+            print!("{}", preview_of(&dir, &line)?);
+            name
+        }
+    };
+    println!("role {name} installed; start it with `wormhole box --role {name}`");
+    Ok(())
+}
+
+fn usable(name: String) -> Result<String, String> {
+    if source::is_usable_name(&name) {
+        Ok(name)
+    } else {
+        Err(source::SourceError::UnusableName(name).to_string())
     }
-    name
 }
 
-/// Which of the two kinds of source this is.
-///
-/// Only two, unlike `--role`: an installed name is what `add` produces,
-/// never what it takes, so a bare word here is a directory rather than a
-/// third form to be ambiguous with.
-fn role_add(reference: &str, name: Option<String>) -> ! {
-    match source::names(reference) {
-        source::Names::Repo(_) => add_pinned(reference, name),
-        source::Names::Dir(_) | source::Names::Installed(_) => add_local(reference, name),
-    }
-}
-
-/// One role under the config home, as the scan of that directory found
-/// it. The kind is carried rather than dropped: `role list` needs it, and
-/// deciding it twice cost two more stats per role.
-pub(crate) struct Installed {
-    pub(crate) name: String,
-    pub(crate) dir: PathBuf,
-    /// Whether it is a pointer at a commit rather than a recipe on this
-    /// machine. A bool and not the kind: the scan already refused the
-    /// third case, so a row that renders "not a role" cannot happen.
-    pub(crate) pinned: bool,
-}
-
-/// `wormhole role add <dir> [--as <name>]`: give a role you wrote a name.
+/// Gives a role you wrote a name, and returns the name and the directory.
 ///
 /// A symlink, not a copy: the directory is the role, and a copy would
-/// leave the name quietly running whatever the recipe said on the day it
-/// was installed. Nothing is fetched and nothing is approved — there is
-/// no commit to approve, and a directory can change a second after any
-/// approval, so a gate here would be a promise wormhole cannot keep.
-fn add_local(path: &str, name: Option<String>) -> ! {
+/// keep running what the recipe said on the day it was installed. Nothing
+/// is approved: a directory can change a second after any approval.
+fn link(path: &Path, name: Option<&str>) -> Result<(String, PathBuf), String> {
     let dir =
-        std::fs::canonicalize(path).unwrap_or_else(|e| fail(&format!("cannot read {path}: {e}")));
+        std::fs::canonicalize(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
     if !dir.join(MANIFEST).is_file() {
-        fail(&format!(
-            "{path} has no {MANIFEST} in it, so it is not a role"
+        return Err(format!(
+            "{} has no {MANIFEST} in it, so it is not a role",
+            path.display()
         ));
     }
-    let name = role_name(name, || {
-        dir.file_name()
+    let name = usable(match name {
+        Some(name) => name.to_owned(),
+        None => dir
+            .file_name()
             .and_then(|name| name.to_str())
             .unwrap_or_default()
-            .to_owned()
-    });
-
+            .to_owned(),
+    })?;
     let slot = paths::role_dir(&config_home(), &name);
-    // Asked of the link itself, never through it: a name already taken is
-    // a name already taken, whatever kind of role is behind it.
+    // Asked of the link itself, never through it.
     if std::fs::symlink_metadata(&slot).is_ok() {
-        fail(&format!(
+        return Err(format!(
             "role {name} is already installed at {}; \
              `wormhole role remove {name}` frees the name",
             slot.display()
@@ -93,29 +91,64 @@ fn add_local(path: &str, name: Option<String>) -> ! {
     }
     let roles = paths::roles_dir(&config_home());
     std::fs::create_dir_all(&roles)
-        .unwrap_or_else(|e| fail(&format!("cannot create {}: {e}", roles.display())));
+        .map_err(|e| format!("cannot create {}: {e}", roles.display()))?;
     std::os::unix::fs::symlink(&dir, &slot)
-        .unwrap_or_else(|e| fail(&format!("cannot install role {name}: {e}")));
-
-    print!(
-        "{}",
-        preview_of(&dir, &format!("role {name} at {}", dir.display()))
-    );
-    println!("role {name} installed; start it with `wormhole box --role {name}`");
-    std::process::exit(0);
+        .map_err(|e| format!("cannot install role {name}: {e}"))?;
+    Ok((name, dir))
 }
 
-/// What every installed role is, where it points, and whether it could
-/// start right now. The panel shows this too, but only to somebody
-/// sitting at it.
-fn role_list() -> ! {
+/// Installs a role the panel was given the directory of. A role pinned to
+/// somebody else's commit stays a typed `role add`: that approval is what
+/// stands between a stranger's shell and this machine.
+pub(crate) fn install(reference: &str) -> Result<(), String> {
+    if let source::Names::Repo(_) = source::names(reference) {
+        return Err(format!(
+            "{reference} is a repository; `wormhole role add {reference}` fetches it, \
+             shows the whole recipe and asks, which is not something a keystroke should do"
+        ));
+    }
+    link(Path::new(reference), None).map(|_| ())
+}
+
+fn kind_of(dir: &Path) -> source::RoleKind {
+    source::role_kind(
+        dir.join(MANIFEST).is_file(),
+        dir.join(source::POINTER).is_file(),
+    )
+}
+
+fn read_pointer(dir: &Path) -> Result<source::Source, String> {
+    let pointer = dir.join(source::POINTER);
+    let text = std::fs::read_to_string(&pointer)
+        .map_err(|e| format!("cannot read {}: {e}", pointer.display()))?;
+    source::parse(&text).map_err(|e| e.to_string())
+}
+
+/// What a pin still needs before a box can start from it.
+fn pin_state(data_home: &Path, sha: &str) -> source::Missing {
+    source::missing(
+        paths::checkout_dir(data_home, sha).is_dir(),
+        paths::approval_file(data_home, sha).is_file(),
+    )
+}
+
+/// One role under the config home, as the scan of that directory found
+/// it.
+pub(crate) struct Installed {
+    pub(crate) name: String,
+    pub(crate) dir: PathBuf,
+    /// A pointer at a commit, rather than a recipe on this machine.
+    pub(crate) pinned: bool,
+}
+
+fn list() {
     let roles = listed(&data_home());
     if roles.is_empty() {
         println!(
             "no roles installed in {}",
             paths::roles_dir(&config_home()).display()
         );
-        std::process::exit(0);
+        return;
     }
     let mut rows = vec![["NAME", "FROM", "STATE"].map(str::to_owned).to_vec()];
     rows.extend(
@@ -124,21 +157,25 @@ fn role_list() -> ! {
             .map(|role| vec![role.name, role.from, role.state]),
     );
     print!("{}", wormhole_core::table::render(&rows));
-    std::process::exit(0);
 }
 
 /// Every installed role, read off the disk. One body, so `role list` and
-/// the roles tab cannot disagree about what is installed or whether it
-/// can start.
+/// the roles tab cannot disagree.
 pub(crate) fn listed(data_home: &Path) -> Vec<wormhole_core::tui::RoleRow> {
     installed_roles()
         .into_iter()
         .map(|role| {
             let (from, state) = if role.pinned {
-                pinned_row(&role.dir.join(source::POINTER), data_home)
+                match read_pointer(&role.dir) {
+                    Ok(pinned) => (
+                        source::describe(&pinned),
+                        pin_state(data_home, &pinned.sha).state().to_owned(),
+                    ),
+                    Err(_) => ("?".to_owned(), "unreadable pointer".to_owned()),
+                }
             } else {
-                // `read_link` and not `canonicalize`: the row says where
-                // this name points, which is what `role remove` unlinks.
+                // `read_link`, not `canonicalize`: the row says where this
+                // name points, which is what `role remove` unlinks.
                 (
                     std::fs::read_link(&role.dir)
                         .unwrap_or(role.dir)
@@ -156,62 +193,31 @@ pub(crate) fn listed(data_home: &Path) -> Vec<wormhole_core::tui::RoleRow> {
         .collect()
 }
 
-/// Where a pinned role points and whether this host holds it. A pin that
-/// was never fetched is listed rather than hidden — it is installed, and
-/// the row is where you find out one command is missing.
-fn pinned_row(pointer: &Path, data_home: &Path) -> (String, String) {
-    let unreadable = || ("?".to_owned(), "unreadable pointer".to_owned());
-    let Ok(text) = std::fs::read_to_string(pointer) else {
-        return unreadable();
-    };
-    let Ok(pinned) = source::parse(&text) else {
-        return unreadable();
-    };
-    let state = source::missing(
-        paths::checkout_dir(data_home, &pinned.sha).is_dir(),
-        paths::approval_file(data_home, &pinned.sha).is_file(),
-    );
-    (source::describe(&pinned), state.state().to_owned())
-}
-
-/// The screen `role add` asks with, for a role that is already here.
-///
-/// A dry run for `--role`, and the only way to read an approval screen
-/// again once it has been answered.
-fn role_show(name: &str) -> ! {
-    if let source::Names::Repo(_) = source::names(name) {
-        fail("a repository is shown by `wormhole role add`, which fetches it first");
-    }
-    let at = role_source_dir(name, Fetch::IfAsked).unwrap_or_else(|e| fail(&e));
-    // The resolver's own line is the preview's header, so `show` prints
-    // one `manifest:` line rather than two.
-    print!("{}", preview_of(&at.dir, &at.label));
-    std::process::exit(0);
-}
-
-/// The whole recipe a manifest would run, printed to a stdout with nobody
-/// at it. One body, so what `add` shows, what `show` shows and what the
-/// approval screen shows can never drift apart.
-pub(crate) fn preview_of(dir: &Path, source_line: &str) -> String {
+/// The whole recipe a manifest would run. One body, so what `add` shows,
+/// what `show` shows and what the approval screen shows cannot drift.
+pub(crate) fn preview_of(dir: &Path, source_line: &str) -> Result<String, String> {
     let path = dir.join(MANIFEST);
     let text = std::fs::read_to_string(&path)
-        .unwrap_or_else(|e| fail(&format!("cannot read {}: {e}", path.display())));
-    let manifest = manifest::parse(&text).unwrap_or_else(|e| fail(&e.to_string()));
+        .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    let manifest = manifest::parse(&text).map_err(|e| e.to_string())?;
     let image = paths::image_dir(&data_home(), &manifest::recipe_digest(&manifest));
-    wormhole_core::tui::preview(&manifest, source_line, image.is_dir())
+    Ok(wormhole_core::tui::preview(
+        &manifest,
+        source_line,
+        image.is_dir(),
+    ))
 }
 
-/// The same recipe drawn for somebody sitting at a terminal, with the keys
-/// it offers. Only `panel::confirm` gets this one — a key offered to a
-/// stdout nobody is watching is a lie.
-pub(crate) fn preview_screen(dir: &Path, source_line: &str) -> String {
-    preview_of(dir, source_line)
-}
-
-fn role_remove(name: &str) -> ! {
-    uninstall(name).unwrap_or_else(|e| fail(&e));
-    println!("role {name} removed");
-    std::process::exit(0);
+/// The recipe of a role that is already here: a dry run for `--role`, and
+/// the only way to read an approval screen again once it was answered.
+pub(crate) fn recipe_of(name: &str) -> Result<String, String> {
+    if let source::Names::Repo(_) = source::names(name) {
+        return Err(
+            "a repository is shown by `wormhole role add`, which fetches it first".to_owned(),
+        );
+    }
+    let at = role_at(name, Fetch::Never)?;
+    preview_of(&at.dir, &at.label)
 }
 
 /// Takes a role's name back: unlinks a local role, drops a pin's pointer.
@@ -246,88 +252,79 @@ pub(crate) fn uninstall(name: &str) -> Result<(), String> {
     removed.map_err(|e| format!("cannot remove role {name}: {e}"))
 }
 
-/// `wormhole role add <ref>@<sha> [--as <name>]`: fetch a role out of a
-/// git repository, show what it would run, ask, and write the pointer that
-/// makes `--role <name>` reach it.
+/// Fetches a role out of a git repository, shows what it would run,
+/// asks, and writes the pointer that makes `--role <name>` reach it.
+/// Returns the name.
 ///
-/// Everything expensive and everything human happens here, on purpose. A
-/// launch afterwards touches no network and asks no question, so a role
-/// from a repository is as usable from a script as one on this machine.
-fn add_pinned(reference: &str, name: Option<String>) -> ! {
-    let pinned = source::parse_ref(reference).unwrap_or_else(|e| fail(&e.to_string()));
-    let name = role_name(name, || {
-        source::default_name(&pinned.url).unwrap_or_else(|e| fail(&e.to_string()))
-    });
-
+/// Everything expensive and everything human happens here. A launch
+/// afterwards touches no network and asks no question.
+fn add_pinned(reference: &str, name: Option<&str>) -> Result<String, String> {
+    let pinned = source::parse_ref(reference).map_err(|e| e.to_string())?;
+    let name = usable(match name {
+        Some(name) => name.to_owned(),
+        None => source::default_name(&pinned.url).map_err(|e| e.to_string())?,
+    })?;
     let dir = paths::role_dir(&config_home(), &name);
-    let pointer = dir.join(source::POINTER);
-    // Re-pinning is where a role's grants and build shell can change under
-    // a name that is already trusted, so it is the one thing that must
-    // never happen quietly.
-    let replacing = match source::role_kind(dir.join(MANIFEST).is_file(), pointer.is_file()) {
+    // A re-pin can change a role's grants and build shell under a name
+    // already trusted, so it never happens quietly.
+    match kind_of(&dir) {
         source::RoleKind::Pinned => {
-            let text = std::fs::read_to_string(&pointer)
-                .unwrap_or_else(|e| fail(&format!("cannot read {}: {e}", pointer.display())));
-            Some(source::parse(&text).unwrap_or_else(|e| fail(&e.to_string())))
-        }
-        source::RoleKind::Written => fail(&format!(
-            "role {name} is a directory you wrote, at {}; \
-             move it aside or pass --as <another name>",
-            dir.display()
-        )),
-        source::RoleKind::Absent => None,
-    };
-    if let Some(old) = &replacing {
-        if old == &pinned {
+            let old = read_pointer(&dir)?;
+            if old == pinned {
+                println!(
+                    "role {name} is already pinned to {}",
+                    source::short(&pinned.sha)
+                );
+                return Ok(name);
+            }
             println!(
-                "role {name} is already pinned to {}",
+                "role {name} moves from {} to {}",
+                source::short(&old.sha),
                 source::short(&pinned.sha)
             );
-            std::process::exit(0);
         }
-        println!(
-            "role {name} moves from {} to {}",
-            source::short(&old.sha),
-            source::short(&pinned.sha)
-        );
+        source::RoleKind::Written => {
+            return Err(format!(
+                "role {name} is a directory you wrote, at {}; \
+                 move it aside or pass --as <another name>",
+                dir.display()
+            ));
+        }
+        source::RoleKind::Absent => {}
     }
 
-    fetch_and_approve(&data_home(), &pinned);
+    fetch_and_approve(&data_home(), &pinned)?;
 
-    let text = source::to_toml(&pinned).unwrap_or_else(|e| fail(&e));
-    std::fs::create_dir_all(&dir)
-        .unwrap_or_else(|e| fail(&format!("cannot create {}: {e}", dir.display())));
+    let text = source::to_toml(&pinned)?;
+    std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
     replace_file(&dir.join(source::POINTER), &text)
-        .unwrap_or_else(|e| fail(&format!("cannot write the pointer for role {name}: {e}")));
-    println!("role {name} installed; start it with `wormhole box --role {name}`");
-    std::process::exit(0);
+        .map_err(|e| format!("cannot write the pointer for role {name}: {e}"))?;
+    Ok(name)
 }
 
 /// Fetches a pin if this host does not hold it, then shows what it would
-/// run and asks. Returns only once the commit is both fetched and
-/// approved; anything else exits.
-fn fetch_and_approve(data_home: &Path, pinned: &source::Source) {
+/// run and asks. `Ok` only once the commit is both fetched and approved.
+fn fetch_and_approve(data_home: &Path, pinned: &source::Source) -> Result<(), String> {
     let checkout = paths::checkout_dir(data_home, &pinned.sha);
     if !checkout.is_dir() {
         let _claim = crate::claim_build(data_home, &pinned.sha, "this role");
         if !checkout.is_dir() {
-            fetch_pin(data_home, pinned).unwrap_or_else(|e| fail(&e));
+            fetch_pin(data_home, pinned)?;
         }
     }
 
     let approval = paths::approval_file(data_home, &pinned.sha);
     if approval.is_file() {
-        return;
+        return Ok(());
     }
-    let preview = preview_screen(&checkout, &source::describe(pinned));
-    // Somebody else wrote this manifest. The screen is the whole of what
-    // stands between its `[image] build` lines and this machine, so it is
-    // shown before the pointer is written and before anything is built.
-    if !panel::confirm(&preview).unwrap_or_else(|e| fail(&e)) {
-        fail("not approved; nothing was installed");
+    // Somebody else wrote this manifest. The screen is all that stands
+    // between its `[image] build` lines and this machine.
+    let preview = preview_of(&checkout, &source::describe(pinned))?;
+    if !panel::confirm(&preview)? {
+        return Err("not approved; nothing was installed".to_owned());
     }
     replace_file(&approval, pinned.url.as_bytes())
-        .unwrap_or_else(|e| fail(&format!("cannot record the approval: {e}")));
+        .map_err(|e| format!("cannot record the approval: {e}"))
 }
 
 /// One commit of one repository, on disk.
@@ -402,10 +399,7 @@ pub(crate) fn installed_roles() -> Vec<Installed> {
         // deciding it twice meant two more stats per role and an
         // unreachable "not a role" row.
         .filter_map(|(name, dir)| {
-            let kind = source::role_kind(
-                dir.join(MANIFEST).is_file(),
-                dir.join(source::POINTER).is_file(),
-            );
+            let kind = kind_of(&dir);
             (kind != source::RoleKind::Absent).then_some(Installed {
                 name,
                 dir,
@@ -417,43 +411,37 @@ pub(crate) fn installed_roles() -> Vec<Installed> {
     roles
 }
 
-/// A resolved recipe: the manifest, where its files are, and what names
-/// the role it came from.
+/// A resolved recipe: the manifest, where its files are, and the role it
+/// came from.
 pub(crate) struct Resolved {
     pub(crate) manifest: manifest::Manifest,
     /// What the manifest's relative paths (`instructions`, `hooks`)
     /// resolve against.
     pub(crate) dir: PathBuf,
-    /// Where this role comes from, which is what decides whether two
-    /// starts mean one box. `None` for the workspace's own manifest,
-    /// which the workspace path already names.
-    pub(crate) source: Option<String>,
-    /// The reference as the user wrote it: what the `ROLE` column shows,
-    /// what `--role` gets handed back when the panel resumes this box, and
-    /// what a home from before identities is matched on.
-    ///
-    /// Read from here and never from the raw arguments again, so the
-    /// string the record keeps and the string `resumable` matched on
-    /// cannot be two different things.
-    pub(crate) typed: Option<String>,
-    /// The line saying which role was picked; `None` for the workspace's own
-    /// manifest, the default, which goes unsaid. Returned rather than
-    /// printed, so a caller that only wants to read a recipe does not get
-    /// a line from inside the resolver.
-    pub(crate) label: Option<String>,
+    /// `None` for the workspace's own manifest, which the workspace path
+    /// already names.
+    pub(crate) role: Option<Role>,
 }
 
-/// The manifest a box or build uses, and the directory its relative paths
-/// (`instructions`, `hooks`) resolve against. An explicit `--role` is the
-/// user speaking and wins; the workspace's own `wormhole.toml` is the
-/// default for the rest and goes unsaid. Says which role it picked, so a
-/// box built from the wrong manifest never has to be diagnosed from its
-/// contents. Said here, once, for every command that must have an answer —
-/// the panel uses the fallible form and draws on its own screen instead.
+pub(crate) struct Role {
+    /// Where the role comes from: what decides whether two starts mean
+    /// one box.
+    pub(crate) source: String,
+    /// The reference as the user wrote it: what the `ROLE` column shows
+    /// and what `--role` gets handed back when the panel resumes the box.
+    pub(crate) typed: String,
+    /// The line saying which role was picked.
+    pub(crate) label: String,
+}
+
+/// The manifest a box or build uses. An explicit `--role` is the user
+/// speaking and wins; the workspace's own `wormhole.toml` is the default
+/// and goes unsaid. Says which role it picked, so a box built from the
+/// wrong manifest never has to be diagnosed from its contents.
 pub(crate) fn resolve_manifest(role: Option<&str>) -> Resolved {
     let resolved = try_resolve_manifest(role).unwrap_or_else(|e| fail(&e));
-    if let Some(label) = &resolved.label {
-        println!("manifest: {label}");
+    if let Some(role) = &resolved.role {
+        println!("manifest: {}", role.label);
     }
     resolved
 }
@@ -499,30 +487,29 @@ pub(crate) fn try_resolve_manifest_in(
         Some(role) => Some(role.to_owned()),
         None => workspace_role(&workspace_manifest)?,
     };
-    let (path, dir, source, label) = if let Some(role) = &named {
-        let at = role_source_dir(role, fetch)?;
-        (
-            at.dir.join(MANIFEST),
-            at.dir,
-            Some(at.source),
-            Some(at.label),
-        )
+    let (dir, role) = if let Some(typed) = named {
+        let at = role_at(&typed, fetch)?;
+        let role = Role {
+            source: at.source,
+            typed,
+            label: at.label,
+        };
+        (at.dir, Some(role))
     } else if workspace_manifest.is_file() {
-        (workspace_manifest, workspace.to_path_buf(), None, None)
+        (workspace.to_path_buf(), None)
     } else {
         return Err(format!(
             "no {MANIFEST} in this workspace; write one or pick a role with --role"
         ));
     };
+    let path = dir.join(MANIFEST);
     let text = std::fs::read_to_string(&path)
         .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
     let manifest = manifest::parse(&text).map_err(|e| e.to_string())?;
     Ok(Resolved {
         manifest,
         dir,
-        source,
-        typed: named,
-        label,
+        role,
     })
 }
 
@@ -549,7 +536,7 @@ pub(crate) fn workspace_role(manifest: &Path) -> Result<Option<String>, String> 
 /// (the recipe digest, the preview, the seeds) can therefore treat a role
 /// as a directory, exactly as it did before roles could live anywhere but
 /// this machine.
-fn role_source_dir(role: &str, fetch: Fetch) -> Result<RoleAt, String> {
+fn role_at(role: &str, fetch: Fetch) -> Result<RoleAt, String> {
     match source::names(role) {
         source::Names::Repo(_) => {
             let pinned = source::parse_ref(role).map_err(|e| e.to_string())?;
@@ -559,7 +546,7 @@ fn role_source_dir(role: &str, fetch: Fetch) -> Result<RoleAt, String> {
             // there is somebody there to ask. `fetch_and_approve` is
             // idempotent, so an already-ready pin passes straight through.
             if fetch == Fetch::IfAsked && someone_is_present() {
-                fetch_and_approve(&data_home(), &pinned);
+                fetch_and_approve(&data_home(), &pinned)?;
             }
             Ok(pinned_at(&name, &pinned, checkout_for(&name, &pinned)?))
         }
@@ -575,12 +562,9 @@ fn role_source_dir(role: &str, fetch: Fetch) -> Result<RoleAt, String> {
         }
         source::Names::Installed(_) => {
             let dir = paths::role_dir(&config_home(), role);
-            let pointer = dir.join(source::POINTER);
-            match source::role_kind(dir.join(MANIFEST).is_file(), pointer.is_file()) {
+            match kind_of(&dir) {
                 source::RoleKind::Pinned => {
-                    let text = std::fs::read_to_string(&pointer)
-                        .map_err(|e| format!("cannot read {}: {e}", pointer.display()))?;
-                    let pinned = source::parse(&text).map_err(|e| e.to_string())?;
+                    let pinned = read_pointer(&dir)?;
                     Ok(pinned_at(role, &pinned, checkout_for(role, &pinned)?))
                 }
                 source::RoleKind::Written => Ok(RoleAt {
@@ -650,55 +634,8 @@ pub(crate) fn someone_is_present() -> bool {
 /// sees.
 fn checkout_for(name: &str, pinned: &source::Source) -> Result<PathBuf, String> {
     let data_home = data_home();
-    let checkout = paths::checkout_dir(&data_home, &pinned.sha);
-    let approval = paths::approval_file(&data_home, &pinned.sha);
-    if let Some(refusal) =
-        source::missing(checkout.is_dir(), approval.is_file()).refusal(name, pinned)
-    {
-        return Err(refusal);
+    match pin_state(&data_home, &pinned.sha).refusal(name, pinned) {
+        Some(refusal) => Err(refusal),
+        None => Ok(paths::checkout_dir(&data_home, &pinned.sha)),
     }
-    Ok(checkout)
-}
-
-/// The whole recipe a role would run, for the panel to put on a screen.
-///
-/// The same body `role show` prints, so the screen a stranger's role is
-/// read on is the screen it is approved on.
-pub(crate) fn recipe_of(name: &str) -> Result<String, String> {
-    if let source::Names::Repo(_) = source::names(name) {
-        return Err(
-            "a repository is shown by `wormhole role add`, which fetches it first".to_owned(),
-        );
-    }
-    let at = role_source_dir(name, Fetch::Never)?;
-    Ok(preview_of(&at.dir, &at.label))
-}
-
-/// Installs a role the panel was given the directory of.
-///
-/// Local directories only. A role pinned to somebody else's commit is
-/// fetched and approved by `wormhole role add <url>@<sha>`, and that
-/// approval is the one thing standing between a stranger's shell and this
-/// machine — so it stays a command somebody typed, not a keystroke.
-pub(crate) fn install(reference: &str) -> Result<(), String> {
-    let source::Names::Dir(path) = source::names(reference) else {
-        return Err(format!(
-            "{reference} is a repository; `wormhole role add {reference}` fetches it, \
-             shows the whole recipe and asks — which is not something a keystroke should do"
-        ));
-    };
-    let dir = Path::new(path);
-    if !dir.join(MANIFEST).is_file() {
-        return Err(format!("{path} holds no {MANIFEST}"));
-    }
-    let name = source::default_name(path).map_err(|e| e.to_string())?;
-    let config = config_home();
-    let slot = paths::role_dir(&config, &name);
-    if slot.exists() {
-        return Err(format!("a role called {name} is already installed"));
-    }
-    std::fs::create_dir_all(paths::roles_dir(&config))
-        .map_err(|e| format!("cannot create the roles directory: {e}"))?;
-    std::os::unix::fs::symlink(canonical(dir), &slot)
-        .map_err(|e| format!("cannot install {path} as {name}: {e}"))
 }
