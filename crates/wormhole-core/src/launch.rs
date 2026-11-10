@@ -18,15 +18,24 @@ pub fn refuse_unplanned_rw_mounts(mountinfo: &str, planned: &[&Path]) -> Result<
     refuse(unplanned)
 }
 
-pub fn refuse_capabilities(status: &str) -> Result<(), String> {
+/// Refuses a box that has not provably given up privilege, from its own
+/// `/proc/self/status`: an empty capability bounding set, and
+/// no-new-privs, without which a setuid file in the image raises it again.
+pub fn refuse_privilege(status: &str) -> Result<(), String> {
     let retained = retained_capabilities(status)
         .ok_or("the box's status names no readable capability bounding set")?;
-    refuse(
-        retained
-            .into_iter()
-            .map(|capability| format!("capability {capability} is still in the bounding set"))
-            .collect(),
-    )
+    let mut violations: Vec<String> = retained
+        .into_iter()
+        .map(|capability| format!("capability {capability} is still in the bounding set"))
+        .collect();
+    let no_new_privs = status
+        .lines()
+        .find_map(|line| line.strip_prefix("NoNewPrivs:"))
+        .is_some_and(|value| value.trim() == "1");
+    if !no_new_privs {
+        violations.push("no-new-privs is not set, so an exec could raise privilege".to_owned());
+    }
+    refuse(violations)
 }
 
 fn refuse(violations: Vec<String>) -> Result<(), String> {
@@ -212,16 +221,30 @@ mod tests {
 
     #[test]
     fn an_empty_bounding_set_starts() {
-        let status = "Name:\tsh\nCapBnd:\t0000000000000000\nSeccomp:\t0\n";
-        assert_eq!(refuse_capabilities(status), Ok(()));
+        let status = "Name:\tsh\nCapBnd:\t0000000000000000\nNoNewPrivs:\t1\nSeccomp:\t0\n";
+        assert_eq!(refuse_privilege(status), Ok(()));
+    }
+
+    #[test]
+    fn a_box_that_could_gain_privilege_by_exec_is_refused() {
+        for status in [
+            "CapBnd:\t0000000000000000\nNoNewPrivs:\t0\n",
+            "CapBnd:\t0000000000000000\n",
+        ] {
+            assert_eq!(
+                refuse_privilege(status),
+                Err("no-new-privs is not set, so an exec could raise privilege".to_owned()),
+                "{status:?}"
+            );
+        }
     }
 
     #[test]
     fn a_retained_capability_is_named() {
         // CAP_SYS_ADMIN is bit 21, CAP_CHOWN is bit 0.
-        let status = format!("CapBnd:\t{:016x}\n", (1u64 << 21) | 1);
+        let status = format!("CapBnd:\t{:016x}\nNoNewPrivs:\t1\n", (1u64 << 21) | 1);
         assert_eq!(
-            refuse_capabilities(&status),
+            refuse_privilege(&status),
             Err(concat!(
                 "capability CAP_CHOWN is still in the bounding set; ",
                 "capability CAP_SYS_ADMIN is still in the bounding set"
@@ -232,17 +255,17 @@ mod tests {
 
     #[test]
     fn a_capability_this_build_has_no_name_for_is_reported_by_number() {
-        let status = format!("CapBnd:\t{:016x}\n", 1u64 << 60);
+        let status = format!("CapBnd:\t{:016x}\nNoNewPrivs:\t1\n", 1u64 << 60);
         assert_eq!(
-            refuse_capabilities(&status),
+            refuse_privilege(&status),
             Err("capability 60 is still in the bounding set".to_owned())
         );
     }
 
     #[test]
     fn a_status_that_does_not_say_is_refused() {
-        assert!(refuse_capabilities("Name:\tsh\n").is_err());
-        assert!(refuse_capabilities("CapBnd:\tnot hex\n").is_err());
+        assert!(refuse_privilege("Name:\tsh\nNoNewPrivs:\t1\n").is_err());
+        assert!(refuse_privilege("CapBnd:\tnot hex\nNoNewPrivs:\t1\n").is_err());
     }
 
     #[test]

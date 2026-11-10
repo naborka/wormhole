@@ -396,7 +396,7 @@ fn drop_all_capabilities() -> Result<(), String> {
 
     let status = fs::read_to_string("/proc/self/status")
         .map_err(|e| format!("cannot read the box's own status: {e}"))?;
-    launch::refuse_capabilities(&status)
+    launch::refuse_privilege(&status)
 }
 
 /// The program is looked up on the `PATH` in `env`, the box's own: this
