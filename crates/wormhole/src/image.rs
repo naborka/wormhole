@@ -1,7 +1,7 @@
-//! Turns a manifest's rootfs tarball into an extracted image directory,
-//! once. Fetching uses `curl` and extraction uses `tar`, so the host's CA
-//! store, proxy settings and tar quirks are theirs to handle, not ours.
-//! The digest is checked here, in process, before anything is extracted.
+//! Fetches a base and its artifacts, once each, and moves trees on disk.
+//! Fetching uses `curl` and extraction uses `tar`, so the host's CA
+//! store, proxy settings and tar quirks are theirs to handle. The digest
+//! is checked here, in process, before anything is extracted.
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -12,8 +12,7 @@ use sha2::{Digest, Sha256};
 use wormhole_core::manifest::Manifest;
 use wormhole_core::paths;
 
-/// The extracted, unmodified rootfs for this manifest, fetched once and
-/// reused. The digest names it, so identical bytes are never fetched twice.
+/// The extracted base, cached under its digest.
 pub fn ensure_base(manifest: &Manifest, data_home: &Path) -> Result<PathBuf, String> {
     let base = paths::base_dir(data_home, &manifest.image.base_sha256);
     if base.is_dir() {
@@ -34,14 +33,7 @@ pub fn ensure_base(manifest: &Manifest, data_home: &Path) -> Result<PathBuf, Str
     finish(&partial, &base)
 }
 
-/// One artifact's bytes on the host, fetched once and proved before
-/// anything can use them.
-///
-/// This is the whole point of an artifact: the fetch happens here, where
-/// the machine's own resolver, proxy and trust store already work, and
-/// what crosses into the build box is bytes whose digest the recipe
-/// already named. A network that intercepts TLS cannot break a build that
-/// opens no connection, and cannot substitute bytes whose digest is fixed.
+/// One artifact, fetched on the host and cached under its digest.
 pub fn ensure_artifact(url: &str, sha256: &str, data_home: &Path) -> Result<PathBuf, String> {
     let file = paths::artifact_file(data_home, sha256);
     if file.is_file() {
@@ -54,18 +46,14 @@ pub fn ensure_artifact(url: &str, sha256: &str, data_home: &Path) -> Result<Path
     println!("fetching {url}");
     fetch(url, &partial)?;
     verify(&partial, sha256, "artifact")?;
-    // Read-only and not executable, decided here rather than left to
-    // curl's umask: bytes off the network are not something a build can
-    // run by accident, and the recipe copying one to run it is the
-    // deliberate step that says otherwise.
+    // Not left to curl's umask: bytes off the network must not be
+    // runnable until a recipe copies them on purpose.
     fs::set_permissions(&partial, fs::Permissions::from_mode(0o444))
         .map_err(|e| format!("cannot seal {}: {e}", partial.display()))?;
     finish(&partial, &file)
 }
 
-/// Copies a directory tree to `target`, replacing whatever was there.
-/// Reflinked where the filesystem supports it, so a copy costs almost
-/// nothing and a box never writes into the image it started from.
+/// Replaces whatever was at `target`.
 pub fn copy(from: &Path, target: &Path) -> Result<(), String> {
     remove(target)?;
     if let Some(parent) = target.parent() {
@@ -80,8 +68,8 @@ pub fn copy(from: &Path, target: &Path) -> Result<(), String> {
     )
 }
 
-/// Renames a finished directory into place. Until this succeeds nothing
-/// can mistake a half-built image for a usable one.
+/// Until this rename nothing can take a half-built tree for a usable
+/// one.
 pub fn finish(partial: &Path, final_dir: &Path) -> Result<PathBuf, String> {
     if let Some(parent) = final_dir.parent() {
         create(parent)?;
@@ -91,12 +79,12 @@ pub fn finish(partial: &Path, final_dir: &Path) -> Result<PathBuf, String> {
     Ok(final_dir.to_owned())
 }
 
-/// Makes a path not exist, for the callers with nowhere to put a failure.
+/// `remove`, for the callers with nowhere to put a failure.
 pub fn discard(path: &Path) {
     let _ = remove(path);
 }
 
-/// The same without waiting, in a process of its own. Never a thread:
+/// `discard` without waiting, in a process of its own. Never a thread:
 /// wormhole forks into namespaces, which needs a process with one thread,
 /// and a thread would end with the command before the tree was gone.
 pub fn discard_detached(path: &Path) {
@@ -121,10 +109,8 @@ fn fetch(url: &str, target: &Path) -> Result<(), String> {
     )
 }
 
-/// The only thing standing between a manifest and arbitrary code in the
-/// box, so it reads the file in chunks and compares the whole digest.
-/// One body for the base and every artifact: they are held to one rule,
-/// and a second copy of it would drift.
+/// The only thing between a manifest and arbitrary code in the box. One
+/// body, so the base and every artifact are held to one rule.
 fn verify(file: &Path, expected: &str, what: &str) -> Result<(), String> {
     let bytes = fs::File::open(file).map_err(|e| format!("cannot read the fetched {what}: {e}"))?;
     let mut hasher = Sha256::new();
@@ -173,13 +159,7 @@ pub fn create(dir: &Path) -> Result<(), String> {
     fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))
 }
 
-/// Makes a path not exist. Absence is success — every caller wants the
-/// path gone, not the deleting.
-///
-/// Whatever the path is: `gc` hands this a directory holding a gigabyte
-/// and a lock file holding nothing, and a deleter that only knew about
-/// directories would leave one of them behind for no reason a caller
-/// could see.
+/// Makes a path not exist, file or directory. Absence is success.
 pub fn remove(path: &Path) -> Result<(), String> {
     let gone = if path.is_dir() {
         fs::remove_dir_all(path)

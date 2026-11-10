@@ -1,5 +1,9 @@
 //! The claim: who holds a box, and who holds a build. An `flock` the
 //! kernel ends with the process, so nothing here is ever stale.
+//!
+//! Whether a box is free is asked by taking its lock, never by reading a
+//! list: a list can go stale between the reading and the start. The pid
+//! in the lock file is a courtesy for refusals; the lock is the claim.
 
 use std::path::Path;
 
@@ -9,30 +13,12 @@ use wormhole_core::{home, paths};
 
 use crate::{fail, kept_boxes, report_problems};
 
-/// A box this process holds the claim on. Its key is found, never rebuilt
-/// from where the start stands.
 pub(crate) struct Claim {
     pub(crate) target: home::Target,
     pub(crate) lock: Flock<std::fs::File>,
 }
 
-/// Which box this run is, claimed for as long as this process lives.
-///
-/// `--id` names one outright, from any workspace. `--new` starts another.
-/// A bare `wormhole box` resumes the most recently used free box for this
-/// role and falls through to a new one when every one is busy — so a
-/// folder holds as many boxes as you make, and typing the same command
-/// twice gets you back the same box rather than a stranger.
-///
-/// Whether a box is free is asked by taking its lock and never by reading
-/// a list, so the answer cannot go stale between the reading and the
-/// start. The kernel owns the claim: an `flock` ends when the process
-/// holding it ends, however it ends — a box killed at any point leaves
-/// nothing stale to reap.
-///
-/// Claimed before anything is resolved, so a refusal costs nothing. The
-/// lock's file holds the pid of whoever took it, so a refusal can name
-/// them. That text is a courtesy; the lock is the claim.
+/// The box `wanted` names by id or alias, from any workspace.
 pub(crate) fn claim_named(data_home: &Path, here: &Path, wanted: &str) -> Claim {
     let kept = kept_boxes(data_home).unwrap_or_else(|e| fail(&e));
     report_problems(&kept.problems);
@@ -47,9 +33,8 @@ pub(crate) fn claim_named(data_home: &Path, here: &Path, wanted: &str) -> Claim 
     }
 }
 
-/// The box a bare `wormhole box` should be: the most recently used free
-/// one for this role, as far as the role lets a start look, or another
-/// when none is free.
+/// The most recently used free box the role lets this start resume, or
+/// another when none is free or `new` is set.
 pub(crate) fn claim_free(
     data_home: &Path,
     here: &Path,
@@ -57,8 +42,8 @@ pub(crate) fn claim_free(
     wanted: home::Wanted<'_>,
     resume: Resume,
 ) -> Claim {
-    // A home that cannot be read is a box that cannot be resumed, and the
-    // silent answer to that is a *new* box. Say so before starting one.
+    // A box whose record cannot be read is not resumed, and a new one
+    // would start in its place without a word: report it first.
     let kept = kept_boxes(data_home).unwrap_or_else(|e| fail(&e));
     report_problems(&kept.problems);
     if !new {
@@ -85,10 +70,9 @@ pub(crate) fn claim_free(
         }
     }
 
-    // Every box is busy, or another was asked for. Ordinals are dense and
-    // the loser of a race simply takes the next one, so two `--new` at the
-    // same instant get two boxes rather than one refusal. A home whose
-    // record cannot be read still holds its id.
+    // The loser of a race takes the next ordinal, so two `--new` at one
+    // instant get two boxes. Ids come from the keys, not the records: a
+    // home whose record cannot be read still holds its id.
     let mut taken: Vec<String> = kept
         .keys
         .iter()
@@ -118,11 +102,8 @@ fn claim_key(data_home: &Path, key: &str) -> Option<Flock<std::fs::File>> {
     try_lock(&paths::lock_file(data_home, key)).unwrap_or_else(|e| fail(&e))
 }
 
-/// Who holds a box's claim, for a refusal that names them. Empty when the
-/// file says nothing — the lock is the claim, this is only the courtesy.
-///
-/// Takes the key rather than the workspace and the id, because a box
-/// whose record cannot be read has a key and nothing else.
+/// ` (pid N)` for a refusal to append, or empty when the lock file names
+/// nobody.
 pub(crate) fn holder(data_home: &Path, key: &str) -> String {
     let pid = std::fs::read_to_string(paths::lock_file(data_home, key)).unwrap_or_default();
     match pid.trim() {
@@ -131,12 +112,7 @@ pub(crate) fn holder(data_home: &Path, key: &str) -> String {
     }
 }
 
-/// Takes an exclusive lock on `file` without waiting, stamping it with our
-/// pid so a refusal can name who holds it. `Ok(None)` means someone else
-/// has it.
-///
-/// One body behind every claim wormhole makes on shared host state. The
-/// kernel ends the lock when its holder ends, so nothing needs reaping.
+/// `Ok(None)` means someone else holds it.
 pub(crate) fn try_lock(file: &Path) -> Result<Option<Flock<std::fs::File>>, String> {
     match Flock::lock(open_lock(file)?, FlockArg::LockExclusiveNonblock) {
         Ok(lock) => Ok(Some(stamp(lock, file))),
@@ -145,8 +121,8 @@ pub(crate) fn try_lock(file: &Path) -> Result<Option<Flock<std::fs::File>>, Stri
     }
 }
 
-/// Whether somebody holds this claim now, for a report. A shared probe,
-/// dropped at once; a claim nobody ever made is held by nobody.
+/// For a report only: the answer can be stale once read, so a decision
+/// takes the lock instead. A lock file never made is held by nobody.
 pub(crate) fn held(file: &Path) -> bool {
     let Ok(file) = std::fs::File::open(file) else {
         return false;
@@ -157,13 +133,8 @@ pub(crate) fn held(file: &Path) -> bool {
     )
 }
 
-/// The same claim, waited for instead of refused — and saying so, because
-/// a wait nobody explains looks like a hang.
-///
-/// The two answers to "somebody else holds this" are not one answer: a box
-/// already running cannot be joined, so its claim is a refusal, while a
-/// build already running produces exactly what this process is waiting
-/// for, so its claim is a queue.
+/// For a build: one already running makes what this process wants, so
+/// its claim is a queue, where a running box's is a refusal.
 pub(crate) fn wait_for_lock(
     file: &Path,
     waiting_for: &str,
@@ -180,9 +151,8 @@ pub(crate) fn wait_for_lock(
     }
 }
 
-/// The file behind a claim, created if it is not there. Never truncated on
-/// open: its content belongs to whoever holds the lock, and opening is not
-/// holding.
+/// Never truncated on open: the content belongs to whoever holds the
+/// lock, and opening is not holding.
 fn open_lock(file: &Path) -> Result<std::fs::File, String> {
     if let Some(parent) = file.parent() {
         std::fs::create_dir_all(parent)
@@ -197,8 +167,8 @@ fn open_lock(file: &Path) -> Result<std::fs::File, String> {
         .map_err(|e| format!("cannot open {}: {e}", file.display()))
 }
 
-/// Writes our pid into a claim we now hold, so a refusal elsewhere can name
-/// us. A courtesy, not the claim: the lock is that.
+/// The pid is a courtesy, so a failed write is reported and the claim
+/// stands.
 fn stamp(mut lock: Flock<std::fs::File>, file: &Path) -> Flock<std::fs::File> {
     let pid = std::process::id().to_string();
     let wrote = lock
