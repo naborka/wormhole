@@ -1,11 +1,10 @@
 //! The last narrowing before the agent runs: a seccomp filter over the
 //! kernel surface an assumed-hostile agent can reach.
 //!
-//! A denylist, not an allowlist: the box runs an autonomous agent, and a
-//! filter that broke `git` or a build on an unlisted syscall would be paid
-//! for every hour. It denies what buys a new namespace (a new user
-//! namespace starts with every capability again) or a known escalation
-//! primitive, and nothing an ordinary tool needs.
+//! A denylist, not an allowlist: an allowlist would break `git` or a
+//! build on every syscall it did not list. It denies what buys a new
+//! namespace (a new user namespace starts with every capability again) or
+//! a known escalation primitive, and nothing an ordinary tool needs.
 //!
 //! A denied call returns ENOSYS, not EPERM: callers fall back on it, and
 //! `clone3` requires it. Its flags sit behind a pointer the filter cannot

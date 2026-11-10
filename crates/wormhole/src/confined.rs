@@ -178,7 +178,6 @@ impl Confined {
             .map_err(|e| self.refusal("reach", rel, e))
     }
 
-    /// The directory at `rel`, when there is one.
     pub(crate) fn dir(&self, rel: impl AsRef<Path>) -> Result<Option<OwnedFd>, String> {
         let rel = rel.as_ref();
         self.dir_at(rel, false)
@@ -223,8 +222,7 @@ impl Confined {
         }))
     }
 
-    /// The directory at `rel`. `None` when it is absent and was not to be
-    /// made.
+    /// `None` when the directory is absent and `create` is false.
     fn dir_at(&self, rel: &Path, create: bool) -> Result<Option<OwnedFd>, Errno> {
         let flags = OFlag::O_PATH | OFlag::O_DIRECTORY;
         let mut at = self.resolved(Path::new("."), flags)?;

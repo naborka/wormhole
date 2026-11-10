@@ -1,19 +1,19 @@
-//! `Namespaces` boundary: run a command in fresh user, mount, UTS, and
-//! PID namespaces, pivoted into a root built from the mount plan.
-//! Decisions live in `wormhole_core`; this module only performs them.
+//! The boundary: runs a command in fresh user, mount, UTS and PID
+//! namespaces, pivoted into a root built from the mount plan. Decisions
+//! live in `wormhole_core`; this module only performs them.
 //!
 //! Three processes: the launcher spawns `__boxed`, which unshares the
 //! user, UTS and PID namespaces and forks. That fork is the box's PID 1:
-//! it unshares the mount namespace, builds the root, pivots into it, and
+//! it unshares the mount namespace, builds the root, pivots into it and
 //! becomes the command. `__boxed` only waits and reports how the box
 //! ended.
 //!
-//! Why the fork. `unshare` grants capabilities to the calling process
+//! Why the fork: `unshare` grants capabilities to the calling process
 //! only, and an `execve` by a non-root user drops them, so every mount
 //! must happen in a process that has not exec'd since the unshare. And
 //! `proc` shows the PID namespace of whoever mounts it, while
-//! `unshare(CLONE_NEWPID)` puts only the caller's *children* in the new
-//! one. PID 1 doing all of it satisfies both at once.
+//! `unshare(CLONE_NEWPID)` puts only the caller's children in the new
+//! one. PID 1 doing all of it satisfies both.
 
 use std::collections::BTreeMap;
 use std::convert::Infallible;
@@ -41,14 +41,11 @@ use wormhole_core::spec::{self, BoxSpec, RunsAs, Start};
 
 use crate::confined::{Confined, procfd};
 
-/// What `__boxed` reads, in the directory it is handed.
 const SPEC: &str = "spec.json";
-/// Where the box's root is assembled, in that same directory.
 const ROOT: &str = "root";
 
-/// Turns what a start asks for into what the box's PID 1 is told. Every
-/// host path is resolved here, on the host, so a refusal costs nothing:
-/// no root has been copied and no process spawned.
+/// Resolves every host path before a root is copied or a process
+/// spawned, so a refusal costs nothing.
 pub fn plan(start: &Start) -> Result<BoxSpec, String> {
     let user = current_user()?;
     let home = home_in_box(&user);
@@ -86,7 +83,7 @@ pub fn plan(start: &Start) -> Result<BoxSpec, String> {
     })
 }
 
-/// Runs a planned box and returns the exit code to report.
+/// Returns the box's exit code.
 pub fn run(spec: &BoxSpec, limits: &limits::Limits) -> Result<i32, String> {
     let properties = limits.properties().map_err(|e| e.to_string())?;
     let (mut child, _dir) = boxed(spec, &properties)?;
@@ -104,12 +101,9 @@ pub fn run(spec: &BoxSpec, limits: &limits::Limits) -> Result<i32, String> {
         .map_err(|e| format!("cannot wait for the box: {e}"))
 }
 
-/// Runs the manifest's build script inside the image being built, as root
-/// in the box. Nothing of yours is mounted while it runs.
-///
-/// `artifacts` are files the host already fetched and proved, each bound
-/// read-only where the recipe said. `ca` is the host's bundle, for a
-/// network that intercepts TLS.
+/// Runs the build script as root in a box whose root is the image being
+/// built. `artifacts` is `(host file, path in the box)`, bound read-only;
+/// `ca` is the host's CA bundle.
 pub fn build(
     image: &Path,
     script: &str,
@@ -123,8 +117,8 @@ pub fn build(
         .collect();
     let mut env = BTreeMap::new();
     if let Some(ca) = &ca {
-        // Beside the scratch, never over the image's own bundle: `apk add
-        // ca-certificates` writes that one while the build runs.
+        // Never over the image's own bundle: `apk add ca-certificates`
+        // writes that one while the build runs.
         bound.push((PathBuf::from(ca), PathBuf::from(ca::CA_BUNDLE_IN_BUILD)));
         env.extend(
             ca::readers_pointing_at(ca::CA_BUNDLE_IN_BUILD)
@@ -139,8 +133,8 @@ pub fn build(
         command: vec!["/bin/sh".to_owned(), "-c".to_owned(), script.to_owned()],
         pidfile: None,
     };
-    // Terminal signals stay on: Ctrl-C ends this process, and the build
-    // box with it.
+    // Terminal signals are not ignored: Ctrl-C ends this process, and
+    // the build box with it.
     let (mut child, _dir) = boxed(&spec, &[])?;
     let status = child
         .status()
@@ -155,16 +149,10 @@ pub fn build(
     }
 }
 
-/// What makes the scope a limited box runs in.
 const SCOPE_MAKER: &str = "systemd-run";
 
-/// `wormhole __boxed <dir>`, ready to spawn, and the private directory it
-/// reads its spec from and assembles its root in. The directory goes when
-/// the handle does.
-///
-/// With `limits`, the box starts inside a scope of the user's systemd
-/// carrying them: `systemd-run --scope` makes the scope, enters it and
-/// becomes the command, so the box is never outside its limits.
+/// With `limits`, `systemd-run --scope` enters the scope before it
+/// becomes `__boxed`, so the box is never outside its limits.
 fn boxed(spec: &BoxSpec, limits: &[String]) -> Result<(Command, tempfile::TempDir), String> {
     let exe = std::env::current_exe().map_err(|e| format!("cannot find own binary: {e}"))?;
     let dir = tempfile::tempdir().map_err(|e| format!("cannot create the box's directory: {e}"))?;
@@ -188,8 +176,7 @@ fn boxed(spec: &BoxSpec, limits: &[String]) -> Result<(Command, tempfile::TempDi
     Ok((child, dir))
 }
 
-/// Joins a running box through its PID 1's namespaces and runs a command
-/// inside: a second terminal into the same box. `env` is what the session
+/// `init` is the host pid of the box's PID 1. `env` is what the session
 /// declares; the box's own names are added here.
 pub fn attach(init: u32, workspace: &Path, command: &[String], env: BTreeMap<String, String>) -> ! {
     let user = match current_user() {
@@ -197,9 +184,9 @@ pub fn attach(init: u32, workspace: &Path, command: &[String], env: BTreeMap<Str
         Err(e) => fail(&e),
     };
     let env = spec::box_env(env, &home_in_box(&user));
-    // All four handles are opened before the first setns: after joining
-    // the mount namespace this `/proc` is the box's, and after joining
-    // the pid namespace these paths name someone else entirely.
+    // All four handles are opened before the first setns: once the mount
+    // namespace is joined, `/proc` is the box's and `init` names another
+    // process there.
     let handles: Vec<(fs::File, CloneFlags)> = [
         ("user", CloneFlags::CLONE_NEWUSER),
         ("uts", CloneFlags::CLONE_NEWUTS),
@@ -215,15 +202,15 @@ pub fn attach(init: u32, workspace: &Path, command: &[String], env: BTreeMap<Str
         }
     })
     .collect();
-    // The user namespace comes first: owning it is what authorizes
-    // joining the others.
+    // The user namespace comes first: joining it grants the capabilities
+    // the other joins need.
     for (handle, flag) in &handles {
         if let Err(e) = nix::sched::setns(handle, *flag) {
             fail(&format!("cannot join the box's {flag:?}: {e}"));
         }
     }
-    // Only children enter the joined pid namespace, so the command needs
-    // its own process, and someone must stay outside to report how it went.
+    // SAFETY: `wormhole` is single-threaded, so the child inherits no
+    // lock another thread held.
     #[expect(
         unsafe_code,
         reason = "only fork can put a process inside the joined PID namespace"
@@ -235,13 +222,12 @@ pub fn attach(init: u32, workspace: &Path, command: &[String], env: BTreeMap<Str
             report(child)
         }
         Ok(ForkResult::Child) => {
-            // The session dies with the `wormhole attach` that opened it.
             arm_pdeathsig();
             if let Err(e) = std::env::set_current_dir(workspace) {
                 fail(&format!("cannot enter {}: {e}", workspace.display()));
             }
-            // The same narrowing the box's PID 1 went through, after the
-            // setns above, which needed the caller whole.
+            // After the setns above: the filter this installs denies
+            // setns.
             if let Err(e) = narrow_to_agent() {
                 fail(&e);
             }
@@ -251,21 +237,9 @@ pub fn attach(init: u32, workspace: &Path, command: &[String], env: BTreeMap<Str
     }
 }
 
-/// Ties a spawned child's life to this process's: when `wormhole` dies —
-/// the terminal closed, an OOM kill, a `kill` — the child gets `SIGKILL`
-/// rather than living on.
-///
-/// This is what makes the one-process-per-box claim survive the launcher
-/// being killed. The `flock` a box holds ends with `wormhole`, so a
-/// launcher killed while the box ran used to leave the agent running,
-/// detached, over the live workspace — and a second `wormhole box` then
-/// opened the same home behind it, two agents writing one history, which
-/// is the exact corruption the lock exists to prevent.
-///
-/// The parent-death signal is delivered on the death of the thread that
-/// forked, so it is only sound because `wormhole` is single-threaded. The
-/// child re-checks its parent after arming the signal, closing the race
-/// where the launcher dies in the window between the fork and the arming.
+/// The claim ends with the launcher, so a box that outlived it would run
+/// unclaimed. The parent-death signal fires when the thread that forked
+/// dies, so this is sound only while `wormhole` is single-threaded.
 fn die_with_launcher(child: &mut Command) {
     use std::os::unix::process::CommandExt as _;
     let launcher = std::process::id();
@@ -276,8 +250,7 @@ fn die_with_launcher(child: &mut Command) {
     unsafe {
         child.pre_exec(move || {
             nix::sys::prctl::set_pdeathsig(Signal::SIGKILL).map_err(std::io::Error::from)?;
-            // The launcher may already be gone; then the signal will never
-            // come, so leave now rather than run on as an orphan.
+            // A launcher that died before the arming sends no signal.
             if nix::unistd::getppid().as_raw() as u32 != launcher {
                 exit(0);
             }
@@ -286,13 +259,9 @@ fn die_with_launcher(child: &mut Command) {
     }
 }
 
-/// The terminal sends `Ctrl-C` and `Ctrl-\` to every process in the
-/// foreground group, and the box is the only one that should react: if
-/// the processes waiting on it died, the shell would take the prompt back
-/// while the box still owned the terminal. Installed only after the child
-/// exists, because `SIG_IGN` survives `execve` and would otherwise
-/// silence the command too. Dropping the guard restores the old handlers,
-/// for a waiter that goes on living — the panel.
+/// `Ctrl-C` and `Ctrl-\` reach every process in the foreground group, and
+/// only the box should react. Call only after the child exists: `SIG_IGN`
+/// survives `execve` and would silence the command too.
 #[must_use]
 pub(crate) fn ignore_terminal_signals() -> TerminalSignals {
     let ignore = SigAction::new(SigHandler::SigIgn, SaFlags::empty(), SigSet::empty());
@@ -308,7 +277,6 @@ pub(crate) fn ignore_terminal_signals() -> TerminalSignals {
     TerminalSignals { before }
 }
 
-/// What the terminal signals did before they were ignored.
 pub(crate) struct TerminalSignals {
     before: Vec<(Signal, SigAction)>,
 }
@@ -322,10 +290,8 @@ impl Drop for TerminalSignals {
     }
 }
 
-/// `__boxed <dir>`: unshares the namespaces and forks the box's PID 1,
-/// then waits for it and reports how it ended. The parent records PID 1's
-/// host pid when asked: `attach` enters the box through its
-/// `/proc/<pid>/ns`.
+/// `__boxed <dir>`. The pidfile gets PID 1's host pid: `attach` enters
+/// the box through its `/proc/<pid>/ns`.
 pub fn boxed_child(args: &[String]) -> ! {
     let [dir] = args else {
         fail("expected the box's directory");
@@ -341,8 +307,8 @@ pub fn boxed_child(args: &[String]) -> ! {
     if let Err(e) = enter_namespaces(spec.runs_as) {
         fail(&e);
     }
-    // Nothing to inherit but the namespaces: `wormhole` is single-threaded
-    // by design, so this fork holds no lock and no half-written buffer.
+    // SAFETY: `wormhole` is single-threaded, so the child inherits no
+    // lock another thread held.
     #[expect(
         unsafe_code,
         reason = "only fork can put a process inside the new PID namespace"
@@ -359,8 +325,6 @@ pub fn boxed_child(args: &[String]) -> ! {
             report(child)
         }
         Ok(ForkResult::Child) => {
-            // PID 1 dies with the process waiting on it, which itself dies
-            // with the launcher: a killed launcher takes the whole box down.
             arm_pdeathsig();
             match box_init(&dir.join(ROOT), &spec) {}
         }
@@ -368,28 +332,21 @@ pub fn boxed_child(args: &[String]) -> ! {
     }
 }
 
-/// Arms `SIGKILL` on the death of this process's parent, for a forked
-/// child that has entered a new PID namespace and so cannot see its parent
-/// to re-check the race. The parent it depends on lives for the box's
-/// whole life by construction, so the only way to lose the signal is the
-/// launcher dying in the fork's first instants — far narrower than the
-/// unconditional orphan this replaces.
+/// No parent re-check as in `die_with_launcher`: a child in a new PID
+/// namespace cannot see its parent.
 fn arm_pdeathsig() {
     if let Err(e) = nix::sys::prctl::set_pdeathsig(Signal::SIGKILL) {
         fail(&format!("cannot tie the box's life to the launcher: {e}"));
     }
 }
 
-/// PID 1 inside the box: own mount namespace, planned root, then become
-/// the command.
 fn box_init(scratch: &Path, spec: &BoxSpec) -> Infallible {
     if let Err(e) = enter_and_pivot(scratch, &spec.ops, &spec.cwd) {
         fail(&e);
     }
-    // Last, because the mounts above needed CAP_SYS_ADMIN and nothing
-    // after this point needs any capability at all. The build keeps its
-    // own: `apk` needs CAP_CHOWN, CAP_FOWNER and CAP_MKNOD to unpack, and
-    // that box holds nothing of yours.
+    // Last, because the mounts above needed CAP_SYS_ADMIN. The build
+    // keeps its capabilities: `apk` needs CAP_CHOWN, CAP_FOWNER and
+    // CAP_MKNOD to unpack, and that box holds nothing of the host.
     if spec.runs_as == RunsAs::You
         && let Err(e) = narrow_to_agent()
     {
@@ -398,29 +355,26 @@ fn box_init(scratch: &Path, spec: &BoxSpec) -> Infallible {
     exec(&spec.command, &spec.env)
 }
 
-/// Everything that stands between the box's setup and the agent: drop
-/// every capability, forbid regaining privilege, and narrow the kernel
-/// surface with seccomp. One body, because a session that skipped any of
-/// the three would be a weaker box wearing the same banner — which is
-/// exactly what `attach` was before it called this too.
+/// One body for PID 1 and every attached session: a session that skipped
+/// any step would be a weaker box.
 fn narrow_to_agent() -> Result<(), String> {
     drop_all_capabilities()?;
     crate::seccomp::narrow()
 }
 
-/// Empties the capability bounding set and sets no-new-privs, then proves
-/// both from the box's own `/proc/self/status`. A capability out of the
-/// bounding set cannot be regained by this process or any child, and
-/// no-new-privs means no `execve` raises privilege.
+/// A capability out of the bounding set cannot be regained by this
+/// process or any child, and no-new-privs means no `execve` raises
+/// privilege.
 fn drop_all_capabilities() -> Result<(), String> {
-    // The kernel's own answer, so a capability added after this build is
-    // dropped too rather than left behind by a stale constant.
+    // Asked of the kernel, so a capability newer than this build is
+    // dropped too.
     let last: i32 = fs::read_to_string("/proc/sys/kernel/cap_last_cap")
         .map_err(|e| format!("cannot read the kernel's capability count: {e}"))?
         .trim()
         .parse()
         .map_err(|e| format!("the kernel's capability count is not a number: {e}"))?;
     for capability in 0..=last {
+        // SAFETY: PR_CAPBSET_DROP takes integers only; no memory is passed.
         #[expect(unsafe_code, reason = "prctl has no safe wrapper in nix")]
         let dropped = unsafe {
             nix::libc::prctl(
@@ -445,9 +399,8 @@ fn drop_all_capabilities() -> Result<(), String> {
     launch::refuse_capabilities(&status)
 }
 
-/// Becomes the command, under exactly `env`. The program is looked up on
-/// the `PATH` in `env`, the box's own: this process's still names the
-/// host's filesystem.
+/// The program is looked up on the `PATH` in `env`, the box's own: this
+/// process's `PATH` is still the host's.
 fn exec(command: &[String], env: &BTreeMap<String, String>) -> ! {
     let Some(program) = command.first() else {
         fail("no command to exec");
@@ -472,8 +425,7 @@ fn exec(command: &[String], env: &BTreeMap<String, String>) -> ! {
             .map(|dir| Path::new(dir).join(program))
             .collect()
     };
-    // As `execvp` searches: a miss moves on, a file that may not be run is
-    // remembered and the search goes on, anything else ends it.
+    // Searches as `execvp` does.
     let mut failure = Errno::ENOENT;
     for candidate in c_strings(
         candidates
@@ -494,7 +446,6 @@ fn exec(command: &[String], env: &BTreeMap<String, String>) -> ! {
     exit(if failure == Errno::ENOENT { 127 } else { 126 })
 }
 
-/// Turns the box's wait status into our exit code.
 fn report(box_init: Pid) -> ! {
     loop {
         match waitpid(box_init, None) {
@@ -529,9 +480,6 @@ fn enter_namespaces(runs_as: RunsAs) -> Result<(), String> {
     nix::unistd::sethostname(BOX_HOSTNAME).map_err(|e| format!("cannot set hostname: {e}"))
 }
 
-/// The named resolver, or the host's own `resolv.conf` with its symlink
-/// followed. A host without one is refused: a box on the host's network
-/// with no resolver would fail every lookup and blame the network.
 fn resolver(dns: Option<std::net::IpAddr>) -> Result<mount_plan::Resolver, String> {
     match dns {
         Some(dns) => Ok(mount_plan::Resolver::Named(dns)),
@@ -543,8 +491,6 @@ fn resolver(dns: Option<std::net::IpAddr>) -> Result<mount_plan::Resolver, Strin
     }
 }
 
-/// Own mount namespace, every op applied into `scratch`, pivot into it,
-/// then stand in `cwd`. The one path both boxes take.
 fn enter_and_pivot(scratch: &Path, ops: &[MountOp], cwd: &Path) -> Result<(), String> {
     unshare(CloneFlags::CLONE_NEWNS)
         .map_err(|e| format!("unshare(mount) failed: {e}; run `wormhole doctor`"))?;
@@ -557,7 +503,7 @@ fn enter_and_pivot(scratch: &Path, ops: &[MountOp], cwd: &Path) -> Result<(), St
     std::env::set_current_dir(cwd).map_err(|e| format!("cannot enter {}: {e}", cwd.display()))
 }
 
-/// The kernel's own mount table, read back after the pivot.
+/// A launch assertion: the kernel's mount table, read after the pivot.
 fn assert_no_unplanned_rw_mount(ops: &[MountOp]) -> Result<(), String> {
     let mountinfo = fs::read_to_string("/proc/self/mountinfo")
         .map_err(|e| format!("cannot read the box's own mount table: {e}"))?;
@@ -565,16 +511,15 @@ fn assert_no_unplanned_rw_mount(ops: &[MountOp]) -> Result<(), String> {
     launch::refuse_unplanned_rw_mounts(&mountinfo, &planned)
 }
 
-/// A granted path is bound read-write at the same path inside the box.
-/// The plan decides whether that is allowed; here we only report what the
-/// host says the path really is, so a symlink cannot smuggle in a target.
+/// Reports what the host says each path really is, so a symlink cannot
+/// smuggle in a target. The plan decides whether the grant is allowed.
 fn resolve_grants(requested: &[String]) -> Result<Vec<mount_plan::Grant>, String> {
     requested
         .iter()
         .map(|path| {
             let requested = PathBuf::from(path);
-            // A path the plan will reject anyway is passed through
-            // untouched, so its own error is the one the user reads.
+            // A relative path goes through as written: the plan refuses
+            // it with its own error.
             let resolved = if requested.is_absolute() {
                 fs::canonicalize(&requested)
                     .map_err(|e| format!("cannot resolve grant {path}: {e}"))?
@@ -618,8 +563,8 @@ fn make_host_mounts_private() -> Result<(), String> {
 }
 
 /// Every path made in the root goes through `Confined`: the image and
-/// the kept home are the agent's, and before the pivot a link in either
-/// would otherwise resolve against the host.
+/// the home are the agent's, and before the pivot a link in either would
+/// resolve against the host.
 fn apply(scratch: &Path, op: &MountOp) -> Result<(), String> {
     if matches!(op, MountOp::TmpfsRoot) {
         return mount_tmpfs(scratch, 0o755);
@@ -686,10 +631,9 @@ fn copy_into(from: &OwnedFd, to: &OwnedFd) -> Result<(), String> {
     }
 }
 
-/// The image's entries in `dir`, bound read-only into the writable layer
-/// at the same place in the root. A `dir` the image reaches through a
-/// symlink lends nothing: following one here would read the host, not the
-/// image.
+/// Binds the image's entries in `dir` read-only at the same place in the
+/// root. A `dir` the image reaches through a symlink is skipped: following
+/// one here would read the host, not the image.
 fn mirror(root: &Confined, image: &Path, dir: &Path, except: &[OsString]) -> Result<(), String> {
     let mut source = image.to_owned();
     for part in dir.components().skip(1) {
@@ -754,9 +698,8 @@ fn bind(root: &Confined, source: &Path, target: &Path, rw: bool) -> Result<(), S
     }
 }
 
-/// Read-only remount of a bind. The kernel refuses to drop flags a less
-/// privileged userns inherited, so every flag the mount already carries
-/// must be repeated alongside MS_RDONLY.
+/// The kernel refuses to drop flags a less privileged userns inherited,
+/// so every flag the mount carries is repeated beside MS_RDONLY.
 fn remount_ro(mounted: &Path, target: &Path) -> Result<(), String> {
     use nix::sys::statvfs::{FsFlags, statvfs};
 
@@ -811,8 +754,8 @@ fn write(path: &str, content: &str) -> Result<(), String> {
     fs::write(path, content).map_err(|e| format!("cannot write {path}: {e}"))
 }
 
-/// Anything wormhole itself could not do: exit 125, the code `env` and
-/// `docker run` use for "the tool failed, not your command".
+/// Exit 125: what `env` and `docker run` use for "the tool failed, not
+/// your command".
 fn fail(message: &str) -> ! {
     eprintln!("wormhole: {message}");
     exit(125)
