@@ -594,6 +594,54 @@ fn role_remove_takes_the_name_back_and_leaves_the_directory_alone() {
 }
 
 #[test]
+fn role_remove_refuses_a_path_and_deletes_nothing() {
+    let box_ = Sandbox::new();
+    let dir = box_.role_dir("alphaca", "");
+    box_.wormhole(&["role", "add", dir.to_str().expect("utf-8")]);
+
+    for name in [dir.to_str().expect("utf-8"), "..", "../..", "."] {
+        let refused = box_.wormhole(&["role", "remove", name]);
+        assert!(!refused.status.success(), "{name} was removed");
+        assert!(
+            stderr(&refused).contains("cannot name a role"),
+            "{}",
+            stderr(&refused)
+        );
+    }
+    assert!(dir.join("wormhole.toml").is_file());
+    assert!(box_.installed("alphaca").exists());
+}
+
+#[test]
+fn role_remove_leaves_a_hand_written_role_alone() {
+    let box_ = Sandbox::new();
+    let mine = box_.installed("mine");
+    std::fs::create_dir_all(&mine).expect("role dir");
+    std::fs::write(mine.join("wormhole.toml"), role_manifest("")).expect("my manifest");
+
+    let refused = box_.wormhole(&["role", "remove", "mine"]);
+    assert!(!refused.status.success());
+    assert!(
+        stderr(&refused).contains("a directory you wrote"),
+        "{}",
+        stderr(&refused)
+    );
+    assert!(mine.join("wormhole.toml").is_file());
+}
+
+#[test]
+fn role_remove_takes_a_pin_back_and_keeps_its_checkout() {
+    let box_ = Sandbox::new();
+    let (url, sha) = box_.role_repo("");
+    box_.fetch(&url, &sha, "smoke");
+
+    let removed = box_.wormhole(&["role", "remove", "smoke"]);
+    assert!(removed.status.success(), "{}", stderr(&removed));
+    assert!(!box_.installed("smoke").exists());
+    assert!(box_.checkout(&sha).is_dir());
+}
+
+#[test]
 fn removing_a_role_that_is_not_installed_says_so() {
     let box_ = Sandbox::new();
     let refused = box_.wormhole(&["role", "remove", "nothing"]);

@@ -208,29 +208,40 @@ pub(crate) fn preview_screen(dir: &Path, source_line: &str) -> String {
     preview_of(dir, source_line)
 }
 
-/// Takes a name back. Replaces the `rm -r` the handbook used to give.
-///
-/// The link is removed, never followed: a recursive delete through an
-/// installed local role would take the directory the user works in with
-/// it.
 fn role_remove(name: &str) -> ! {
     uninstall(name).unwrap_or_else(|e| fail(&e));
     println!("role {name} removed");
     std::process::exit(0);
 }
 
-/// Takes a role's name back, without exiting: the panel's `x` and the
-/// command are one body, so neither can leave a role half-removed in a
-/// way the other would not.
+/// Takes a role's name back: unlinks a local role, drops a pin's pointer.
+/// Never deletes a recipe: the name is wormhole's, the directory is not.
 pub(crate) fn uninstall(name: &str) -> Result<(), String> {
-    let config = config_home();
-    let slot = paths::role_dir(&config, name);
-    let found = std::fs::symlink_metadata(&slot)
-        .map_err(|_| format!("no role {name} in {}", paths::roles_dir(&config).display()))?;
-    let removed = if found.file_type().is_symlink() {
+    if !source::is_usable_name(name) {
+        return Err(source::unusable_name(name));
+    }
+    let slot = paths::role_dir(&config_home(), name);
+    let removed = if slot.is_symlink() {
         std::fs::remove_file(&slot)
     } else {
-        std::fs::remove_dir_all(&slot)
+        let pointer = slot.join(source::POINTER);
+        match source::role_kind(slot.join(MANIFEST).is_file(), pointer.is_file()) {
+            source::RoleKind::Pinned => {
+                std::fs::remove_file(&pointer).and_then(|()| std::fs::remove_dir(&slot))
+            }
+            source::RoleKind::Written => {
+                return Err(format!(
+                    "role {name} is a directory you wrote, at {}; delete it yourself",
+                    slot.display()
+                ));
+            }
+            source::RoleKind::Absent => {
+                return Err(format!(
+                    "no role {name} in {}",
+                    paths::roles_dir(&config_home()).display()
+                ));
+            }
+        }
     };
     removed.map_err(|e| format!("cannot remove role {name}: {e}"))
 }

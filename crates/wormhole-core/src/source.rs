@@ -54,11 +54,9 @@ impl fmt::Display for SourceError {
             SourceError::NotARepo(text) => {
                 write!(f, "{text} is not owner/repo")
             }
-            SourceError::UnusableName(name) => write!(
-                f,
-                "{name:?} cannot name a role; names are letters, digits, - and _, \
-                 so pass --as <name>"
-            ),
+            SourceError::UnusableName(name) => {
+                write!(f, "{}, so pass --as <name>", unusable_name(name))
+            }
             SourceError::BadVersion(claim) => {
                 write!(f, "this wormhole reads source version 1, not {claim}")
             }
@@ -194,6 +192,10 @@ pub fn default_name(url: &str) -> Result<String, SourceError> {
         return Err(SourceError::UnusableName(tail.to_owned()));
     }
     Ok(tail.to_owned())
+}
+
+pub fn unusable_name(name: &str) -> String {
+    format!("{name:?} cannot name a role; names are letters, digits, - and _")
 }
 
 /// Whether a string may name a role. A name becomes a directory under the
