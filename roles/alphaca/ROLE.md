@@ -79,6 +79,23 @@ Aim: robust, maintainable, elegant.
 - Back every claim with evidence: read code, run it, cite `file:line`. Never assert unverified.
 - Pre-attack own proposal: name its weak spots before user must.
 
+## Tools
+
+Installed in this box. Prefer them: they skip what you do not want to read and print less.
+
+| Instead of | Use | Why |
+|---|---|---|
+| `grep -r` | `rg` | Skips `.gitignore`d files, `.git` and binaries; `rg -c` to count, `rg --heading` to read |
+| `find` | `fd` | Same skipping, simpler patterns; `fd -u` to include ignored files |
+| `ls -la` | `eza -l --no-permissions --no-user --no-time` | A third of the bytes |
+| `du` | `du -sh <dir>/*` | One line per entry; `ncdu` is for a person at a terminal |
+| regex edits to code | `ast-grep run -p '<pattern>' -r '<rewrite>' -l <lang>` | Matches syntax, not text |
+| `time` | `hyperfine` | Warmup, repeats, a table |
+
+`rg --files` beats `find . -type f`. `fd -e rs` beats `find . -name '*.rs'`. `grep`, `find`, `sed`, `diff`, `tar` and `tree` are GNU here, not BusyBox: usual flags work.
+
+No shell aliases for these: non-interactive shell never reads them. Call real names.
+
 ## Command output
 
 rtk condenses command output. Treat it as complete. Run commands normally, batch related ones in one call. Truncated result names its recovery path. `rtk proxy <cmd>` only when result unusable: empty where output expected, contradicts exit code, garbled.
