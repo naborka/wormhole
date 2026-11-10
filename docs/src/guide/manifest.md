@@ -137,7 +137,7 @@ is what `[access] host_ca` is for, and it now reaches the build box too.
 
 ```toml
 [agent]
-run = "claude"                    # or ["claude", "codex", "grok"]
+run = "claude"                    # or ["claude", "codex", "grok", "kilo"]
 instructions = "ROLE.md"
 preflight = "hooks/preflight.sh"
 rules = "rules"                   # files the agent reads when their subject comes up
@@ -146,8 +146,8 @@ resume = "anywhere"               # a role's box follows you to every workspace
 
 | Key | Meaning |
 |---|---|
-| `run` | `claude`, `codex`, `grok`. A list: pick on a terminal, or `--run`. Each name is its own box. Absent: no agent. A list cannot carry `model` |
-| `model` | Passed the way the product reads a model: `ANTHROPIC_MODEL` in the box for `claude`, `GROK_DEFAULT_MODEL` for `grok`, the `model` key in `.codex/config.toml` for `codex`. Only with a single `run` name |
+| `run` | `claude`, `codex`, `grok`, `kilo`. A list: pick on a terminal, or `--run`. Each name is its own box. Absent: no agent. A list cannot carry `model` |
+| `model` | Passed the way the product reads a model: `ANTHROPIC_MODEL` in the box for `claude`, `GROK_DEFAULT_MODEL` for `grok`, the `model` key in `.codex/config.toml` for `codex` and in `.config/kilo/kilo.json` for `kilo`, as `provider/model`. Only with a single `run` name |
 | `instructions` | A file beside the manifest, appended after the built-in instructions so it wins where they disagree |
 | `preflight` | A script beside the manifest, seeded into the box home and run before the agent starts. `WORMHOLE_RUN` is set to this box's product, so one hook can install skills and MCP the way that CLI understands; see [the hook](roles.md#the-hook-skills-mcp-plugins) for the rules and a worked example. The agent then replaces the shell. A failing hook stops the box. Non-secret setup only. Secrets belong to `ask`; the login to `[access] credentials` |
 | `rules` | A directory beside the manifest, files only. Each file lands in `~/rules/` in the box home, fresh on every start and gone when the key goes. Not read at start: the instructions name each file and the work that calls for it, so a rule set costs context only then; see [rules on demand](roles.md#rules-the-agent-reads-on-demand) |
@@ -164,12 +164,14 @@ before it starts, whatever the role. There is nothing to write for it.
 | `claude` | `.claude.json`: onboarding, workspace trust, the bypass warning, `CLAUDE.md` imports from outside the workspace, the cost notice, and the offers to make auto mode the default or drop effort to medium. `.claude/settings.json`: `skipDangerousModePermissionPrompt`, `permissions.defaultMode = "bypassPermissions"`, `enableAllProjectMcpServers`, `switchModelsOnFlag = false`, and `preferredNotifChannel = "terminal_bell"` | `CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK=1`, `CLAUDE_CODE_RETRY_WATCHDOG=1`, `IS_SANDBOX=1`, `CLAUDE_CODE_SANDBOXED=1` |
 | `codex` | `.codex/config.toml`: workspace trust, `approval_policy = "never"`, `sandbox_mode = "danger-full-access"`, `web_search = "live"`, no model nudge near the rate limit, and `tui.notification_condition = "always"` | |
 | `grok` | `.grok/config.toml`: `ui.permission_mode = "always-approve"`, `features.web_fetch = true` | `GROK_FOLDER_TRUST=0` |
+| `kilo` | `.config/kilo/kilo.json`, made before kilo first runs so kilo keeps its own settings in that one strict-JSON file; only the manifest's `model` is written into it | `KILO_PERMISSION={"*":{"*":"allow"}}`, the rule kilo's `/auto-approve` saves, applied after every config file |
 
 The launch flags already cover the process wormhole starts. These cover
 the rest: a resumed session, a background worker, a CLI typed in an
 attached shell.
 
-Merged, never overwritten: the rest of each file is the agent's own. The
+Merged, never overwritten: the rest of each file is the agent's own, kept
+in the agent's order, which kilo reads its permission rules in. The
 answers are written again on every start, so a mode toggled in a past
 session does not stick. `theme`, `switchModelsOnFlag`,
 `preferredNotifChannel` and `notification_condition` are only written

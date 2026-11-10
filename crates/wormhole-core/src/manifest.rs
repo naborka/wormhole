@@ -562,7 +562,19 @@ const GROK_CONFIG: ConfigFile = ConfigFile {
     login_fields: &[],
 };
 
-const KNOWN_AGENTS: [KnownAgent; 3] = [
+/// Kilo's global config. Kilo writes its own settings into the first of
+/// its config files that exists, `kilo.jsonc` before this one, and keeps a
+/// `.json` one strict JSON: made before kilo first runs, this is that file.
+/// Nothing is settled here; permissions travel in `KILO_PERMISSION`.
+const KILO_CONFIG: ConfigFile = ConfigFile {
+    file: ".config/kilo/kilo.json",
+    format: Format::Json,
+    answers: &[],
+    model_key: Some("model"),
+    login_fields: &[],
+};
+
+const KNOWN_AGENTS: [KnownAgent; 4] = [
     KnownAgent {
         name: "claude",
         command: &["claude", "--dangerously-skip-permissions"],
@@ -631,10 +643,38 @@ const KNOWN_AGENTS: [KnownAgent; 3] = [
         env: &[("GROK_FOLDER_TRUST", "0")],
         files: &[],
     },
+    KnownAgent {
+        name: "kilo",
+        // Approves every ask no rule denies, including the ones kilo makes
+        // whatever a config allows: edits to AGENTS.md or its own config,
+        // reads of `.env`. Kilo's own sandbox is off unless a config turns
+        // it on, so there is nothing to turn off.
+        command: &["kilo", "--auto"],
+        // Read wherever kilo starts. No import syntax.
+        instructions: ".config/kilo/AGENTS.md",
+        pointer: Pointer::Symlink,
+        model_env: None,
+        // Kilo keeps logins in its database and mirrors them here; a start
+        // imports what it finds.
+        credential_files: &[".local/share/kilo/auth.json"],
+        credential_write: CredentialWrite::InPlace,
+        config: &[KILO_CONFIG],
+        // `--auto` reaches the one TUI wormhole starts. Kilo applies this
+        // after every config file, so it also reaches `kilo run`, a `kilo`
+        // typed in an attached shell and any client of its server. It is
+        // the rule kilo's own `/auto-approve` saves.
+        env: &[("KILO_PERMISSION", r#"{"*":{"*":"allow"}}"#)],
+        files: &[],
+    },
 ];
 
 fn known(name: &str) -> Option<&'static KnownAgent> {
     KNOWN_AGENTS.iter().find(|agent| agent.name == name)
+}
+
+/// Every product wormhole can launch, in the registry's order.
+pub fn products() -> impl Iterator<Item = &'static str> {
+    KNOWN_AGENTS.iter().map(|agent| agent.name)
 }
 
 impl KnownAgent {
@@ -713,11 +753,7 @@ impl fmt::Display for ManifestError {
             ManifestError::UnknownAgent(name) => write!(
                 f,
                 "unknown agent {name}; wormhole knows {}",
-                KNOWN_AGENTS
-                    .iter()
-                    .map(|agent| agent.name)
-                    .collect::<Vec<_>>()
-                    .join(", ")
+                products().collect::<Vec<_>>().join(", ")
             ),
             ManifestError::DuplicateAgent(name) => {
                 write!(f, "run names {name} twice")
@@ -1504,6 +1540,10 @@ mod tests {
             credential_files(&full("[agent]\nrun = \"grok\"\n")),
             &[".grok/auth.json"]
         );
+        assert_eq!(
+            credential_files(&full("[agent]\nrun = \"kilo\"\n")),
+            &[".local/share/kilo/auth.json"]
+        );
         assert!(credential_files(&full("")).is_empty());
     }
 
@@ -1521,10 +1561,11 @@ mod tests {
     }
 
     /// Codex writes its `auth.json` in place — verified by writing one
-    /// through a bind mount — so sharing does what it says.
+    /// through a bind mount — and so does kilo, whose file kept its inode
+    /// across a logout. Sharing does what it says.
     #[test]
     fn an_agent_that_writes_its_login_file_in_place_may_share_it() {
-        for agent in ["claude", "codex"] {
+        for agent in ["claude", "codex", "kilo"] {
             let manifest = full(&format!("[agent]\nrun = \"{agent}\"\n"));
             assert_eq!(credentials_refusal(&manifest, Credentials::Share), None);
         }
@@ -2138,6 +2179,7 @@ mod tests {
     fn a_pointer_symlink_climbs_back_to_the_canonical_file() {
         assert_eq!(pointer_link(".codex/AGENTS.md"), "../AGENTS.md");
         assert_eq!(pointer_link(".grok/rules/AGENTS.md"), "../../AGENTS.md");
+        assert_eq!(pointer_link(".config/kilo/AGENTS.md"), "../../AGENTS.md");
     }
 
     #[test]
@@ -2173,6 +2215,50 @@ mod tests {
         );
     }
 
+    /// Kilo reads `AGENTS.md` from its global config dir wherever it
+    /// starts, and has no import syntax.
+    #[test]
+    fn kilos_instructions_are_a_symlink_into_its_config_dir() {
+        let manifest = full("[agent]\nrun = \"kilo\"\n");
+        assert_eq!(
+            instructions_pointer(&manifest),
+            Some((".config/kilo/AGENTS.md", Pointer::Symlink))
+        );
+    }
+
+    #[test]
+    fn kilo_approves_what_no_rule_denies_because_the_box_holds_the_line() {
+        let manifest = full("[agent]\nrun = \"kilo\"\n");
+        assert_eq!(
+            agent_command(&manifest),
+            Ok(vec!["kilo".to_owned(), "--auto".to_owned()])
+        );
+    }
+
+    /// `--auto` answers for the one TUI wormhole starts. A `kilo run`, a
+    /// `kilo` typed in an attached shell and any client of its server read
+    /// this instead, which kilo applies after every config file.
+    #[test]
+    fn kilo_allows_everything_on_every_path_the_flag_does_not_reach() {
+        let env = box_env(&full("[agent]\nrun = \"kilo\"\n"), &host(&[]));
+        assert_eq!(
+            env.get("KILO_PERMISSION").map(String::as_str),
+            Some(r#"{"*":{"*":"allow"}}"#)
+        );
+    }
+
+    /// Kilo reads no variable for a model; it reaches kilo through its
+    /// config file.
+    #[test]
+    fn a_kilo_model_is_not_exported_as_a_variable() {
+        let manifest = full("[agent]\nrun = \"kilo\"\nmodel = \"anthropic/claude-opus-5\"\n");
+        let env = box_env(&manifest, &host(&[]));
+        assert!(
+            !env.values().any(|value| value == "anthropic/claude-opus-5"),
+            "{env:?}"
+        );
+    }
+
     /// The bug this pins: the model was exported as ANTHROPIC_MODEL for
     /// *any* agent — a line codex never reads, saying the model was passed
     /// when it was not. The model reaches codex through its config file.
@@ -2197,6 +2283,10 @@ mod tests {
         );
         assert_eq!(files("[agent]\nrun = \"codex\"\n"), [".codex/config.toml"]);
         assert_eq!(files("[agent]\nrun = \"grok\"\n"), [".grok/config.toml"]);
+        assert_eq!(
+            files("[agent]\nrun = \"kilo\"\n"),
+            [".config/kilo/kilo.json"]
+        );
         assert!(files("").is_empty());
     }
 
@@ -2241,6 +2331,10 @@ mod tests {
         let codex = box_env(&full("[agent]\nrun = \"codex\"\n"), &host(&[]));
         assert!(!codex.contains_key("IS_SANDBOX"), "{codex:?}");
         assert!(!codex.contains_key("GROK_FOLDER_TRUST"), "{codex:?}");
+        assert!(!codex.contains_key("KILO_PERMISSION"), "{codex:?}");
+        let kilo = box_env(&full("[agent]\nrun = \"kilo\"\n"), &host(&[]));
+        assert!(!kilo.contains_key("IS_SANDBOX"), "{kilo:?}");
+        assert!(!kilo.contains_key("GROK_FOLDER_TRUST"), "{kilo:?}");
     }
 
     /// A role that wants a flagged message to switch models after all

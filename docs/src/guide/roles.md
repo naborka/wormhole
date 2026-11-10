@@ -11,16 +11,16 @@ my-role/
   rules/rust.md       # read on demand, named by `[agent] rules`
 ```
 
-This repository ships `alphaca`. It can run as claude, codex, or grok.
+This repository ships `alphaca`. It can run as claude, codex, grok or kilo.
 
 ## Role vs product
 
 | | |
 |---|---|
 | **Role** | Who it is. One directory. |
-| **Product** | Which CLI: `claude`, `codex`, or `grok`. |
+| **Product** | Which CLI: `claude`, `codex`, `grok` or `kilo`. |
 
-Same role, three boxes — own home, login, history.
+Same role, one box per CLI — own home, login, history.
 
 ```sh
 wormhole box --role alphaca            # pick which CLI
@@ -55,8 +55,9 @@ workspace. See [one box, many workspaces](boxes.md#one-box-many-workspaces).
 ## The hook: skills, MCP, plugins
 
 Before the agent starts, `hooks/preflight.sh` runs *inside the box*, in
-the box's kept home, with `WORMHOLE_RUN` set to `claude`, `codex` or
-`grok`. One box is one product. Set up that product and nothing else.
+the box's kept home, with `WORMHOLE_RUN` set to `claude`, `codex`,
+`grok` or `kilo`. One box is one product. Set up that product and
+nothing else.
 
 Nothing here is a wormhole schema. The hook calls each CLI's own
 commands, so wormhole never lags behind a CLI it does not control.
@@ -96,15 +97,22 @@ Seven rules:
    tree, not a binary: codex spawns `codex-code-mode-host` from beside
    its own real path, so a lone `codex` binary starts, reports the right
    version, and then fails mid-task with "host executable was not
-   found". Take the vendor's whole package and link to it, so the next
-   helper it adds arrives on its own.
+   found". Kilo reads its grammars from beside itself the same way. Take
+   the vendor's whole package and link to it, so the next helper it adds
+   arrives on its own.
 
    ```sh
-   # the tree moves as one; $HOME/.local/bin/codex is a link into it
-   curl -fsSL ".../codex-package-$musl.tar.gz" | tar -xz -C "$pkg.new"
+   # the tree moves as one, once its binary runs; $HOME/.local/bin/codex
+   # is a link into it
+   curl -fsSL --speed-limit 1024 --speed-time 30 ".../codex-package-$musl.tar.gz" \
+       | tar -xz -C "$pkg.new"
+   "$pkg.new/bin/codex" --version >/dev/null || exit 1
    rm -rf "$pkg" && mv "$pkg.new" "$pkg"
    ln -sfn "$pkg/bin/codex" "$bin/codex"
    ```
+
+   A connect timeout does not end a download that stalls; the speed floor
+   does. Without it one stalled transfer holds the start open for good.
 
 7. **Name and pin what you install.** A skill is instructions the agent
    follows. `--skill '*'` hands the box whatever a third party added this
@@ -141,6 +149,7 @@ case "$run" in                       # the CLI, and each tool's name for it
     claude) install_claude; skills_agent=claude-code ;;
     codex)  install_codex;  skills_agent=codex ;;
     grok)   install_grok;   skills_agent=grok ;;
+    kilo)   install_kilo;   skills_agent=kilo ;;
     *) echo "unknown product $run" >&2; exit 1 ;;
 esac
 
@@ -155,7 +164,7 @@ npx -y skills add "$src" -s tdd -s code-review -a "$skills_agent" -g --yes </dev
 "$run" mcp add context7 -- npx -y @upstash/context7-mcp </dev/null \
     || echo "WARN: context7 failed" >&2
 
-# plugins: claude only; codex and grok have no analogue
+# plugins: claude only; codex, grok and kilo have no analogue
 if [ "$run" = claude ]; then
     claude plugin marketplace add anthropics/claude-plugins-official </dev/null
     claude plugin install rust-analyzer-lsp@claude-plugins-official </dev/null \
@@ -462,11 +471,11 @@ travel by seeding into the box's kept home before start:
 - `[agent] instructions` is composed after the built-in instructions into
   one canonical `AGENTS.md` at the box home root; the path the agent
   actually reads gets a pointer to it — `.claude/CLAUDE.md` holding
-  `@~/AGENTS.md`, or a symlink at `.codex/AGENTS.md` and
-  `.grok/rules/AGENTS.md` — so the text exists once however many agents
-  learn to read it. Both are rewritten on every start, so a line a tool
-  appends to either lives one session; text that must stay belongs in the
-  role's instructions
+  `@~/AGENTS.md`, or a symlink at `.codex/AGENTS.md`,
+  `.grok/rules/AGENTS.md` and `.config/kilo/AGENTS.md` — so the text
+  exists once however many agents learn to read it. Both are rewritten on
+  every start, so a line a tool appends to either lives one session; text
+  that must stay belongs in the role's instructions
 - `[agent] preflight` is copied to `.wormhole/preflight` in the box home
   and run from there, fresh on every start, with `WORMHOLE_RUN` set to the
   product this box is. Removed when the manifest stops naming one, so

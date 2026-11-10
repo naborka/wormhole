@@ -56,8 +56,8 @@ const BOXES: &[Line] = &[
     },
     Line {
         name: "box",
-        args: "--run claude|codex|grok",
-        blurb: "which CLI; omit to pick",
+        args: "--run CLI",
+        blurb: "claude, codex, grok or kilo; omit to pick",
     },
     Line {
         name: "box",
@@ -229,7 +229,7 @@ MANIFEST
   into = "/tmp/tool.tgz"            # connection for it
 
   [agent]
-  run = "claude"                    # or ["claude", "codex", "grok"]
+  run = "claude"                    # or ["claude", "codex", "grok", "kilo"]
   model = "claude-opus-5"           # the way this agent reads a model
   instructions = "ROLE.md"          # added to the built-in instructions
   preflight = "hooks/setup.sh"      # runs in the box before the agent
@@ -269,13 +269,12 @@ MAKE A ROLE
 const HOOK: &str = r#"
 THE HOOK
   hooks/setup.sh runs in the box before the agent, with WORMHOLE_RUN set
-  to claude, codex or grok. Set up that one product. Install into $HOME:
+  to the product this box is. Set up that one. Install into $HOME:
   the box's cwd is your workspace, and a tool told nothing writes there.
 
   case "$WORMHOLE_RUN" in         # every tool has its own name for a CLI
     claude) skills_agent=claude-code ;;   # the `skills` installer's name
-    codex)  skills_agent=codex ;;
-    grok)   skills_agent=grok ;;
+    codex | grok | kilo) skills_agent=$WORMHOLE_RUN ;;
   esac
   npx -y skills add owner/repo --skill '*' -a "$skills_agent" -g --yes
   "$WORMHOLE_RUN" mcp add context7 -- npx -y @upstash/context7-mcp
@@ -410,6 +409,24 @@ mod tests {
             "mcp add",
         ] {
             assert!(page.contains(topic), "the page never mentions {topic:?}");
+        }
+    }
+
+    /// The page is prose in constants, so nothing renders the products
+    /// into it. This keeps it from drifting from the registry.
+    #[test]
+    fn the_page_offers_every_product() {
+        let page = page();
+        let products: Vec<&str> = crate::manifest::products().collect();
+        let example = format!("[\"{}\"]", products.join("\", \""));
+        assert!(page.contains(&example), "no {example} in the manifest");
+        for product in &products {
+            assert!(HOOK.contains(product), "the hook has no {product} branch");
+            assert!(
+                page.lines()
+                    .any(|line| line.contains("--run") && line.contains(product)),
+                "no --run line names {product}"
+            );
         }
     }
 

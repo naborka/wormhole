@@ -152,3 +152,30 @@ fn every_alpine_recipe_that_runs_codex_installs_procps() {
         "no Alpine recipe that runs codex was found to check"
     );
 }
+
+/// Kilo's musl build links `libstdc++.so.6`, which an Alpine minirootfs
+/// lacks, so a box without it dies before kilo prints a line. Every Alpine
+/// recipe that can run kilo names the package rather than leaning on one
+/// that happens to pull it in.
+#[test]
+fn every_alpine_recipe_that_runs_kilo_installs_libstdcxx() {
+    let mut checked = 0;
+    for path in shipped_manifests() {
+        let text = std::fs::read_to_string(&path).expect("manifest");
+        let parsed = manifest::parse(&text).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        let runs_kilo = parsed.agent.run.iter().any(|product| product == "kilo");
+        if !parsed.image.base.contains("alpine") || !runs_kilo {
+            continue;
+        }
+        checked += 1;
+        assert!(
+            parsed.image.packages.iter().any(|p| p == "libstdc++"),
+            "{} runs kilo on Alpine without the `libstdc++` package",
+            path.display()
+        );
+    }
+    assert!(
+        checked > 0,
+        "no Alpine recipe that runs kilo was found to check"
+    );
+}

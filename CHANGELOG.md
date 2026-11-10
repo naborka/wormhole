@@ -9,6 +9,39 @@ true.
 
 ## Unreleased
 
+### Kilo CLI runs in a box
+
+`run = "kilo"` starts Kilo CLI, and `alphaca` offers it beside claude,
+codex and grok: `wormhole box --role alphaca --run kilo`. Inside, Kilo
+reads the same instructions every box gets, asks for no permission, and
+logs in with `kilo auth login`, which prints a code for your browser.
+The `alphaca` hook installs it from Kilo's own release, checked against
+the checksums that release publishes, with the same skills and context7
+the other products get.
+
+rtk works in it, with one limit Kilo forced. Kilo judges a command after
+rtk has rewritten it, and its read-only modes allow `git status` but not
+`rtk git status`, so rtk's own plugin made Plan mode refuse its own
+allowed commands. The role's plugin rewrites only where no rule of
+Kilo's can tell the two apart: in Code mode every command goes through
+rtk, in Plan and Ask they run as written.
+
+### Fixed: a start re-sorted an agent's own settings
+
+Every start rewrites the agent's config file to put its answers in, and
+it wrote every other key back in alphabetical order. Nobody noticed,
+because no agent cared, until Kilo: it reads permission rules in order,
+so sorting them changed what it allowed. A start now leaves every key
+where the agent put it.
+
+### Fixed: a stalled download could hold a box's start open
+
+The `alphaca` hook gave up on a server that never answered, but not on a
+download that started and then stopped, so one stalled mirror kept the
+box from ever starting. Every download in the hook now gives up after 30
+seconds below 1 KiB a second. Along the way, a codex update that
+downloaded but would not run no longer replaces the codex that did.
+
 ### Fixed: a read-only root could not start a box
 
 `[runtime] rootfs = "readonly"` bound the image itself as the box's root,

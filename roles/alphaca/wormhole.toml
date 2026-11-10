@@ -5,8 +5,8 @@
 #   wormhole box --role alphaca --run grok # skip the pick
 #
 # One role, one image. Each CLI is its own box, and that box follows you
-# from project to project. Claude plugins have no grok/codex analogue;
-# the preflight skips them there.
+# from project to project. Claude plugins have no codex, grok or kilo
+# analogue; the preflight skips them there.
 
 version = 1
 name = "Alphaca"
@@ -56,6 +56,8 @@ packages = [
   # `ps -p <pid> -o stat= -o lstart=` and codex dies at start when ps
   # refuses it. BusyBox ps has neither flag.
   "procps-ng",
+  # Kilo's musl build links it; a minirootfs has none.
+  "libstdc++",
 
   "jq",
   "ripgrep",
@@ -103,7 +105,7 @@ sha256 = "6d891c18105ec2d33f6e441a4f92b7ccab47ba263e22055c8bb66884243f3389"
 into = "/tmp/cargo-nextest.tar.gz"
 
 [agent]
-run = ["claude", "codex", "grok"]
+run = ["claude", "codex", "grok", "kilo"]
 instructions = "ROLE.md"
 preflight = "hooks/preflight.sh"
 rules = "rules"
@@ -158,6 +160,10 @@ default = ""
 # Empty: a box signs in with `grok login`. Declared so a host that has a
 # key can hand it over, and so nothing else can.
 [env.XAI_API_KEY]
+default = ""
+
+# Empty: a box signs in with `kilo auth login`. Kilo skips an empty one.
+[env.KILO_API_KEY]
 default = ""
 
 # The agent hands it to hooks and commands, and it must exist in the box.

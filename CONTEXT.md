@@ -35,7 +35,7 @@ A directory holding a manifest and whatever that manifest names — an instructi
 _Avoid_: profile, template, persona (a persona is a file a role ships, not the role)
 
 **Product**:
-The vendor CLI a box runs as PID 1: `claude`, `codex`, `grok`. Named by `[agent] run`, or by `--run`. Omit `--run` and a terminal picks; a resume keeps the recorded product. Not the process (that is the agent), not the model, not the role.
+The vendor CLI a box runs as PID 1: `claude`, `codex`, `grok`, `kilo`. Named by `[agent] run`, or by `--run`. Omit `--run` and a terminal picks; a resume keeps the recorded product. Not the process (that is the agent), not the model, not the role.
 _Avoid_: agent (the hostile process in the box), client (an MCP server), runner, backend
 
 **Source**:

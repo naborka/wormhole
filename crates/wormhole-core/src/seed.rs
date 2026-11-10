@@ -176,6 +176,7 @@ mod tests {
     const CLAUDE: &str = "run = \"claude\"\n";
     const CODEX: &str = "run = \"codex\"\n";
     const GROK: &str = "run = \"grok\"\n";
+    const KILO: &str = "run = \"kilo\"\n";
 
     fn manifest(agent: &str) -> Manifest {
         manifest::parse(&format!(
@@ -417,6 +418,27 @@ mod tests {
         );
     }
 
+    /// Order is meaning in some of these files: kilo takes the last
+    /// permission rule that matches, so a start that sorted the agent's
+    /// keys would change what it allows.
+    #[test]
+    fn a_merge_keeps_the_agents_keys_in_the_agents_order() {
+        let before = |text: &str, first: &str, second: &str| {
+            let at = |key: &str| text.find(key).unwrap_or_else(|| panic!("{key} in {text}"));
+            at(first) < at(second)
+        };
+        let own = r#"{"zulu":{"npm *":"ask","*":"allow"},"alpha":1}"#;
+        let seeded = start(CLAUDE, &[(".claude/settings.json", own)], None).expect("seeded");
+        let json = &seeded[".claude/settings.json"];
+        assert!(before(json, "\"zulu\"", "\"alpha\""), "{json}");
+        assert!(before(json, "\"npm *\"", "\"*\""), "{json}");
+        let own = "zulu = 1\nalpha = 2\n\n[table]\nyankee = 1\nbravo = 2\n";
+        let seeded = start(CODEX, &[(".codex/config.toml", own)], None).expect("seeded");
+        let toml = &seeded[".codex/config.toml"];
+        assert!(before(toml, "zulu", "alpha"), "{toml}");
+        assert!(before(toml, "yankee", "bravo"), "{toml}");
+    }
+
     #[test]
     fn grok_always_approves_and_may_fetch_the_web() {
         let config = toml_in(GROK, &[], ".grok/config.toml");
@@ -438,6 +460,30 @@ mod tests {
             Some("always-approve")
         );
         assert_eq!(config["ui"]["screen_mode"].as_str(), Some("minimal"));
+    }
+
+    /// Kilo writes its own settings into the first config file it finds
+    /// and keeps a `.json` one strict JSON. Made before kilo first runs,
+    /// this file is that one, so kilo keeps one file this merge can read.
+    #[test]
+    fn a_fresh_kilo_home_gets_the_config_file_kilo_then_writes_to() {
+        let config = json_in(KILO, &[], ".config/kilo/kilo.json");
+        assert_eq!(config, json!({}));
+    }
+
+    #[test]
+    fn the_manifests_model_reaches_kilo_through_its_config() {
+        let own = r#"{"model":"old/m","mcp":{"context7":{"type":"local"}}}"#;
+        let home = [(".config/kilo/kilo.json", own)];
+        let config = json_in(
+            "run = \"kilo\"\nmodel = \"anthropic/claude-opus-5\"\n",
+            &home,
+            ".config/kilo/kilo.json",
+        );
+        assert_eq!(config["model"], json!("anthropic/claude-opus-5"));
+        assert_eq!(config["mcp"]["context7"]["type"], json!("local"));
+        let config = json_in(KILO, &home, ".config/kilo/kilo.json");
+        assert_eq!(config["model"], json!("old/m"));
     }
 
     #[test]

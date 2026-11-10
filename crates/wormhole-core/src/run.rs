@@ -136,7 +136,10 @@ impl fmt::Display for ParseError {
                 )
             }
             ParseError::RoleWithoutName => write!(f, "--role needs a name"),
-            ParseError::RunWithoutName => write!(f, "--run needs claude, codex or grok"),
+            ParseError::RunWithoutName => {
+                let products: Vec<_> = crate::manifest::products().collect();
+                write!(f, "--run needs one of {}", products.join(", "))
+            }
             ParseError::AliasWithoutName => write!(f, "--as needs a name"),
             ParseError::EnvWithoutName => write!(f, "--env needs NAME or NAME=VALUE"),
             ParseError::UnusableEnvName(name) => write!(
@@ -155,9 +158,11 @@ impl fmt::Display for ParseError {
                 "--new starts another box and --id names an existing one; pick one"
             ),
             ParseError::BoxUsage => {
+                let products: Vec<_> = crate::manifest::products().collect();
                 write!(
                     f,
-                    "usage: wormhole box [--role <name|dir|ref>] [--run claude|codex|grok] [--new | --id <id|name>] [--as <name>] [-- <command> [args...]]"
+                    "usage: wormhole box [--role <name|dir|ref>] [--run {}] [--new | --id <id|name>] [--as <name>] [-- <command> [args...]]",
+                    products.join("|")
                 )
             }
             ParseError::PsUsage => write!(f, "usage: wormhole ps [--all | <id|name>]"),
@@ -596,6 +601,18 @@ mod tests {
 
     fn strings(args: &[&str]) -> Vec<String> {
         args.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    /// Spelled from the registry, so a product added there is offered
+    /// wherever `--run` is explained.
+    #[test]
+    fn every_product_is_named_where_run_is_explained() {
+        let usage = ParseError::BoxUsage.to_string();
+        let bare = ParseError::RunWithoutName.to_string();
+        for product in crate::manifest::products() {
+            assert!(usage.contains(product), "{usage}");
+            assert!(bare.contains(product), "{bare}");
+        }
     }
 
     /// One shape, two directions, one owner. A field that misses the

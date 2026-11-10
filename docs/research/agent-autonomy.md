@@ -99,6 +99,16 @@ by the retry count. Every key and variable above is present in 2.1.246.
 | `.grok/config.toml` | `features.web_fetch = true` | the fetch tool, off by default |
 | env | `GROK_FOLDER_TRUST=0` | folder trust for a nested repository or a moved workspace, which `--trust` does not grant; documented in `xai-grok-pager/docs/user-guide/10-hooks.md:81` |
 
+### Kilo
+
+| Where | Key | What it removes |
+|---|---|---|
+| launch | `--auto` | every ask no rule denies, in the TUI wormhole starts, including the ones no rule can allow: edits to a project's `AGENTS.md`, `kilo.json`, `.kilo/`, and `.env` reads |
+| env | `KILO_PERMISSION={"*":{"*":"allow"}}` | asks on every other path: `kilo run`, a `kilo` typed in an attached shell, any client of its server. Kilo applies it after every config file; it is the rule `/auto-approve` saves |
+
+Nothing is settled in `.config/kilo/kilo.json`; it carries the manifest's
+`model`. Details and evidence: `docs/research/kilo-support.md`.
+
 ## Read back by the real CLIs
 
 The files a start writes, produced by `manifest::config_writes` and
@@ -113,10 +123,13 @@ themselves:
   `approval: never` and `sandbox: danger-full-access`.
 - grok 1.0.30, `inspect`: the user config loaded, "Project trusted: yes",
   no unrecognized key reported.
+- kilo 7.8.15, `run` against a stub model: with `bash: ask` arriving in
+  `KILO_CONFIG_CONTENT`, the headless run failed on the ask without the
+  overlay and ran the command with it.
 
 ## What no setting removes
 
-- **Vendor safeguards.** Server-side for all three. See the trigger above.
+- **Vendor safeguards.** Server-side, whatever the product. See the trigger above.
 - **Claude's critical-path removal prompt.** `rm -rf` on the workspace, a
   parent of it, the home or `/` prompts even in bypass; only a
   `PermissionRequest` hook can answer it. Not answered: the workspace is the
@@ -153,6 +166,11 @@ themselves:
   config.
 - **A trusted Codex project config** outranks the home file on paths
   without the flag; only `-c` on the command line beats it.
+- **Kilo's protected asks outside the TUI.** An edit to a project's
+  `AGENTS.md`, `kilo.json` or `.kilo/`, and a `.env` read, ask whatever a
+  rule allows; only the launched TUI's `--auto` answers them. A skill's
+  shell block and an escape from kilo's own sandbox wait for a human even
+  there.
 - **Usage limits and plan quotas.** Server-side.
 
 ## Considered and not set
