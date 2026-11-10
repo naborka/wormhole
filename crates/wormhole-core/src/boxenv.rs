@@ -16,7 +16,7 @@ use crate::run::EnvArg;
 pub enum Source {
     /// The manifest owns the value; nothing overrides it.
     Fixed,
-    /// A `--env` flag at start, or a spelled one on attach.
+    /// A `--env NAME=VALUE` flag.
     Cli,
     Host,
     /// The host-side secret store.
@@ -55,8 +55,19 @@ fn carried(host: &BTreeMap<String, String>, name: &str) -> Option<String> {
     host.get(name).filter(|v| !v.is_empty()).cloned()
 }
 
-fn cli_value(arg: &EnvArg, host: &BTreeMap<String, String>) -> Option<String> {
-    arg.value.clone().or_else(|| carried(host, &arg.name))
+/// What one `--env` flag gives a variable: a spelled value is the flag's
+/// own, a bare name carries the host's. One body for a start and an
+/// attach.
+fn flagged(arg: &EnvArg, host: &BTreeMap<String, String>) -> Option<(String, Source)> {
+    match &arg.value {
+        Some(value) => Some((value.clone(), Source::Cli)),
+        None => carried(host, &arg.name).map(|value| (value, Source::Host)),
+    }
+}
+
+/// The flag that counts for each name: the last one typed.
+fn last_flags(cli: &[EnvArg]) -> BTreeMap<&str, &EnvArg> {
+    cli.iter().map(|arg| (arg.name.as_str(), arg)).collect()
 }
 
 /// Precedence: `fixed`, then `--env`, then the host, then the store, then `default`.
@@ -68,14 +79,14 @@ pub fn resolve(
     store: &BTreeMap<String, String>,
 ) -> BakedEnv {
     let unset = || (String::new(), Source::Unset);
+    let flags = last_flags(cli);
     let mut env: BakedEnv = declared
         .iter()
         .map(|(name, var)| {
-            let flag = cli.iter().rev().find(|arg| arg.name == *name);
             let (value, source) = if let Some(fixed) = &var.fixed {
                 (fixed.clone(), Source::Fixed)
-            } else if let Some(arg) = flag {
-                cli_value(arg, host).map_or_else(unset, |value| (value, Source::Cli))
+            } else if let Some(arg) = flags.get(name.as_str()) {
+                flagged(arg, host).unwrap_or_else(unset)
             } else if let Some(value) = carried(host, name) {
                 (value, Source::Host)
             } else if let Some(value) = carried(store, name) {
@@ -96,13 +107,13 @@ pub fn resolve(
             )
         })
         .collect();
-    for arg in cli {
-        if env.contains_key(&arg.name) {
+    for (name, arg) in flags {
+        if declared.contains_key(name) {
             continue;
         }
-        let (value, source) = cli_value(arg, host).map_or_else(unset, |value| (value, Source::Cli));
+        let (value, source) = flagged(arg, host).unwrap_or_else(unset);
         env.insert(
-            arg.name.clone(),
+            name.to_owned(),
             Var {
                 value,
                 source,
@@ -121,15 +132,9 @@ pub fn refresh(
 ) -> (BakedEnv, Vec<Change>) {
     let mut env = baked.clone();
     let mut changes = Vec::new();
-    for arg in cli {
-        let Some(value) = cli_value(arg, host) else {
+    for arg in last_flags(cli).into_values() {
+        let Some((value, source)) = flagged(arg, host) else {
             continue;
-        };
-        // A bare `--env NAME` carries the host's value, so it stays host-carried.
-        let source = if arg.value.is_some() {
-            Source::Cli
-        } else {
-            Source::Host
         };
         match env.entry(arg.name.clone()) {
             std::collections::btree_map::Entry::Occupied(mut entry) => {
@@ -385,7 +390,28 @@ mod tests {
     fn a_cli_flag_declares_an_ad_hoc_variable() {
         let env = bake(&declared(&[]), &[named("FOO")], &host(&[("FOO", "1")]));
         assert_eq!(env["FOO"].value, "1");
-        assert_eq!(env["FOO"].source, Source::Cli);
+    }
+
+    #[test]
+    fn a_flag_means_the_same_at_a_start_and_on_an_attach() {
+        let flags = [named("BARE"), spelled("SPELLED", "x")];
+        let on_host = host(&[("BARE", "carried")]);
+        let started = bake(&declared(&[]), &flags, &on_host);
+        let (attached, _) = refresh(&bake(&declared(&[]), &[], &host(&[])), &flags, &on_host);
+        assert_eq!(started, attached);
+        assert_eq!(started["BARE"].source, Source::Host);
+        assert_eq!(started["SPELLED"].source, Source::Cli);
+    }
+
+    #[test]
+    fn the_last_of_a_repeated_flag_wins_declared_or_not_start_or_attach() {
+        let flags = [spelled("A", "1"), spelled("A", "2")];
+        for vars in [declared(&[]), declared(&[("A", plain())])] {
+            let started = bake(&vars, &flags, &host(&[]));
+            assert_eq!(started["A"].value, "2");
+            let (attached, _) = refresh(&bake(&vars, &[], &host(&[])), &flags, &host(&[]));
+            assert_eq!(attached["A"].value, "2");
+        }
     }
 
     #[test]
