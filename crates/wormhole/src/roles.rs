@@ -304,7 +304,7 @@ fn add_pinned(reference: &str, name: Option<&str>) -> Result<String, String> {
 fn fetch_and_approve(data_home: &Path, pinned: &source::Source) -> Result<(), String> {
     let checkout = paths::checkout_dir(data_home, &pinned.sha);
     if !checkout.is_dir() {
-        let _claim = crate::claim_build(data_home, &pinned.sha, "this role");
+        let _claim = crate::start::claim_build(data_home, &pinned.sha, "this role");
         if !checkout.is_dir() {
             fetch_pin(data_home, pinned)?;
         }
