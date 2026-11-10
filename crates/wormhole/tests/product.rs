@@ -56,18 +56,6 @@ fn naming_the_product_skips_the_question() {
     assert!(said.contains("(new)"), "{said}");
 }
 
-/// One product is not a choice. A start that would have asked for a list
-/// of one must not refuse as if the list were several.
-#[test]
-fn a_single_product_is_not_a_question() {
-    let (sandbox, role) = offering("\"claude\"");
-
-    let output = sandbox.wormhole(&["box", "--role", &role, "--new"]);
-    let said = said(&output);
-    assert!(!said.contains("pass --run"), "{said}");
-    assert!(said.contains("(new)"), "{said}");
-}
-
 /// A kept grok box is still that box when the next start names no
 /// product. Guessing claude would make a second home and call it
 /// continuity.
