@@ -258,7 +258,14 @@ Accepted risks, said plainly.
    one read what the others left in its home.
 9. **A grant cannot be taken back from a running box.** Stop the box.
 
-## 8. Lessons that still decide things
+## 8. Two crates
+
+`wormhole-core` decides and touches nothing: no syscall, no file, no
+network. `wormhole` carries the decisions out. So every decision is tested
+without a kernel, and a test keeps the core free of OS dependencies. If a
+test needs a real kernel, the logic under test is in the wrong crate.
+
+## 9. Lessons that still decide things
 
 - **A sandbox inside a container runtime is weaker, not stronger.** Inner
   container, outer container and host share one kernel, and a mounted

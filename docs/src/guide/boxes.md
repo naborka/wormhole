@@ -521,7 +521,8 @@ start a box with:
   wormhole box --new --role alphaca --run grok
 ```
 
-Enter on a line sets it; enter on the last line starts. The login cycles
+Enter on a line sets it; enter on the last line goes on to the permission
+preview, where enter starts the box. The login cycles
 through `none`, `copy` and `share` rather than being typed. What is unset
 reads as what leaving it unset means, the same way the permission preview
 reads. The last line is the command, and it is the command that runs, so
