@@ -19,5 +19,4 @@
 
 - [The words this project uses](language.md)
 - [Concept](concept.md)
-- [Plan](plan.md)
 - [Status](status.md)
