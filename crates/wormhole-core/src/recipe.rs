@@ -61,30 +61,28 @@ pub fn referenced_digests(image: &Image) -> Vec<String> {
 
 /// The shell script that turns a base into the image: package sources
 /// first, then packages, then the manifest's own build lines, stopping at
-/// the first failure. `None` when there is nothing to install.
+/// the first failure. `None` when the recipe has no source, package or
+/// build line to write.
 #[must_use]
 pub fn build_script(image: &Image) -> Option<String> {
-    if image.packages.is_empty() && image.build.is_empty() {
-        return None;
-    }
-    let mut script = String::from("set -eu\n");
+    let mut steps = String::new();
     if !image.package_sources.is_empty() {
-        script.push_str("mkdir -p /etc/apk\n: > /etc/apk/repositories\n");
+        steps.push_str("mkdir -p /etc/apk\n: > /etc/apk/repositories\n");
         for source in &image.package_sources {
-            script.push_str(&format!("echo {source} >> /etc/apk/repositories\n"));
+            steps.push_str(&format!("echo {source} >> /etc/apk/repositories\n"));
         }
     }
     if !image.packages.is_empty() {
-        script.push_str(&step(&format!(
+        steps.push_str(&step(&format!(
             "apk add --no-cache {}",
             image.packages.join(" ")
         )));
-        script.push_str(&assert_trust_store());
+        steps.push_str(&assert_trust_store());
     }
     for line in &image.build {
-        script.push_str(&step(line));
+        steps.push_str(&step(line));
     }
-    Some(script)
+    (!steps.is_empty()).then(|| format!("set -eu\n{steps}"))
 }
 
 /// One step, said before it runs. A shell under `set -eu` dies without
@@ -218,6 +216,24 @@ mod tests {
     #[test]
     fn nothing_to_install_means_no_script() {
         assert_eq!(build_script(&bare()), None);
+    }
+
+    /// The digest names the sources, so the build has to write them: a
+    /// recipe that differs from the bare base only in its digest would be
+    /// one image under two names.
+    #[test]
+    fn package_sources_alone_are_written_because_the_digest_names_them() {
+        let sourced = Image {
+            package_sources: list(&["http://cdn.test/main"]),
+            ..bare()
+        };
+        assert_ne!(digest(&sourced), digest(&bare()));
+        let script = build_script(&sourced).expect("script");
+        assert!(
+            script.contains("echo http://cdn.test/main >> /etc/apk/repositories\n"),
+            "{script}"
+        );
+        assert!(!script.contains("apk add"), "{script}");
     }
 
     #[test]
