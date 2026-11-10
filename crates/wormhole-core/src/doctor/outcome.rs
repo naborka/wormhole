@@ -42,7 +42,8 @@ pub fn limits(made: Result<(), String>) -> Outcome {
     }
 }
 
-/// `copied`: whether `cp --reflink=always` worked where images are kept. `Err`: the probe could not run.
+/// `copied`: whether `cp --reflink=always` worked where images are kept.
+/// `Err`: the probe could not run.
 pub fn reflink(copied: Result<bool, String>) -> Outcome {
     match copied {
         Ok(true) => Outcome::Pass,

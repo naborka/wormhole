@@ -61,7 +61,8 @@ impl Limits {
     }
 }
 
-/// Whole percent of one core, as systemd reads it. At least 1: a limit that rounds to nothing is no limit.
+/// Whole percent of one core, as systemd reads it. At least 1: a limit that
+/// rounds to nothing is no limit.
 fn percent(cpu: &str) -> Result<u64, LimitError> {
     let refused = || LimitError::Cpu(cpu.to_owned());
     let cores: f64 = cpu.parse().map_err(|_| refused())?;

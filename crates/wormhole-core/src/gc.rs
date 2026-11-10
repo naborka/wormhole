@@ -142,7 +142,7 @@ pub enum Recipe {
     Here,
     /// A role that lets any workspace resume its box.
     Anywhere,
-    /// A role whose directory, named here, no longer exists.
+    /// A role whose directory, named here, is gone.
     Gone(String),
     /// A role that could not be read.
     Unread,

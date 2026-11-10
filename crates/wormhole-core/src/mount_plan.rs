@@ -220,7 +220,8 @@ fn device_ops() -> Vec<MountOp> {
     ops
 }
 
-/// Alpine's `/etc/profile` resets `PATH`, then sources `profile.d`: the box's `PATH` is read back here.
+/// Alpine's `/etc/profile` resets `PATH`, then sources `profile.d`: the box's
+/// `PATH` is read back here.
 const PROFILE_D_PATH: &str = "/etc/profile.d/00-wormhole.sh";
 
 fn profile_op(home: &Path) -> MountOp {

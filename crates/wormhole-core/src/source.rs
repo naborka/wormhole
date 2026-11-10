@@ -268,7 +268,8 @@ impl Missing {
     }
 }
 
-/// `beside`: a role sits in the current folder under this name. A bare word is never read as a path.
+/// `beside`: a role sits in the current folder under this name. A bare word
+/// is never read as a path.
 pub fn no_such_role(role: &str, roles_dir: &str, beside: bool) -> String {
     let mut said = format!("no role {role} in {roles_dir}");
     if beside {

@@ -1,12 +1,7 @@
 //! What wormhole records about a kept box, and which box a `wormhole box`
-//! should be.
-//!
-//! A box outlives every process that ever ran it: its home holds the
-//! agent's history, its logins and whatever the preflight hook installed.
-//! Its record does not live there. The home is the agent's to write, and a
-//! record the agent could rewrite would let it pick which workspace the
-//! next start mounts and which role resumes it. So the record sits beside
-//! the lock, host-side.
+//! should be. The record never lives in the home: the home is the agent's
+//! to write, and a record it could rewrite would let it pick the workspace
+//! the next start mounts. It sits beside the lock, host-side.
 
 use std::path::{Path, PathBuf};
 
@@ -19,53 +14,33 @@ use crate::table;
 /// Read until that box's next start moves it host-side.
 pub const LEGACY_RECORD: &str = ".wormhole/box.toml";
 
-/// What wormhole wrote there before boxes had ids: the workspace path,
-/// alone. Still read, so a home from before this change is picked up as
-/// its workspace's first box rather than orphaned.
+/// All a home from before boxes had ids holds: the workspace path. Still
+/// read, as that workspace's first box.
 pub const LEGACY_STAMP: &str = ".wormhole/workspace";
 
-/// One box, as its home records it.
-///
-/// Like the registry entry, a key this version does not know is ignored
-/// rather than refused: wormhole is this file's only writer, and a home
-/// that stops parsing is a box that can no longer be listed or resumed.
+/// Unknown keys are ignored on purpose: wormhole is this file's only writer,
+/// and a record that stops parsing is a box nobody can list or resume.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Record {
-    /// What the box's store entries are named by: its home, its lock and
-    /// this record's own file. Taken from where the record was found and
-    /// never written into it, so the two cannot disagree.
+    /// Taken from where the record was found, never written into it, so the two cannot disagree.
     #[serde(skip)]
     pub key: String,
     pub id: String,
-    /// Where this box last ran. Nothing else says which trees a home has
-    /// seen, or whether any of them still exists.
+    /// Where this box last ran.
     pub workspace: PathBuf,
     /// Every other workspace it has run in, most recent first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub earlier: Vec<PathBuf>,
-    /// The role this box was started from, as the user wrote it. `None`
-    /// means the workspace's own manifest.
-    ///
-    /// For the listing and nothing else. What the user typed is one of
-    /// several ways to name one role, so it can never be what decides
-    /// whether two boxes are the same box.
+    /// The role as the user typed it. `None`: the workspace's own manifest. One
+    /// of several spellings, so it decides nothing where `source` is set.
     #[serde(default)]
     pub role: Option<String>,
-    /// Where that role comes from: the canonical directory of a local
-    /// one, the repository URL of a fetched one. This is what decides
-    /// which box a start resumes.
-    ///
-    /// `None` on a home written before roles had an identity, and on any
-    /// box started from the workspace's own manifest. The first start
-    /// under a wormhole that knows identities fills it in.
+    /// Where that role comes from: `dir:` and a canonical directory, or `repo:`
+    /// and a URL. Decides which box a start resumes. `None` on a record older
+    /// than sources, and on a box made from the workspace's own manifest.
     #[serde(default)]
     pub source: Option<String>,
-    /// What you called this box, if you called it anything.
-    ///
-    /// A box already has an id, which is derived and stable and cannot be
-    /// chosen. An alias is the name a person types instead. Twelve hex
-    /// characters is always an id, so an alias may never look like one —
-    /// see [`is_usable_alias`].
+    /// What you called this box. Never spellable as an id; see [`is_usable_alias`].
     #[serde(default)]
     pub alias: Option<String>,
     /// The manifest's `name`, for listings.
@@ -115,10 +90,9 @@ impl Record {
         self.workspaces().any(|workspace| workspace == here)
     }
 
-    /// A wormhole once wrote a start's name into `source` and its role's
-    /// identity into `alias`. An identity is tagged (`dir:`/`repo:`) and a
-    /// usable alias holds no `:`, so the two are mutually exclusive: route
-    /// each written value to the one field it can belong to.
+    /// An older wormhole wrote a start's name into `source` and the role's
+    /// source into `alias`. A source is tagged (`dir:`/`repo:`) and a usable
+    /// alias holds no `:`, so each value goes to the one field it can belong to.
     fn healed(mut self) -> Self {
         for value in [self.alias.take(), self.source.take()]
             .into_iter()
@@ -134,9 +108,8 @@ impl Record {
     }
 }
 
-/// The record a pre-id home implies: the workspace it stamped, and the id
-/// its directory name already ends in. Both zero times, so a listing sorts
-/// it last and the first start writes the real thing.
+/// The record a home from before ids implies: the workspace it stamped, and
+/// the id its directory name ends in. Zero times, so a listing sorts it last.
 pub fn from_legacy(home: &Path, stamped: &str) -> Option<Record> {
     let key = home.file_name()?.to_str()?;
     let id = crate::paths::key_id(key)?.to_owned();
@@ -159,26 +132,15 @@ pub fn from_legacy(home: &Path, stamped: &str) -> Option<Record> {
     })
 }
 
-/// Whether a string may be an alias for a box.
-///
-/// The same characters a role's name allows, and one rule of its own: an
-/// alias must not be spellable as a box id, or `wormhole attach a3f9c1e40b`
-/// would name two things and the tool would have to guess which.
+/// A role name's characters, and never spellable as a box id: `wormhole
+/// attach <twelve hex>` would name two things.
 pub fn is_usable_alias(alias: &str) -> bool {
     crate::source::is_usable_name(alias) && !crate::paths::is_box_id(alias)
 }
 
-/// Whether this box answers to what was typed: its id, or the alias
-/// somebody gave it.
-///
-/// One rule, so every command that takes a box takes the same two forms.
-/// Which form it is comes from the string itself — twelve hex characters
-/// is an id and can be nothing else, because an alias that looked like one
-/// is refused where it is set.
-///
-/// Takes the two fields rather than a record, because a kept home and a
-/// running box carry them on different types and neither may answer
-/// differently from the other.
+/// Twelve hex characters is an id and nothing else; anything else is an
+/// alias. Takes two fields, not a record: a kept box and a running one carry
+/// them on different types.
 pub fn answers_to(id: &str, alias: Option<&str>, wanted: &str) -> bool {
     if crate::paths::is_box_id(wanted) {
         id == wanted
@@ -187,40 +149,23 @@ pub fn answers_to(id: &str, alias: Option<&str>, wanted: &str) -> bool {
     }
 }
 
-/// The one sentence every command says when nothing answers to what was
-/// typed, whichever form it was.
 pub fn no_box_found(wanted: &str) -> String {
     format!("no box {wanted} on this host; `wormhole ps --all` lists the kept ones")
 }
 
 /// A box a lifecycle command is about to act on.
-///
-/// The key is what every store path is built from — home and lock
-/// — and it is the home directory's own name, so it is known even when
-/// nothing inside that directory can be read. The record is what the box
-/// says about itself, and a box that can say nothing is still a box.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Target {
     pub id: String,
     pub key: String,
-    /// `None` for a home whose record is missing or corrupt. `--id`
-    /// already starts one of those; refusing to *remove* one would leave
-    /// a box you can see, cannot read, and cannot get rid of.
+    /// `None` for a box whose record is missing or corrupt: it must still be removable.
     pub record: Option<Record>,
 }
 
-/// The box `wanted` names, from any workspace: by its record where there
-/// is one, and by its home directory where there is not.
-///
-/// An id names exactly one box everywhere, and names a box by its
-/// directory even when nothing in it can be read. A name lives *in* the
-/// record, so only boxes with one answer to it. It is looked for first
-/// among the boxes that ran `here`, so two boxes an older wormhole let
-/// share a name in two workspaces each keep answering to it in their
-/// own; two elsewhere is a refusal that names both.
-///
-/// `keys` is every home directory the store holds. Pure, so the rule that
-/// decides which box gets deleted is testable without a store.
+/// The box `wanted` names, from any workspace. An id names one box, by its
+/// home directory when no record can be read. An alias is looked for first
+/// among boxes that ran `here`; two matches is a refusal that names both.
+/// `keys` is every home directory the store holds.
 pub fn target(
     records: &[Record],
     keys: &[String],
@@ -268,51 +213,34 @@ pub fn target(
     }
 }
 
-/// The box already answering to `alias`, when it is not `self_id`.
-///
-/// One name names one box on this host, because a box may run in any
-/// workspace and its name has to reach it from each. One rule and one
-/// sentence, because a start, a rename and the panel all have to give the
-/// same answer, and the answer names the box holding it.
+/// The box already answering to `alias`, when it is not `self_id`. One alias
+/// names one box on this host.
 pub fn alias_conflict<'a>(records: &'a [Record], alias: &str, self_id: &str) -> Option<&'a Record> {
     records
         .iter()
         .find(|record| record.alias.as_deref() == Some(alias) && record.id != self_id)
 }
 
-/// What to say when it is. Beside the rule, so the two cannot drift.
 pub fn alias_taken(alias: &str, by: &str) -> String {
     format!("{alias} already names box {by}; `wormhole rename {by} <other>` frees the name")
 }
 
-/// The role a start is asking for.
-///
-/// Two fields because two kinds of home have to be matched at once: one
-/// written by a wormhole that knows a role's identity, and one written
-/// before that, which has only the reference somebody typed at the time.
-/// Both mean the same box; only their records differ.
+/// The role a start is asking for. Two fields, because a record older than
+/// sources has only the typed reference to match on.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Wanted<'a> {
-    /// Where the role comes from — see [`Record::source`].
+    /// See [`Record::source`].
     pub source: Option<&'a str>,
     /// The reference as the user wrote it this time.
     pub typed: Option<&'a str>,
-    /// The product this start will run. Two products of one role are two
-    /// boxes: each home holds that product's login and history.
+    /// The product this start will run. Two products of one role are two boxes.
     pub run: Option<&'a str>,
 }
 
 impl Record {
-    /// Whether this box was started from the role now being asked for.
-    ///
-    /// A record that carries an identity is judged on it alone: the
-    /// reference is one of several spellings, and comparing spellings is
-    /// what made two names for one role into two boxes. A record from
-    /// before identities existed has nothing else to be judged on.
-    ///
-    /// The product is a third axis: one role, two products, two homes.
-    /// A home written before products were identity matches any product
-    /// of that role, and the first start fills `agent` in.
+    /// A record with a source is judged on it alone; one older than sources, on
+    /// the typed reference. A record with no product matches any product of
+    /// that role.
     fn is_role(&self, wanted: Wanted<'_>) -> bool {
         let same_role = match self.source {
             Some(_) => self.source.as_deref() == wanted.source,
@@ -329,21 +257,11 @@ impl Record {
     }
 }
 
-/// Which box a bare `wormhole box` should be, in order of preference:
-/// this role's boxes that ran in `here`, most recently used first; then,
-/// when the role resumes `anywhere`, its boxes that ran elsewhere.
-///
-/// The caller starts the first one it can claim, so this never has to ask
-/// whether a box is running — taking its lock is that question, asked
-/// without a race. Nothing free gets a new box, which is what "no limit
-/// of one per folder" means.
-///
-/// The role is part of the match because a box's home carries that role's
-/// toolchain and persona. Resuming an `alphaca` box for an `alphaca-java`
-/// run would hand the agent the wrong home and call it continuity. The
-/// product is part of the match for the same reason: a grok login does
-/// not belong in a claude home. Only a box whose role identity is known
-/// is taken from elsewhere: a spelling is not proof of the same role.
+/// In order of preference: this role's boxes that ran in `here`, most
+/// recently used first; then, when the role resumes `anywhere`, its boxes
+/// that ran elsewhere. The caller starts the first one it can claim: taking
+/// the lock is the only race-free "is it running". From elsewhere only a box
+/// with a known source is taken: a spelling is not proof of the same role.
 pub fn resumable<'a>(
     records: &'a [Record],
     here: &Path,
@@ -363,17 +281,15 @@ pub fn resumable<'a>(
     found
 }
 
-/// Most recently started first, then by id, so boxes that never ran still
-/// have one order. Resume order and listing order are this one order.
+/// Most recently started first, then by id, so boxes that never ran still have one order.
 fn recent(a: &Record, b: &Record) -> std::cmp::Ordering {
     b.started_unix
         .cmp(&a.started_unix)
         .then_with(|| a.id.cmp(&b.id))
 }
 
-/// Why a start that named this box cannot run it in `here` at all, asked
-/// before any recipe is read: a box made from a workspace's own manifest
-/// runs only there, because its recipe is that file.
+/// A box made from a workspace's own manifest runs only there: its recipe is
+/// that file. Asked before any recipe is read.
 pub fn refused_elsewhere(record: &Record, here: &Path) -> Option<String> {
     (record.role.is_none() && record.source.is_none() && record.workspace != here).then(|| {
         format!(
@@ -384,10 +300,9 @@ pub fn refused_elsewhere(record: &Record, here: &Path) -> Option<String> {
     })
 }
 
-/// Why a start that named this box cannot run it from the recipe it
-/// resolved, whose role identity is `source`: a box runs only as the
-/// recipe it was made from. A record from before roles had an identity is
-/// the one exception; the start fills it in.
+/// A box runs only as the recipe it was made from; `source` is the resolved
+/// recipe's. A record older than sources is the one exception: the start
+/// fills it in.
 pub fn refused_as(record: &Record, source: Option<&str>) -> Option<String> {
     let id = &record.id;
     match (record.source.as_deref(), record.role.is_some(), source) {
@@ -404,12 +319,10 @@ pub fn refused_as(record: &Record, source: Option<&str>) -> Option<String> {
 }
 
 impl Record {
-    /// The `--role` that starts this box again, wherever it starts: the
-    /// directory of a local role, the ref typed for one from a repository.
-    /// `None` for a box made from its workspace's own manifest.
-    ///
-    /// A relative path typed before roles had an identity meant the
-    /// workspace it was typed in, not wherever the next start stands.
+    /// The `--role` that starts this box again from anywhere: the directory of a
+    /// local role, the ref typed for a repository one. `None` for a box made from
+    /// its workspace's own manifest. A relative path in a record older than
+    /// sources is relative to the workspace it was typed in.
     #[must_use]
     pub fn role_ref(&self) -> Option<String> {
         if let Some(dir) = self.source.as_deref().and_then(crate::source::dir_of) {
@@ -425,11 +338,8 @@ impl Record {
     }
 }
 
-/// Where the panel starts an idle box: `here` when the box has run here,
-/// otherwise the latest workspace it ran in that still exists.
-///
-/// Never a directory it has not run in. Enter names a box, not a place to
-/// mount, and the panel may be open anywhere, `~` included.
+/// `here` when the box has run here, otherwise the latest workspace it ran in
+/// that still exists. Never a directory it has not run in.
 pub fn resume_in(
     record: &Record,
     here: &Path,
@@ -451,39 +361,29 @@ pub fn resume_in(
         })
 }
 
-/// The smallest ordinal this workspace has no box for. Ordinals are dense
-/// and reused once a box's home is gone, so a workspace cycled through
-/// many boxes does not climb forever.
+/// The smallest ordinal this workspace has no box for: reused once a box's home is gone.
 pub fn free_ordinal(taken: &[String], workspace: &Path) -> u32 {
     (0..)
         .find(|n| !taken.contains(&crate::paths::box_id(workspace, *n)))
         .unwrap_or(u32::MAX)
 }
 
-/// One box as a surface shows it: the box, and the pid running it when one
-/// is. `wormhole ps` and the panel both list these, so both are looking
-/// at the same thing.
+/// `running` is the pid running the box, when one is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Listing {
     pub record: Record,
     pub running: Option<u32>,
 }
 
-/// What one scan of the store found: the boxes, and the things it could
-/// not read. A scan returns its problems rather than printing them — the
-/// panel owns the terminal it draws on, and a reader that writes there
-/// draws over the screen, once a second, for as long as the panel is up.
+/// A scan returns its problems, never prints them: the panel owns the terminal.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Scan {
     pub boxes: Vec<Listing>,
     pub problems: Vec<String>,
 }
 
-/// Every box this host holds, paired with the pid running it: the kept
-/// records, most recently used first, plus any running box whose record
-/// could not be read. The registry is what says a box is running, so a
-/// box it names is listed whatever its home says — from the entry, which
-/// carries everything a row needs.
+/// The kept records, most recently used first, plus any running box with no
+/// readable record, built from its registry entry.
 pub fn scan(mut kept: Vec<Record>, live: &[crate::registry::Entry]) -> Vec<Listing> {
     let running: std::collections::BTreeMap<&str, u32> = live
         .iter()
@@ -507,9 +407,7 @@ pub fn scan(mut kept: Vec<Record>, live: &[crate::registry::Entry]) -> Vec<Listi
 }
 
 impl Record {
-    /// What a running box's registry entry says about it, for a box whose
-    /// home record cannot be read. It names no role: the entry does not
-    /// carry one.
+    /// For a running box whose record cannot be read. Names no role: the entry carries none.
     fn from_entry(entry: &crate::registry::Entry) -> Record {
         Record {
             key: entry.key(),
@@ -527,38 +425,26 @@ impl Record {
     }
 }
 
-/// The box among these that `wanted` names: its id from anywhere, or the
-/// alias somebody gave it.
 pub fn listed<'a>(boxes: &'a [Listing], wanted: &str) -> Option<&'a Listing> {
     boxes
         .iter()
         .find(|listing| answers_to(&listing.record.id, listing.record.alias.as_deref(), wanted))
 }
 
-/// What a listing with no rows says, so `ps --all` and the panel cannot
-/// drift by a word.
 pub const NO_BOXES_YET: &str = "no boxes yet";
 pub const NO_BOXES_RUNNING: &str = "no boxes running";
 
-/// One workspace a box has served, and what is true of it now.
-///
-/// The list a box carries is the answer to "where can I go back to", and
-/// until this existed the only surface for it was `+N` on the end of a
-/// table cell. Whether a directory is still there is the caller's to say:
-/// this crate makes decisions and does no I/O.
+/// One workspace a box has run in, and what is true of it now.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Served {
     pub path: PathBuf,
     /// The one the box ran in last, and so the one a bare resume takes.
     pub latest: bool,
-    /// The directory is not there any more. A box cannot be resumed in it
-    /// and `gc` counts it towards proving the home dead.
+    /// The directory is gone. `gc` counts it towards proving the box dead.
     pub gone: bool,
 }
 
 impl Served {
-    /// What a screen puts after the path. Both facts can be true at once,
-    /// and a mark that dropped either would drop the one that mattered.
     #[must_use]
     pub fn mark(&self) -> String {
         let marks = [(self.latest, "last used"), (self.gone, "gone")];
@@ -573,7 +459,6 @@ impl Served {
     }
 }
 
-/// Every workspace this box has served, latest first, each marked.
 pub fn served(record: &Record, exists: &dyn Fn(&Path) -> bool) -> Vec<Served> {
     record
         .workspaces()
@@ -586,8 +471,7 @@ pub fn served(record: &Record, exists: &dyn Fn(&Path) -> bool) -> Vec<Served> {
         .collect()
 }
 
-/// The workspace list as `ps <id>` prints it. Empty for a caller with
-/// nothing to show, like every other listing here.
+/// The workspace list as `ps <id>` prints it.
 pub fn served_block(list: &[Served]) -> String {
     if list.is_empty() {
         return String::new();
@@ -607,22 +491,16 @@ pub fn served_block(list: &[Served]) -> String {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Choice {
     pub path: PathBuf,
-    /// The one it ran in last, and so the one a start with nobody
-    /// choosing would take.
+    /// The one it ran in last: what a start with nobody choosing takes.
     pub latest: bool,
     /// The directory the panel was opened in.
     pub here: bool,
-    /// Never served. Starting here points the box's kept home at a tree
-    /// it has not seen, which is what `wormhole box --id X` typed in a
-    /// new tree already does — and not something a keystroke should do
-    /// without saying so.
+    /// Never run in. Starting here points the box's kept home at a tree it has
+    /// not seen, so the screen says so.
     pub fresh: bool,
 }
 
 impl Choice {
-    /// What the screen puts after the path. The wording lives here, like
-    /// every other word on a screen: a caller that invented its own would
-    /// be a second description of the same fact.
     #[must_use]
     pub fn mark(&self) -> String {
         let marks = [
@@ -640,7 +518,6 @@ impl Choice {
         format!("({})", said.join(", "))
     }
 
-    /// The whole row, path and mark.
     #[must_use]
     pub fn line(&self) -> String {
         let mark = self.mark();
@@ -651,20 +528,14 @@ impl Choice {
     }
 }
 
-/// Where a box may be started again, for the screen that asks.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Choices {
-    /// Every place it could start, the ones it has served first.
+    /// Every place it could start, the ones it has run in first.
     pub list: Vec<Choice>,
     /// Which of them the cursor starts on.
     pub at: usize,
 }
 
-/// Which workspaces a resume of this box could name.
-///
-/// The rule for `here` is [`refused_elsewhere`]'s, asked rather than
-/// restated: a screen that offered what the start would refuse would be
-/// lying about what pressing enter does.
 pub fn resume_choices(record: &Record, here: &Path, exists: &dyn Fn(&Path) -> bool) -> Choices {
     let mut list: Vec<Choice> = record
         .workspaces()
@@ -672,17 +543,14 @@ pub fn resume_choices(record: &Record, here: &Path, exists: &dyn Fn(&Path) -> bo
         .enumerate()
         .map(|(at, workspace)| Choice {
             path: workspace.to_owned(),
-            // The workspaces come latest first, so the first is the one
-            // a bare start would have taken.
+            // Workspaces come latest first.
             latest: at == 0,
             here: workspace == here,
             fresh: false,
         })
         .collect();
-    // Last, and marked: this one is not going back to a workspace, it is
-    // adding one. The rule is [`refused_elsewhere`]'s, asked rather than
-    // restated — a screen that offered what the start would refuse would
-    // be lying about what pressing enter does.
+    // Last, and marked: this adds a workspace. Offered only when
+    // `refused_elsewhere` would not refuse the start.
     if !record.serves(here) && exists(here) && refused_elsewhere(record, here).is_none() {
         list.push(Choice {
             path: here.to_owned(),
@@ -691,9 +559,7 @@ pub fn resume_choices(record: &Record, here: &Path, exists: &dyn Fn(&Path) -> bo
             fresh: true,
         });
     }
-    // Where the cursor starts: what a start with nobody choosing would
-    // have taken, so agreeing with the screen costs one more key than
-    // not being asked at all.
+    // The cursor starts on what a start with nobody choosing would take.
     let at = list
         .iter()
         .position(|choice| choice.here && !choice.fresh)
@@ -702,19 +568,12 @@ pub fn resume_choices(record: &Record, here: &Path, exists: &dyn Fn(&Path) -> bo
     Choices { list, at }
 }
 
-/// The one table every listing draws: `ps`, `ps --all`, `ps <id>` and
-/// the panel. An idle box is listed with what it would resume as, because
-/// the whole point of keeping it is that it can be resumed. Nothing
-/// renders as nothing; the caller says so in its own words.
+/// Empty for no boxes: the caller says so in its own words.
 pub fn list(boxes: &[Listing], now_unix: u64) -> String {
     table::render(&list_rows(boxes, now_unix))
 }
 
-/// The same table as cells, header first.
-///
-/// The panel fits these into a terminal it knows the width of, which it
-/// cannot do to a rendered string. One body produces both, so a column
-/// added here appears on every surface or on none.
+/// The same table as cells, header first, for the panel to fit to its width.
 pub fn list_rows(boxes: &[Listing], now_unix: u64) -> Vec<Vec<String>> {
     if boxes.is_empty() {
         return Vec::new();
@@ -724,16 +583,13 @@ pub fn list_rows(boxes: &[Listing], now_unix: u64) -> Vec<Vec<String>> {
     rows
 }
 
-/// The column titles, alone. A surface that filters rows needs a row at
-/// a time and the header once, which a table built whole cannot give it.
 #[must_use]
 pub fn list_header() -> Vec<String> {
     [
         "ID",
         "NAME",
-        // What you can type instead of the id. Its own column, not
-        // folded into NAME: the manifest's name is a label several
-        // boxes share, and only this one names exactly one box.
+        // Its own column, not folded into NAME: several boxes share a
+        // manifest's name, and an alias names exactly one.
         "ALIAS",
         "STATE",
         "ROLE",
@@ -790,8 +646,7 @@ mod tests {
         }
     }
 
-    /// A role box that has served `workspace` and then `earlier`, in that
-    /// order of recency.
+    /// A role box that ran in `workspace`, and before that in `earlier`.
     fn served_by(workspace: &str, earlier: &[&str]) -> Record {
         Record {
             earlier: earlier.iter().map(PathBuf::from).collect(),
@@ -806,8 +661,6 @@ mod tests {
         move |path: &Path| !gone.iter().any(|missing| missing == path)
     }
 
-    /// The gap this closes: a box knew every workspace it had served and
-    /// no surface could show them — the table said `+2` and stopped.
     #[test]
     fn every_workspace_a_box_served_is_listed_newest_first_and_marked() {
         let record = served_by("/w/a", &["/w/b", "/w/c"]);
@@ -825,8 +678,6 @@ mod tests {
         );
     }
 
-    /// Both facts can be true of one workspace, and a mark that dropped
-    /// either would be the one a reader needed.
     #[test]
     fn the_last_used_workspace_can_also_be_gone() {
         let record = served_by("/w/a", &["/w/b"]);
@@ -844,7 +695,6 @@ mod tests {
         assert_eq!(served_block(&[]), "");
     }
 
-    /// The paths a set of choices offers, in order.
     fn paths(choices: &Choices) -> Vec<String> {
         choices
             .list
@@ -853,8 +703,6 @@ mod tests {
             .collect()
     }
 
-    /// A workspace that is gone cannot be started in, so it is not
-    /// offered — the picker's items are what Enter can actually do.
     #[test]
     fn the_resume_choices_leave_out_a_workspace_that_is_gone() {
         let record = served_by("/w/a", &["/w/b", "/w/c"]);
@@ -864,10 +712,6 @@ mod tests {
         assert!(!choices.list.iter().any(|one| one.fresh));
     }
 
-    /// `wormhole box --id X` in a new tree is how a role's box is shared
-    /// on purpose. The picker reaches the same thing, and only where the
-    /// command would have been allowed to — and it says which one that
-    /// is, because starting there widens what the box can reach.
     #[test]
     fn here_is_offered_last_to_a_role_box_that_has_not_served_it() {
         let record = served_by("/w/a", &[]);
@@ -879,9 +723,6 @@ mod tests {
         assert_eq!(choices.list[0].mark(), "(last used)");
     }
 
-    /// A box made from a workspace's own wormhole.toml runs only there;
-    /// its recipe is that file. `refused_elsewhere` says so, and the
-    /// picker must not offer what the start would refuse.
     #[test]
     fn here_is_never_offered_to_a_box_made_from_a_workspaces_own_manifest() {
         let record = record("a3f9c1e40b2d", "/w/a", None, 10);
@@ -890,7 +731,6 @@ mod tests {
         assert!(!choices.list.iter().any(|one| one.fresh));
     }
 
-    /// A directory that is not there is not somewhere to start a box.
     #[test]
     fn here_is_not_offered_when_here_does_not_exist() {
         let record = served_by("/w/a", &[]);
@@ -898,9 +738,6 @@ mod tests {
         assert_eq!(paths(&choices), ["/w/a"]);
     }
 
-    /// The screen asks every time, so agreeing with it has to cost one
-    /// key rather than a search: the cursor starts where a start with
-    /// nobody choosing would have gone, which is what `resume_in` says.
     #[test]
     fn the_cursor_starts_where_a_start_with_nobody_choosing_would_go() {
         let record = served_by("/w/a", &["/w/b", "/w/c"]);
@@ -918,8 +755,6 @@ mod tests {
         assert!(!choices.list[choices.at].fresh, "never the new one");
     }
 
-    /// Here is marked as here even when the box has served it, so the
-    /// row the cursor starts on says why it starts there.
     #[test]
     fn a_served_workspace_that_is_also_here_says_so() {
         let record = served_by("/w/a", &["/w/b"]);
@@ -928,7 +763,7 @@ mod tests {
         assert_eq!(choices.list[1].line(), "/w/b  (here)");
         assert_eq!(choices.at, 1);
     }
-    /// The table and the panel draw one table, so they read one body.
+
     #[test]
     fn the_listing_rows_are_what_the_listing_renders() {
         let listing = [Listing {
@@ -952,8 +787,6 @@ mod tests {
         target(records, &[], Path::new(here), wanted).map(|found| found.id)
     }
 
-    /// The id is derived and unmemorable; the alias is what a person
-    /// types. Both name one box, and every command takes either.
     #[test]
     fn a_box_answers_to_its_id_and_to_the_name_you_gave_it() {
         let records = [called(record("0123456789ab", "/w", None, 1), "api")];
@@ -967,16 +800,12 @@ mod tests {
         assert!(named(&records, "/w", "web").is_err());
     }
 
-    /// A box may run in several workspaces, so its name has to reach it
-    /// from any of them, or from a new one.
     #[test]
     fn an_alias_names_its_box_from_any_workspace() {
         let records = [called(record("0123456789ab", "/other", None, 1), "api")];
         assert_eq!(named(&records, "/w", "api"), Ok("0123456789ab".to_owned()));
     }
 
-    /// Two boxes an older wormhole let share a name in two workspaces keep
-    /// answering to it in their own.
     #[test]
     fn an_alias_on_a_box_that_ran_here_wins_over_one_elsewhere() {
         let records = [
@@ -997,9 +826,6 @@ mod tests {
         assert!(refused.contains("bbbbbbbbbbbb"), "{refused}");
     }
 
-    /// The gap this closes: a home whose record cannot be read is listed
-    /// as a problem and never as a box, so `--id` could start one and
-    /// nothing could ever remove it. Its directory name carries the id.
     #[test]
     fn a_box_whose_record_cannot_be_read_is_still_named_by_its_directory() {
         let keys = ["proj-0123456789ab".to_owned()];
@@ -1009,8 +835,6 @@ mod tests {
         assert_eq!(found.record, None);
     }
 
-    /// A name lives in the record, so a box with no record has none —
-    /// and a directory scan must never answer a name with a guess.
     #[test]
     fn only_an_id_reaches_a_box_that_has_no_record() {
         let keys = ["proj-0123456789ab".to_owned()];
@@ -1029,9 +853,6 @@ mod tests {
         );
     }
 
-    /// One rule for "that name is taken", so a start, a rename and the
-    /// panel cannot answer it three ways. A box may run anywhere, so its
-    /// name is taken everywhere.
     #[test]
     fn a_name_another_box_holds_anywhere_is_a_conflict_and_the_box_itself_is_not() {
         let records = [
@@ -1046,8 +867,6 @@ mod tests {
         assert_eq!(alias_conflict(&records, "api", "0123456789ab"), None);
     }
 
-    /// The refusal names the box holding the name, so the way out is on
-    /// the screen rather than in the reader's head.
     #[test]
     fn a_taken_name_says_which_box_holds_it_and_how_to_free_it() {
         let said = alias_taken("api", "0123456789ab");
@@ -1055,9 +874,6 @@ mod tests {
         assert!(said.contains("wormhole rename 0123456789ab"), "{said}");
     }
 
-    /// The panel lists every box on the host, and `x` on one of them has
-    /// to reach it. An id is derived from a workspace and an ordinal, so
-    /// it already names exactly one box everywhere.
     #[test]
     fn an_id_names_its_box_from_any_workspace() {
         let records = [called(record("0123456789ab", "/other", None, 1), "api")];
@@ -1067,15 +883,11 @@ mod tests {
         );
     }
 
-    /// One rule, whichever store is searched: a kept home and a running
-    /// box carry the two fields on different types, and `stop api` must
-    /// not mean something other than `box --id api`.
     #[test]
     fn the_two_forms_are_told_apart_by_the_string_alone() {
         assert!(answers_to("0123456789ab", None, "0123456789ab"));
         assert!(answers_to("0123456789ab", Some("api"), "api"));
-        // A word is never read as an id, so a box with no alias answers
-        // to nothing but its id.
+        // A word is never read as an id.
         assert!(!answers_to("0123456789ab", None, "api"));
         // And twelve hex characters is never read as an alias.
         assert!(!answers_to(
@@ -1085,8 +897,6 @@ mod tests {
         ));
     }
 
-    /// An alias that could be read as an id would make `attach <that>`
-    /// name two things, so it is refused where it is set.
     #[test]
     fn an_alias_may_not_be_spellable_as_an_id() {
         assert!(is_usable_alias("api"));
@@ -1096,8 +906,8 @@ mod tests {
         assert!(!is_usable_alias(""));
     }
 
-    /// A start that names a role only by what was typed — which is all a
-    /// home from before identities can be matched on.
+    /// A start that names a role only by what was typed: all a record older
+    /// than sources can be matched on.
     fn typed(reference: &str) -> Wanted<'_> {
         Wanted {
             source: None,
@@ -1106,16 +916,12 @@ mod tests {
         }
     }
 
-    /// The same record, written by a wormhole that knows where its role
-    /// came from.
+    /// The same record with a source.
     fn from(mut record: Record, source: &str) -> Record {
         record.source = Some(source.to_owned());
         record
     }
 
-    /// The bug this pins: `--role alphaca` and `--role ./roles/alphaca`
-    /// name one directory, and used to give two boxes with two homes —
-    /// the second unable to see the first's history, logins or toolchain.
     #[test]
     fn two_spellings_of_one_role_resume_one_box() {
         let records = [from(
@@ -1137,8 +943,6 @@ mod tests {
         }
     }
 
-    /// A role is still what a box is, so two different ones stay apart —
-    /// judged on where they come from rather than on what they are called.
     #[test]
     fn two_roles_from_different_places_are_still_two_boxes() {
         let records = [from(record("a", "/w", Some("alphaca"), 100), "/w/roles/a")];
@@ -1156,9 +960,6 @@ mod tests {
         assert!(found.is_empty(), "{found:?}");
     }
 
-    /// A home written before roles had an identity keeps resuming on the
-    /// reference it recorded — the whole point of keeping both fields.
-    /// The first start under this wormhole rewrites it with a source.
     #[test]
     fn a_home_from_before_identities_resumes_on_what_was_typed() {
         let records = [record("a", "/w", Some("alphaca"), 100)];
@@ -1175,8 +976,6 @@ mod tests {
         assert_eq!(found.len(), 1, "{found:?}");
     }
 
-    /// A re-pinned remote role keeps its box: the identity is the
-    /// repository, and the commit is which version of it.
     #[test]
     fn a_re_pinned_role_resumes_the_box_it_was_working_in() {
         let sha = "1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e";
@@ -1197,8 +996,6 @@ mod tests {
         assert_eq!(found.len(), 1, "{found:?}");
     }
 
-    /// One role, two products, two homes: a grok login is not continuity
-    /// with a claude history.
     #[test]
     fn two_products_of_one_role_are_two_boxes() {
         let claude = from(record("a", "/w", Some("alphaca"), 100), "/w/roles/alphaca");
@@ -1221,9 +1018,6 @@ mod tests {
         assert_eq!(found[0].agent.as_deref(), Some("grok"));
     }
 
-    /// A bare start that has not named a product yet still has a box to
-    /// go back to: the most recently used one of this role, whichever
-    /// product it runs. `--run` is what narrows that to one CLI.
     #[test]
     fn an_unspecified_product_resumes_either_and_the_newer_one_first() {
         let claude = from(record("a", "/w", Some("alphaca"), 100), "/w/roles/alphaca");
@@ -1247,8 +1041,6 @@ mod tests {
         assert_eq!(found[1].agent.as_deref(), Some("claude"));
     }
 
-    /// A home written before the product was identity still resumes for
-    /// any product of that role; the first start fills `agent` in.
     #[test]
     fn a_home_from_before_products_resumes_for_the_product_now_asked() {
         let mut old = from(record("a", "/w", Some("alphaca"), 100), "/w/roles/alphaca");
@@ -1277,9 +1069,6 @@ mod tests {
         );
     }
 
-    /// The key names the file, so it is never written into it: a record
-    /// that said one key inside a file named by another would be two
-    /// answers to which box this is.
     #[test]
     fn the_key_comes_from_where_the_record_was_found_not_from_its_text() {
         let written = record("0123456789ab", "/w/proj", None, 100);
@@ -1291,8 +1080,6 @@ mod tests {
         );
     }
 
-    /// A box that runs somewhere new keeps every place it ran before, and
-    /// the new one is where it last ran.
     #[test]
     fn running_in_a_workspace_puts_it_first_and_keeps_the_rest_once() {
         let mut kept = record("0123456789ab", "/a", Some("alphaca"), 100);
@@ -1306,10 +1093,6 @@ mod tests {
         assert!(!again.serves(Path::new("/c")));
     }
 
-    /// A wormhole once filed a start's name under `source` and the role's
-    /// identity under `alias`. The two cannot be mistaken for each other —
-    /// an identity is tagged and a name may hold no `:` — so such a record
-    /// reads back the right way round instead of orphaning its box.
     #[test]
     fn a_record_written_with_name_and_identity_swapped_reads_back_the_right_way_round() {
         let mut swapped = record("0123456789ab", "/w", Some("./roles/a"), 100);
@@ -1350,9 +1133,6 @@ mod tests {
         assert!(parse("", "w-0123456789ab").is_err());
     }
 
-    /// A key wormhole has stopped writing must not orphan the box that
-    /// still carries it. Refusing one would make every removed field an
-    /// unlistable, unresumable home.
     #[test]
     fn a_record_carrying_a_key_this_version_dropped_still_parses() {
         let written = record("0123456789ab", "/w/proj", Some("alphaca"), 100);
@@ -1361,10 +1141,6 @@ mod tests {
         assert_eq!(parse(&text, &written.key), Ok(written));
     }
 
-    /// A home written before boxes had ids is that workspace's first box.
-    /// Losing it would throw away the agent's whole history and whatever
-    /// the preflight hook installed, for a change that renames nothing on
-    /// disk.
     #[test]
     fn a_home_from_before_box_ids_is_adopted_as_its_first_box() {
         let workspace = Path::new("/home/me/proj");
@@ -1399,8 +1175,6 @@ mod tests {
         assert_eq!(order, ["b", "c", "a"]);
     }
 
-    /// Two boxes that have never run sort by id rather than by whichever
-    /// order the filesystem handed them back.
     #[test]
     fn boxes_that_never_ran_still_have_one_order() {
         let records = [record("b", "/w", None, 0), record("a", "/w", None, 0)];
@@ -1435,8 +1209,6 @@ mod tests {
         records.iter().map(|record| record.id.as_str()).collect()
     }
 
-    /// The point of a role that says `anywhere`: one home, its login and
-    /// its setup, for every project it is started in.
     #[test]
     fn a_role_that_resumes_anywhere_takes_its_box_from_another_workspace() {
         let records = [role_box("a", "/other", 100)];
@@ -1448,8 +1220,6 @@ mod tests {
         assert!(resumable(&records, here, ALPHACA, Resume::Here).is_empty());
     }
 
-    /// Its transcripts for this tree are in the box that ran here, so that
-    /// one comes first even when another is newer.
     #[test]
     fn a_box_that_ran_here_is_resumed_before_a_newer_one_from_elsewhere() {
         let mut older = role_box("a", "/elsewhere", 100);
@@ -1466,7 +1236,6 @@ mod tests {
         );
     }
 
-    /// Its recipe is that workspace's file, which no other start reads.
     #[test]
     fn a_box_made_from_a_workspace_manifest_is_never_resumed_elsewhere() {
         let records = [record("a", "/other", None, 100)];
@@ -1479,8 +1248,6 @@ mod tests {
         assert!(found.is_empty(), "{found:?}");
     }
 
-    /// Naming a box is the consent: a role box runs wherever it is named,
-    /// as the role it is.
     #[test]
     fn a_role_box_named_from_another_workspace_runs_there_as_its_own_role_only() {
         let kept = role_box("0123456789ab", "/a", 1);
@@ -1502,8 +1269,6 @@ mod tests {
         assert!(refused_as(&kept, ALPHACA.source).is_some());
     }
 
-    /// What `--id` and the panel start from when no `--role` is typed: the
-    /// role the box records, never whatever the current directory holds.
     #[test]
     fn a_box_names_its_own_role_whatever_was_typed_and_where() {
         let local = from(
@@ -1525,8 +1290,6 @@ mod tests {
         assert_eq!(record("a", "/w", None, 1).role_ref(), None);
     }
 
-    /// Enter on an idle row never mounts wherever the panel happened to be
-    /// opened: here only if the box already ran here.
     #[test]
     fn the_panel_resumes_a_box_here_only_where_it_has_run() {
         let mut kept = role_box("0123456789ab", "/b", 1);
@@ -1566,9 +1329,6 @@ mod tests {
         assert!(text.contains("/w/proj +2"), "{text}");
     }
 
-    /// A box's home carries its role's toolchain and persona. Handing an
-    /// `alphaca-java` run the `alphaca` home would be the wrong home
-    /// called continuity.
     #[test]
     fn a_box_from_another_role_is_never_resumed() {
         let records = [
@@ -1596,8 +1356,6 @@ mod tests {
         assert_eq!(free_ordinal(&taken, workspace), 3);
     }
 
-    /// A workspace cycled through many boxes must not climb forever: a
-    /// gap left by a removed home is the next box's.
     #[test]
     fn an_ordinal_freed_by_a_removed_home_is_used_again() {
         let workspace = Path::new("/w/proj");
@@ -1608,8 +1366,6 @@ mod tests {
         assert_eq!(free_ordinal(&taken, workspace), 1);
     }
 
-    /// Nothing renders as nothing; the surface with nothing to show says so
-    /// in its own words, and `ps` and `ps --all` have different words.
     #[test]
     fn nothing_kept_renders_nothing() {
         assert_eq!(list(&[], 0), "");
@@ -1629,8 +1385,6 @@ mod tests {
         }
     }
 
-    /// One scan behind `ps`, `ps --all` and the panel: every kept box with
-    /// the pid running it, most recently used first.
     #[test]
     fn a_scan_pairs_every_kept_box_with_the_pid_running_it() {
         let kept = vec![
@@ -1645,9 +1399,6 @@ mod tests {
         assert_eq!(ids, [("bbbbbbbbbbbb", None), ("aaaaaaaaaaaa", Some(4242))]);
     }
 
-    /// The registry is what says a box is running. A running box whose
-    /// home record cannot be read is still running, so it is still listed —
-    /// from the entry, which carries everything the row needs.
     #[test]
     fn a_running_box_with_no_readable_record_is_still_listed() {
         let boxes = scan(Vec::new(), &[entry("aaaaaaaaaaaa", 4242, 100)]);
@@ -1685,8 +1436,6 @@ mod tests {
         assert!(text.contains("/w/proj"), "{text}");
     }
 
-    /// A box that exists but has never been started reads as never used,
-    /// not as one that started at the epoch.
     #[test]
     fn a_box_that_never_ran_says_never() {
         let never = record("0123456789ab", "/w", None, 0);
