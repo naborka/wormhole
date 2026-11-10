@@ -3,6 +3,8 @@
 //! One module, several test binaries; each uses part of it.
 #![allow(dead_code)]
 
+pub mod sandbox;
+
 use std::io::{Read, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -269,10 +271,6 @@ pub fn rootfs_with(dir: &Path, tools: &[&str]) -> (String, String) {
     tarball_of(dir, &content)
 }
 
-pub fn rootfs_with_a_shell(dir: &Path) -> (String, String) {
-    rootfs_with(dir, &["sh"])
-}
-
 fn on_path(tool: &str) -> std::path::PathBuf {
     std::env::split_paths(&std::env::var_os("PATH").expect("a PATH"))
         .map(|dir| dir.join(tool))
@@ -308,16 +306,6 @@ fn install_libraries(binary: &Path, content: &Path) {
     }
 }
 
-/// `wormhole build` in `workspace`, against a data home of its own.
-pub fn build_in(workspace: &Path, data_home: &Path) -> std::process::Output {
-    binary()
-        .arg("build")
-        .current_dir(workspace)
-        .env("XDG_DATA_HOME", data_home)
-        .output()
-        .expect("wormhole binary should spawn")
-}
-
 /// The one image a test built.
 pub fn one_image(data_home: &Path) -> std::path::PathBuf {
     let mut images: Vec<std::path::PathBuf> = std::fs::read_dir(data_home.join("wormhole/images"))
@@ -326,16 +314,6 @@ pub fn one_image(data_home: &Path) -> std::path::PathBuf {
         .collect();
     assert_eq!(images.len(), 1, "{images:?}");
     images.pop().expect("one image")
-}
-
-/// `wormhole <args>` in `cwd`, against a data home of its own.
-pub fn wormhole(data_home: &Path, cwd: &Path, args: &[&str]) -> std::process::Output {
-    binary()
-        .args(args)
-        .current_dir(cwd)
-        .env("XDG_DATA_HOME", data_home)
-        .output()
-        .expect("wormhole binary should spawn")
 }
 
 /// Everything a run wrote, in the order a person would read it.
@@ -384,34 +362,6 @@ pub fn a_dir(under: &Path, name: &str) -> std::path::PathBuf {
     let dir = under.join(name);
     std::fs::create_dir_all(&dir).expect("dir");
     dir.canonicalize().expect("canonical dir")
-}
-
-/// A role whose recipe names a base that does not exist, so a start that
-/// reads it says so by the URL it then fails to fetch. `resume` is a whole
-/// `[agent]` line, or nothing.
-pub fn a_role(dir: &Path, resume: &str) -> std::path::PathBuf {
-    std::fs::create_dir_all(dir).expect("role dir");
-    std::fs::write(
-        dir.join("wormhole.toml"),
-        format!(
-            "version = 1\n[agent]\nrun = \"claude\"\n{resume}\
-             [image]\nbase = \"file:///nothing/role-recipe.tar.gz\"\n\
-             base_sha256 = \"{}\"\n",
-            "0".repeat(64)
-        ),
-    )
-    .expect("role manifest");
-    dir.canonicalize().expect("canonical role")
-}
-
-/// A box of `role`, kept as having last run in `ran_in`: its id and home.
-pub fn a_role_box(data_home: &Path, ran_in: &Path, role: &Path) -> (String, std::path::PathBuf) {
-    let id = wormhole_core::paths::box_id(ran_in, 0);
-    let mut record = a_record(ran_in, &id, None);
-    record.role = Some(role.display().to_string());
-    record.source = Some(wormhole_core::source::dir_source(role));
-    let home = keep_box(data_home, &record);
-    (id, home)
 }
 
 /// The record the host keeps for the box living in `home`.

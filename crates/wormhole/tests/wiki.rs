@@ -11,6 +11,7 @@ use tempfile::TempDir;
 
 mod common;
 use common::repo_root;
+use common::sandbox::stderr;
 
 fn write(root: &Path, path: &str, body: &str) {
     let file = root.join(path);
@@ -70,7 +71,7 @@ impl Book {
         assert!(
             output.status.success(),
             "the wiki did not render: {}",
-            String::from_utf8_lossy(&output.stderr)
+            stderr(&output)
         );
         self
     }
@@ -144,7 +145,7 @@ fn a_link_to_a_page_that_does_not_exist_fails_the_render() {
 
     assert!(!output.status.success(), "a broken link must not publish");
     assert!(
-        String::from_utf8_lossy(&output.stderr).contains("guide/gone.md"),
+        stderr(&output).contains("guide/gone.md"),
         "the broken link has to be named"
     );
 }
@@ -161,7 +162,7 @@ fn pages_that_want_one_wiki_page_name_fail_the_render() {
 
     assert!(!output.status.success(), "a collision must not publish");
     assert!(
-        String::from_utf8_lossy(&output.stderr).contains("guide-boxes"),
+        stderr(&output).contains("guide-boxes"),
         "the contested name has to be named"
     );
 }
@@ -180,7 +181,7 @@ fn a_page_that_wants_a_name_the_wiki_reserves_fails_the_render() {
             "a page must not overwrite the wiki's own {reserved}"
         );
         assert!(
-            String::from_utf8_lossy(&output.stderr).contains(reserved),
+            stderr(&output).contains(reserved),
             "the contested name has to be named"
         );
     }
@@ -218,7 +219,7 @@ fn the_docs_this_repository_ships_render_without_a_broken_link() {
     assert!(
         output.status.success(),
         "the shipped docs do not render as a wiki: {}",
-        String::from_utf8_lossy(&output.stderr)
+        stderr(&output)
     );
     assert!(
         wiki.path().join("wiki/Home.md").is_file(),

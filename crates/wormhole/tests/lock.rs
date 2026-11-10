@@ -4,47 +4,51 @@
 //! A workspace is not what is claimed. It holds as many boxes as you make;
 //! only starting the *same* box twice is refused.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use nix::fcntl::{Flock, FlockArg};
+use nix::fcntl::Flock;
 use wormhole_core::paths;
 
-/// A workspace with a manifest whose image nothing has built and nothing
-/// can build: `wormhole box` gets as far as the claim, starts the build a
-/// missing image now means, and stops there. The `file://` URL names
-/// nothing, so the fetch fails at once and reaches no network.
-fn workspace(dir: &Path) {
-    std::fs::write(
-        dir.join("wormhole.toml"),
-        concat!(
-            "version = 1\n",
-            "[agent]\nrun = \"claude\"\n",
-            "[image]\n",
-            "base = \"file:///nothing/here.tar.gz\"\n",
-            "base_sha256 = \"0000000000000000000000000000000000000000000000000000000000000000\"\n",
-        ),
-    )
-    .expect("manifest written");
-}
+mod common;
+use common::sandbox::{Base, RUNS_CLAUDE, Sandbox, hold, stderr, stdout, write_manifest};
 
 /// What a box says when it has got past the claim and reached the image.
 const REACHED_THE_IMAGE: &str = "no image for this manifest yet";
 
-mod common;
+/// A sandbox whose workspace has a manifest nothing can build from:
+/// `wormhole box` gets as far as the claim, starts the build a missing
+/// image means, and stops there.
+fn unbuildable() -> Sandbox {
+    let sandbox = Sandbox::new();
+    a_workspace_manifest(sandbox.workspace());
+    sandbox
+}
+
+fn a_workspace_manifest(dir: &Path) {
+    write_manifest(dir, &Base::nowhere("here"), RUNS_CLAUDE);
+}
+
+/// A role kept in a directory beside the workspace. `resume` is a whole
+/// `[agent]` line, or nothing.
+fn a_role(sandbox: &Sandbox, name: &str, resume: &str) -> PathBuf {
+    write_manifest(
+        &sandbox.path().join(name),
+        &Base::nowhere("role-recipe"),
+        &format!("{RUNS_CLAUDE}{resume}"),
+    )
+}
 
 /// The whole want: one home, its login and its setup, for every project a
 /// role is started in.
 #[test]
 fn a_role_that_resumes_anywhere_resumes_its_box_in_a_new_workspace() {
-    let temp = tempfile::tempdir().expect("temp dir");
-    let data = temp.path().join("data");
-    let role = common::a_role(&temp.path().join("role"), "resume = \"anywhere\"\n");
-    let first = common::a_dir(temp.path(), "a");
-    let (id, _) = common::a_role_box(&data, &first, &role);
-    let second = common::a_dir(temp.path(), "b");
+    let sandbox = Sandbox::new();
+    let role = a_role(&sandbox, "role", "resume = \"anywhere\"\n");
+    let first = sandbox.dir("a");
+    let (id, _) = sandbox.a_role_box(&first, &role);
 
-    let output = run_box(&second, &data, &["--role", role.to_str().expect("utf-8")]);
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let output = sandbox.wormhole(&["box", "--role", role.to_str().expect("utf-8")]);
+    let stdout = stdout(&output);
     assert!(
         stdout.contains(&format!(
             "box: {id} (resumed; last used in {})",
@@ -57,15 +61,13 @@ fn a_role_that_resumes_anywhere_resumes_its_box_in_a_new_workspace() {
 /// Not saying keeps every existing role's answer: a box per workspace.
 #[test]
 fn a_role_that_resumes_here_makes_a_new_box_in_a_new_workspace() {
-    let temp = tempfile::tempdir().expect("temp dir");
-    let data = temp.path().join("data");
-    let role = common::a_role(&temp.path().join("role"), "");
-    let first = common::a_dir(temp.path(), "a");
-    let (id, _) = common::a_role_box(&data, &first, &role);
-    let second = common::a_dir(temp.path(), "b");
+    let sandbox = Sandbox::new();
+    let role = a_role(&sandbox, "role", "");
+    let first = sandbox.dir("a");
+    let (id, _) = sandbox.a_role_box(&first, &role);
 
-    let output = run_box(&second, &data, &["--role", role.to_str().expect("utf-8")]);
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let output = sandbox.wormhole(&["box", "--role", role.to_str().expect("utf-8")]);
+    let stdout = stdout(&output);
     assert!(stdout.contains("(new)"), "{output:?}");
     assert!(!stdout.contains(&id), "{output:?}");
 }
@@ -74,20 +76,13 @@ fn a_role_that_resumes_here_makes_a_new_box_in_a_new_workspace() {
 /// in and wrote that over the record, so a role box forgot its role.
 #[test]
 fn naming_a_role_box_from_another_workspace_starts_it_with_its_own_role() {
-    let temp = tempfile::tempdir().expect("temp dir");
-    let data = temp.path().join("data");
-    let role = common::a_role(&temp.path().join("role"), "");
-    let first = common::a_dir(temp.path(), "a");
-    let (id, _) = common::a_role_box(&data, &first, &role);
-    let elsewhere = common::a_dir(temp.path(), "b");
-    workspace(&elsewhere);
+    let sandbox = unbuildable();
+    let role = a_role(&sandbox, "role", "");
+    let first = sandbox.dir("a");
+    let (id, _) = sandbox.a_role_box(&first, &role);
 
-    let output = run_box(&elsewhere, &data, &["--id", &id]);
-    let said = format!(
-        "{}{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
+    let output = sandbox.wormhole(&["box", "--id", &id]);
+    let said = common::said(&output);
     assert!(said.contains("role-recipe"), "{said}");
     assert!(!said.contains("nothing/here"), "{said}");
     assert!(!said.contains("belongs to"), "{said}");
@@ -96,43 +91,31 @@ fn naming_a_role_box_from_another_workspace_starts_it_with_its_own_role() {
 /// Its recipe is that workspace's own file, which no other start reads.
 #[test]
 fn a_box_made_from_a_workspace_manifest_is_refused_by_name_elsewhere() {
-    let temp = tempfile::tempdir().expect("temp dir");
-    let data = temp.path().join("data");
-    let first = common::a_dir(temp.path(), "a");
-    workspace(&first);
+    let sandbox = unbuildable();
+    let first = sandbox.dir("a");
+    a_workspace_manifest(&first);
     let id = paths::box_id(&first, 0);
-    common::keep_box(&data, &common::a_record(&first, &id, None));
-    let elsewhere = common::a_dir(temp.path(), "b");
-    workspace(&elsewhere);
+    sandbox.keep(&common::a_record(&first, &id, None));
 
-    let output = run_box(&elsewhere, &data, &["--id", &id]);
+    let output = sandbox.wormhole(&["box", "--id", &id]);
     assert!(!output.status.success(), "{output:?}");
-    let refusal = String::from_utf8_lossy(&output.stderr);
+    let refusal = stderr(&output);
     assert!(refusal.contains("runs only there"), "{refusal}");
-    assert!(
-        !String::from_utf8_lossy(&output.stdout).contains(REACHED_THE_IMAGE),
-        "{output:?}"
-    );
+    assert!(!stdout(&output).contains(REACHED_THE_IMAGE), "{output:?}");
 }
 
 /// A box is made from one role for its whole life; naming it with another
 /// is a refusal, never a quiet change of what its home holds.
 #[test]
 fn naming_a_box_with_another_role_is_refused() {
-    let temp = tempfile::tempdir().expect("temp dir");
-    let data = temp.path().join("data");
-    let alphaca = common::a_role(&temp.path().join("alphaca"), "");
-    let java = common::a_role(&temp.path().join("java"), "");
-    let first = common::a_dir(temp.path(), "a");
-    let (id, _) = common::a_role_box(&data, &first, &alphaca);
+    let sandbox = Sandbox::new();
+    let alphaca = a_role(&sandbox, "alphaca", "");
+    let java = a_role(&sandbox, "java", "");
+    let (id, _) = sandbox.a_role_box(sandbox.workspace(), &alphaca);
 
-    let output = run_box(
-        &first,
-        &data,
-        &["--id", &id, "--role", java.to_str().expect("utf-8")],
-    );
+    let output = sandbox.wormhole(&["box", "--id", &id, "--role", java.to_str().expect("utf-8")]);
     assert!(!output.status.success(), "{output:?}");
-    let refusal = String::from_utf8_lossy(&output.stderr);
+    let refusal = stderr(&output);
     assert!(
         refusal.contains(&wormhole_core::source::dir_source(&alphaca)),
         "{refusal}"
@@ -143,78 +126,47 @@ fn naming_a_box_with_another_role_is_refused() {
 /// follow you to, and a cloned repository must not widen its own box.
 #[test]
 fn a_workspace_manifest_cannot_resume_anywhere() {
-    let temp = tempfile::tempdir().expect("temp dir");
-    let data = temp.path().join("data");
-    let here = common::a_dir(temp.path(), "a");
-    std::fs::write(
-        here.join("wormhole.toml"),
-        format!(
-            "version = 1\n[agent]\nrun = \"claude\"\nresume = \"anywhere\"\n\
-             [image]\nbase = \"file:///nothing/here.tar.gz\"\nbase_sha256 = \"{}\"\n",
-            "0".repeat(64)
-        ),
-    )
-    .expect("manifest");
+    let sandbox = Sandbox::new();
+    write_manifest(
+        sandbox.workspace(),
+        &Base::nowhere("here"),
+        &format!("{RUNS_CLAUDE}resume = \"anywhere\"\n"),
+    );
 
-    let output = run_box(&here, &data, &[]);
+    let output = sandbox.wormhole(&["box"]);
     assert!(!output.status.success(), "{output:?}");
-    let refusal = String::from_utf8_lossy(&output.stderr);
+    let refusal = stderr(&output);
     assert!(refusal.contains("resume"), "{refusal}");
 }
 
-fn run_box(workspace: &Path, data_home: &Path, args: &[&str]) -> std::process::Output {
-    common::binary()
-        .arg("box")
-        .args(args)
-        .current_dir(workspace)
-        .env("XDG_DATA_HOME", data_home)
-        // Roles live in the config home. Pointed at the temp one so no test
-        // here can be decided by what the developer has installed.
-        .env("XDG_CONFIG_HOME", data_home)
-        .output()
-        .expect("wormhole binary should spawn")
-}
-
-/// The lock file of the nth box in a workspace.
-fn lock_of(data_home: &Path, workspace: &Path, ordinal: u32) -> std::path::PathBuf {
-    let id = paths::box_id(workspace, ordinal);
-    paths::lock_file(data_home, &paths::box_key(workspace, &id))
+/// The lock file of the nth box in the workspace.
+fn lock_of(sandbox: &Sandbox, ordinal: u32) -> PathBuf {
+    paths::lock_file(
+        sandbox.data(),
+        &paths::box_key(sandbox.workspace(), &sandbox.box_id(ordinal)),
+    )
 }
 
 /// Takes a box's claim the way a running box holds it, and stamps the file
 /// with a pid so a refusal has someone to name.
-fn hold(lock: &Path) -> Flock<std::fs::File> {
+fn held_by_4242(lock: &Path) -> Flock<std::fs::File> {
     std::fs::create_dir_all(lock.parent().expect("parent")).expect("lock dir");
     std::fs::write(lock, "4242").expect("holder pid");
-    Flock::lock(
-        std::fs::File::options()
-            .read(true)
-            .write(true)
-            .open(lock)
-            .expect("open"),
-        FlockArg::LockExclusiveNonblock,
-    )
-    .expect("this test holds the box")
+    hold(lock)
 }
 
 /// The claim is what `box` does first: nothing about the workspace or the
 /// kept home is touched before it, so a refusal costs nothing.
 #[test]
 fn a_box_claims_itself_before_it_looks_for_an_image() {
-    let temp = tempfile::tempdir().expect("temp dir");
-    let data = tempfile::tempdir().expect("temp dir");
-    workspace(temp.path());
-    let real = temp.path().canonicalize().expect("real path");
+    let sandbox = unbuildable();
 
-    let output = run_box(temp.path(), data.path(), &[]);
+    let output = sandbox.wormhole(&["box"]);
     assert!(!output.status.success(), "{output:?}");
     // It got past the claim and reached the image, which is the ordering:
     // the lock is taken, then the work begins.
-    assert!(
-        String::from_utf8_lossy(&output.stdout).contains(REACHED_THE_IMAGE),
-        "{output:?}"
-    );
-    let lock = lock_of(data.path(), &real, 0);
+    assert!(stdout(&output).contains(REACHED_THE_IMAGE), "{output:?}");
+    let lock = lock_of(&sandbox, 0);
     assert!(lock.is_file(), "no lock file at {}", lock.display());
 }
 
@@ -223,22 +175,19 @@ fn a_box_claims_itself_before_it_looks_for_an_image() {
 /// kept home.
 #[test]
 fn a_busy_box_does_not_hold_the_workspace_against_another_one() {
-    let temp = tempfile::tempdir().expect("temp dir");
-    let data = tempfile::tempdir().expect("temp dir");
-    workspace(temp.path());
-    let real = temp.path().canonicalize().expect("real path");
-    let held = hold(&lock_of(data.path(), &real, 0));
+    let sandbox = unbuildable();
+    let held = held_by_4242(&lock_of(&sandbox, 0));
 
-    let output = run_box(temp.path(), data.path(), &[]);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let output = sandbox.wormhole(&["box"]);
+    let stderr = stderr(&output);
+    let stdout = stdout(&output);
     assert!(!stderr.contains("already running"), "{stderr}");
     assert!(stdout.contains(REACHED_THE_IMAGE), "{stdout}");
     assert!(
-        stdout.contains(&format!("box: {} (new)", paths::box_id(&real, 1))),
+        stdout.contains(&format!("box: {} (new)", sandbox.box_id(1))),
         "{stdout}"
     );
-    let second = lock_of(data.path(), &real, 1);
+    let second = lock_of(&sandbox, 1);
     assert!(second.is_file(), "no second claim at {}", second.display());
 
     drop(held);
@@ -249,19 +198,19 @@ fn a_busy_box_does_not_hold_the_workspace_against_another_one() {
 /// instructions file at the same time.
 #[test]
 fn starting_the_same_box_twice_is_refused_by_the_kernel() {
-    let temp = tempfile::tempdir().expect("temp dir");
-    let data = tempfile::tempdir().expect("temp dir");
-    workspace(temp.path());
-    let real = temp.path().canonicalize().expect("real path");
-    let id = paths::box_id(&real, 0);
+    let sandbox = unbuildable();
+    let id = sandbox.box_id(0);
     // The box exists: `--id` names one that is there, never one it makes.
-    std::fs::create_dir_all(paths::home_dir(data.path(), &paths::box_key(&real, &id)))
-        .expect("box home");
-    let held = hold(&lock_of(data.path(), &real, 0));
+    std::fs::create_dir_all(paths::home_dir(
+        sandbox.data(),
+        &paths::box_key(sandbox.workspace(), &id),
+    ))
+    .expect("box home");
+    let held = held_by_4242(&lock_of(&sandbox, 0));
 
-    let output = run_box(temp.path(), data.path(), &["--id", &id]);
+    let output = sandbox.wormhole(&["box", "--id", &id]);
     assert!(!output.status.success(), "{output:?}");
-    let refusal = String::from_utf8_lossy(&output.stderr);
+    let refusal = stderr(&output);
     assert!(refusal.contains("already running"), "{refusal}");
     // The refusal names who holds it, out of the locked file's content.
     assert!(refusal.contains("4242"), "{refusal}");
@@ -273,13 +222,11 @@ fn starting_the_same_box_twice_is_refused_by_the_kernel() {
 /// a mistyped id must never quietly become a stray box with an empty home.
 #[test]
 fn naming_a_box_that_does_not_exist_is_refused() {
-    let temp = tempfile::tempdir().expect("temp dir");
-    let data = tempfile::tempdir().expect("temp dir");
-    workspace(temp.path());
+    let sandbox = unbuildable();
 
-    let output = run_box(temp.path(), data.path(), &["--id", "0123456789ab"]);
+    let output = sandbox.wormhole(&["box", "--id", "0123456789ab"]);
     assert!(!output.status.success(), "{output:?}");
-    let refusal = String::from_utf8_lossy(&output.stderr);
+    let refusal = stderr(&output);
     assert!(refusal.contains("no box 0123456789ab"), "{refusal}");
 }
 
@@ -288,22 +235,15 @@ fn naming_a_box_that_does_not_exist_is_refused() {
 /// not a claim, and the next box takes it without anyone reaping anything.
 #[test]
 fn a_lock_left_by_a_dead_box_does_not_hold_it() {
-    let temp = tempfile::tempdir().expect("temp dir");
-    let data = tempfile::tempdir().expect("temp dir");
-    workspace(temp.path());
-    let real = temp.path().canonicalize().expect("real path");
-
-    let lock = lock_of(data.path(), &real, 0);
+    let sandbox = unbuildable();
+    let lock = lock_of(&sandbox, 0);
     std::fs::create_dir_all(lock.parent().expect("parent")).expect("lock dir");
     std::fs::write(&lock, "4242").expect("a dead box's pid");
 
-    let output = run_box(temp.path(), data.path(), &[]);
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let output = sandbox.wormhole(&["box"]);
+    let stderr = stderr(&output);
     assert!(!stderr.contains("already running"), "{stderr}");
-    assert!(
-        String::from_utf8_lossy(&output.stdout).contains(REACHED_THE_IMAGE),
-        "{output:?}"
-    );
+    assert!(stdout(&output).contains(REACHED_THE_IMAGE), "{output:?}");
     // It took the claim, so the file now names this run, not the dead one.
     assert_ne!(
         std::fs::read_to_string(&lock).expect("lock file").trim(),

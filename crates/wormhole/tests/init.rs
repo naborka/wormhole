@@ -4,33 +4,17 @@
 //! characters for a person to source by hand.
 
 mod common;
-
-use std::path::Path;
-use std::process::Output;
-
-fn wormhole(workspace: &Path, args: &[&str]) -> Output {
-    common::binary()
-        .args(args)
-        .current_dir(workspace)
-        .env("XDG_DATA_HOME", workspace.join("data"))
-        .env("XDG_CONFIG_HOME", workspace.join("config"))
-        .output()
-        .expect("wormhole should spawn")
-}
-
-fn stderr(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stderr).into_owned()
-}
+use common::sandbox::{Sandbox, stderr};
 
 /// What `init` writes has to be a manifest wormhole itself accepts —
 /// otherwise the first command after it is the one that fails.
 #[test]
 fn init_writes_a_manifest_this_wormhole_can_read() {
-    let temp = tempfile::tempdir().expect("temp dir");
-    let written = wormhole(temp.path(), &["init"]);
+    let sandbox = Sandbox::new();
+    let written = sandbox.wormhole(&["init"]);
     assert!(written.status.success(), "{}", stderr(&written));
 
-    let path = temp.path().join("wormhole.toml");
+    let path = sandbox.workspace().join("wormhole.toml");
     assert!(path.is_file(), "init wrote no manifest");
     let text = std::fs::read_to_string(&path).expect("read it back");
     wormhole_core::manifest::parse(&text).expect("init writes a manifest wormhole can parse");
@@ -40,11 +24,11 @@ fn init_writes_a_manifest_this_wormhole_can_read() {
 /// overwrite: it is the recipe somebody wrote, and there is no undo.
 #[test]
 fn init_never_writes_over_a_manifest_already_here() {
-    let temp = tempfile::tempdir().expect("temp dir");
-    let path = temp.path().join("wormhole.toml");
+    let sandbox = Sandbox::new();
+    let path = sandbox.workspace().join("wormhole.toml");
     std::fs::write(&path, "version = 1\n").expect("an existing manifest");
 
-    let refused = wormhole(temp.path(), &["init"]);
+    let refused = sandbox.wormhole(&["init"]);
     assert!(!refused.status.success());
     assert!(stderr(&refused).contains("already"), "{}", stderr(&refused));
     assert_eq!(
@@ -57,9 +41,10 @@ fn init_never_writes_over_a_manifest_already_here() {
 /// shared `~/.ssh`, or your credential, would be a default nobody read.
 #[test]
 fn the_starter_grants_nothing_and_hands_over_no_login() {
-    let temp = tempfile::tempdir().expect("temp dir");
-    wormhole(temp.path(), &["init"]);
-    let text = std::fs::read_to_string(temp.path().join("wormhole.toml")).expect("manifest");
+    let sandbox = Sandbox::new();
+    sandbox.wormhole(&["init"]);
+    let text =
+        std::fs::read_to_string(sandbox.workspace().join("wormhole.toml")).expect("manifest");
     let manifest = wormhole_core::manifest::parse(&text).expect("parses");
     assert_eq!(manifest.access.grants, Vec::<String>::new());
     assert_eq!(

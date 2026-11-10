@@ -2,14 +2,12 @@
 //! script. Both end the same process by the same route, so both are
 //! driven here against a real box directory and a real pid.
 
-use std::path::Path;
 use std::process::{Child, Command};
 use std::time::{Duration, Instant};
 
-use wormhole_core::{paths, registry};
-
 mod common;
-use common::{keep_box, on_a_terminal};
+use common::on_a_terminal;
+use common::sandbox::{Base, Sandbox, an_entry, stderr, write_manifest};
 
 const BOX_ID: &str = "0123456789ab";
 const ALIAS: &str = "api";
@@ -32,37 +30,19 @@ fn an_init() -> Child {
 /// directory is named by the `wormhole box` that owns it, `init.pid`
 /// holds the boxed init — but stopping reads both from the same place,
 /// so one pid exercises the whole route.
-fn a_running_box(data_home: &Path, pid: u32) {
-    let box_dir = paths::box_dir(data_home, pid);
-    std::fs::create_dir_all(&box_dir).expect("box dir");
+fn a_running_box(sandbox: &Sandbox, pid: u32) {
+    let mut entry = an_entry(pid, sandbox.workspace(), BOX_ID);
+    entry.alias = Some(ALIAS.to_owned());
+    let box_dir = sandbox.register(&entry);
     std::fs::write(box_dir.join("init.pid"), format!("{pid}\n")).expect("init.pid");
-    // Built through the type wormhole writes, never as text: a field this
-    // fixture stopped matching would then be a compile error here rather
-    // than a box that silently fails to list at run time.
-    let entry = registry::Entry {
-        pid,
-        box_id: BOX_ID.to_owned(),
-        key: None,
-        workspace: data_home.to_owned(),
-        image: "deadbeef".to_owned(),
-        agent: None,
-        name: None,
-        alias: Some(ALIAS.to_owned()),
-        started_unix: 1,
-    };
-    std::fs::write(
-        box_dir.join("box.toml"),
-        registry::to_toml(&entry).expect("an entry"),
-    )
-    .expect("box.toml");
 }
 
 /// The kept home behind that box, without which nothing lists it.
-fn a_kept_home(data_home: &Path) {
-    let mut record = common::a_record(data_home, BOX_ID, None);
+fn a_kept_home(sandbox: &Sandbox) {
+    let mut record = common::a_record(sandbox.workspace(), BOX_ID, None);
     record.name = None;
     record.agent = None;
-    keep_box(data_home, &record);
+    sandbox.keep(&record);
 }
 
 /// Whether the process ended, waited for rather than sampled: a signal is
@@ -80,26 +60,20 @@ fn ended(child: &mut Child) -> bool {
     false
 }
 
-fn wormhole(data_home: &Path) -> Command {
-    let mut command = common::binary();
-    command.env("XDG_DATA_HOME", data_home);
-    command
-}
-
 /// The bug this pins: `d` drew the panel again and left the box running.
 /// Everything up to the kill was right — the key decoded, the action was
 /// `Stop`, the pid was the box's — so only a test that ends at a real
 /// process could see it.
 #[test]
 fn d_in_the_panel_ends_the_box_it_is_pointed_at() {
-    let temp = tempfile::tempdir().expect("temp dir");
+    let sandbox = Sandbox::new();
     let mut init = an_init();
-    a_running_box(temp.path(), init.id());
-    a_kept_home(temp.path());
+    a_running_box(&sandbox, init.id());
+    a_kept_home(&sandbox);
 
     // `d` stops, `q` quits. Both are read from the pty in the order they
     // were written, and stopping is done before the next key is taken.
-    on_a_terminal(wormhole(temp.path()), "d stop", b"dq");
+    on_a_terminal(sandbox.command(&[]), "d stop", b"dq");
 
     let stopped = ended(&mut init);
     if !stopped {
@@ -113,10 +87,10 @@ fn d_in_the_panel_ends_the_box_it_is_pointed_at() {
 /// rows in a panel are idle, so that is what "`d` does nothing" was.
 #[test]
 fn d_on_an_idle_box_says_why_on_the_screen() {
-    let temp = tempfile::tempdir().expect("temp dir");
-    a_kept_home(temp.path());
+    let sandbox = Sandbox::new();
+    a_kept_home(&sandbox);
 
-    let seen = on_a_terminal(wormhole(temp.path()), "d stop", b"dq");
+    let seen = on_a_terminal(sandbox.command(&[]), "d stop", b"dq");
 
     assert!(seen.contains("not running"), "{seen}");
 }
@@ -127,12 +101,12 @@ fn d_on_an_idle_box_says_why_on_the_screen() {
 /// a key that looks like it did nothing.
 #[test]
 fn d_on_a_running_box_says_so_at_once() {
-    let temp = tempfile::tempdir().expect("temp dir");
+    let sandbox = Sandbox::new();
     let mut init = an_init();
-    a_running_box(temp.path(), init.id());
-    a_kept_home(temp.path());
+    a_running_box(&sandbox, init.id());
+    a_kept_home(&sandbox);
 
-    let seen = on_a_terminal(wormhole(temp.path()), "d stop", b"dq");
+    let seen = on_a_terminal(sandbox.command(&[]), "d stop", b"dq");
 
     let stopped = ended(&mut init);
     if !stopped {
@@ -149,15 +123,12 @@ fn stop_ends_the_box_by_either_form() {
     // through the same body — a copy per form is how the weaker of the two
     // ends up asserting less.
     for wanted in [BOX_ID, ALIAS] {
-        let temp = tempfile::tempdir().expect("temp dir");
+        let sandbox = Sandbox::new();
         let mut init = an_init();
-        a_running_box(temp.path(), init.id());
-        a_kept_home(temp.path());
+        a_running_box(&sandbox, init.id());
+        a_kept_home(&sandbox);
 
-        let out = wormhole(temp.path())
-            .args(["stop", wanted])
-            .output()
-            .expect("wormhole stop runs");
+        let out = sandbox.wormhole(&["stop", wanted]);
 
         let stopped = ended(&mut init);
         if !stopped {
@@ -166,13 +137,9 @@ fn stop_ends_the_box_by_either_form() {
         assert!(
             stopped,
             "`wormhole stop {wanted}` left the box running: {}",
-            String::from_utf8_lossy(&out.stderr)
+            stderr(&out)
         );
-        assert!(
-            out.status.success(),
-            "{wanted}: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
+        assert!(out.status.success(), "{wanted}: {}", stderr(&out));
     }
 }
 
@@ -180,14 +147,11 @@ fn stop_ends_the_box_by_either_form() {
 /// a silent success — the whole failure mode this file exists for.
 #[test]
 fn stopping_a_box_that_is_not_running_says_so() {
-    let temp = tempfile::tempdir().expect("temp dir");
-    let out = wormhole(temp.path())
-        .args(["stop", BOX_ID])
-        .output()
-        .expect("wormhole stop runs");
+    let sandbox = Sandbox::new();
+    let out = sandbox.wormhole(&["stop", BOX_ID]);
 
     assert!(!out.status.success());
-    let said = String::from_utf8_lossy(&out.stderr);
+    let said = stderr(&out);
     assert!(said.contains(BOX_ID), "{said}");
     assert!(said.contains("wormhole ps"), "{said}");
 }
@@ -197,35 +161,21 @@ fn stopping_a_box_that_is_not_running_says_so() {
 /// reaches two boxes in a workspace.
 #[test]
 fn a_name_is_kept_across_starts_and_never_taken_twice() {
-    let temp = tempfile::tempdir().expect("temp dir");
-    a_kept_home(temp.path());
+    let sandbox = Sandbox::new();
+    a_kept_home(&sandbox);
     // A recipe the start can resolve; the name is settled before anything
     // is built, so its base never has to exist.
-    std::fs::write(
-        temp.path().join("wormhole.toml"),
-        format!(
-            "version = {}\n[image]\nbase = \"file:///nothing.tar.gz\"\nbase_sha256 = \"{}\"\n",
-            wormhole_core::manifest::VERSION,
-            "0".repeat(64)
-        ),
-    )
-    .expect("a workspace manifest");
+    write_manifest(sandbox.workspace(), &Base::nowhere("here"), "");
 
     // A second box here, under the same name, is refused by name.
-    let mut other = common::a_record(temp.path(), "aabbccddeeff", Some(ALIAS));
+    let mut other = common::a_record(sandbox.workspace(), "aabbccddeeff", Some(ALIAS));
     other.name = None;
     other.agent = None;
     other.started_unix = 3;
-    keep_box(temp.path(), &other);
+    sandbox.keep(&other);
 
-    let refused = common::binary()
-        .args(["box", "--id", BOX_ID, "--as", ALIAS])
-        .current_dir(temp.path())
-        .env("XDG_DATA_HOME", temp.path())
-        .env("XDG_CONFIG_HOME", temp.path().join("config"))
-        .output()
-        .expect("wormhole box runs");
-    let said = String::from_utf8_lossy(&refused.stderr);
+    let refused = sandbox.wormhole(&["box", "--id", BOX_ID, "--as", ALIAS]);
+    let said = stderr(&refused);
     assert!(!refused.status.success(), "{said}");
     assert!(said.contains("already names box"), "{said}");
     assert!(said.contains("aabbccddeeff"), "{said}");

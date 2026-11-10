@@ -12,7 +12,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 
 mod common;
-use common::{build_in, one_image, rootfs_with};
+use common::sandbox::{Base, Sandbox, stderr, stdout, write_manifest};
+use common::{one_image, rootfs_with};
 
 /// What the test image holds, under `/bin`.
 const TOOLS: &[&str] = &[
@@ -23,35 +24,31 @@ const TOOLS: &[&str] = &[
 /// the command said and not what `wormhole box` said first.
 const MARK: &str = "--box--";
 
-/// A workspace, its built image and the host around them.
+/// A sandbox whose workspace has a built image, and the ways a test runs
+/// a box from it.
 struct RealBox {
-    temp: tempfile::TempDir,
-    data: PathBuf,
+    sandbox: Sandbox,
 }
 
 impl RealBox {
     /// `manifest` is appended after `[image]`: more image keys, or tables
     /// of its own.
     fn new(manifest: &str) -> Self {
-        let temp = tempfile::tempdir().expect("temp dir");
-        let (_, data) = built_from(temp.path(), manifest);
-        std::fs::create_dir_all(temp.path().join("host/.claude")).expect("host home");
-        RealBox { temp, data }
+        let sandbox = Sandbox::new();
+        built_from(&sandbox, manifest);
+        RealBox { sandbox }
     }
 
-    fn workspace(&self) -> PathBuf {
-        self.temp.path().join("workspace")
+    fn workspace(&self) -> &Path {
+        self.sandbox.workspace()
+    }
+
+    fn image(&self) -> PathBuf {
+        one_image(self.sandbox.data())
     }
 
     fn wormhole(&self, args: &[&str]) -> Command {
-        let mut command = common::binary();
-        command
-            .args(args)
-            .current_dir(self.workspace())
-            .env("XDG_DATA_HOME", &self.data)
-            .env("XDG_CONFIG_HOME", self.temp.path().join("config"))
-            .env("HOME", self.temp.path().join("host"));
-        command
+        self.sandbox.command(args)
     }
 
     /// `wormhole box <args> -- <command>`.
@@ -71,12 +68,8 @@ impl RealBox {
     /// Everything a successful start printed, wormhole's own lines too.
     fn said(&self, args: &[&str], script: &str) -> String {
         let output = self.run(args, script);
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        String::from_utf8_lossy(&output.stdout).into_owned()
+        assert!(output.status.success(), "{}", stderr(&output));
+        stdout(&output)
     }
 
     /// What the script itself printed, trimmed.
@@ -116,12 +109,8 @@ impl RealBox {
     /// What a script run in a session printed, trimmed.
     fn attached(&self, name: &str, script: &str) -> String {
         let output = self.attach(name, &format!("echo {MARK}; {script}"));
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        after_mark(&String::from_utf8_lossy(&output.stdout))
+        assert!(output.status.success(), "{}", stderr(&output));
+        after_mark(&stdout(&output))
     }
 }
 
@@ -196,7 +185,7 @@ fn the_box_dies_with_its_launcher() {
             .args(["-f", "sleep 47"])
             .output()
             .expect("pgrep runs");
-        String::from_utf8_lossy(&out.stdout)
+        stdout(&out)
             .lines()
             .filter(|line| !line.trim().is_empty())
             .count()
@@ -243,7 +232,7 @@ fn the_root_holds_the_image_and_the_plan_and_nothing_else() {
         .map(str::to_owned)
         .into();
     expected.extend(
-        std::fs::read_dir(one_image(&real.data))
+        std::fs::read_dir(real.image())
             .expect("image")
             .map(|entry| {
                 entry
@@ -397,9 +386,9 @@ fn a_relative_grant_is_refused() {
 
     assert!(!output.status.success());
     assert!(
-        String::from_utf8_lossy(&output.stderr).contains("grant must be an absolute path"),
+        stderr(&output).contains("grant must be an absolute path"),
         "{}",
-        String::from_utf8_lossy(&output.stderr)
+        stderr(&output)
     );
 }
 
@@ -411,7 +400,7 @@ fn a_box_cannot_open_a_nested_user_namespace() {
     assert!(
         !output.status.success(),
         "the box opened a nested user namespace: {}",
-        String::from_utf8_lossy(&output.stderr)
+        stderr(&output)
     );
 }
 
@@ -458,7 +447,7 @@ fn an_attached_session_is_narrowed_like_the_box_itself() {
     let mut running = real.spawn(&["--as", "probe"], "echo ready; sleep 5");
 
     let status = real.attach("probe", "grep -E 'CapBnd|NoNewPrivs' /proc/self/status");
-    let text = String::from_utf8_lossy(&status.stdout);
+    let text = stdout(&status);
     assert!(
         text.contains("CapBnd:\t0000000000000000"),
         "an attached session kept capabilities: {text}"
@@ -483,35 +472,27 @@ fn an_attached_session_is_narrowed_like_the_box_itself() {
         .env("HOST_ONLY", "secret")
         .output()
         .expect("attach should run");
-    let told = String::from_utf8_lossy(&env.stdout);
+    let told = stdout(&env);
     assert!(told.starts_with("[] /home/"), "{told}");
 
     running.wait().expect("box should exit");
 }
 
-/// Builds an image from a recipe body and returns what the build said and
-/// the data home it built into. The tests below differ only in that body
-/// and in what they assert about it.
-fn built_from(temp: &std::path::Path, image_body: &str) -> (String, std::path::PathBuf) {
-    let (url, digest) = image_tarball();
-    let workspace = temp.join("workspace");
-    let data_home = temp.join("data");
-    std::fs::create_dir_all(&workspace).expect("workspace");
-    let version = wormhole_core::manifest::VERSION;
-    std::fs::write(
-        workspace.join("wormhole.toml"),
-        format!(
-            "version = {version}\n[image]\nbase = \"file://{url}\"\n\
-             base_sha256 = \"{digest}\"\n{image_body}"
-        ),
-    )
-    .expect("manifest written");
+/// Builds the sandbox's image from a recipe body appended after `[image]`,
+/// and returns what the build said.
+fn built_from(sandbox: &Sandbox, image_body: &str) -> String {
+    let (tarball, digest) = image_tarball();
+    write_manifest(
+        sandbox.workspace(),
+        &Base::file(tarball, digest),
+        image_body,
+    );
 
-    let built = build_in(&workspace, &data_home);
-    let stdout = String::from_utf8_lossy(&built.stdout).into_owned();
-    let stderr = String::from_utf8_lossy(&built.stderr);
+    let built = sandbox.build();
+    let stdout = stdout(&built);
+    let stderr = stderr(&built);
     assert!(built.status.success(), "{stdout}\n{stderr}");
-    (stdout, data_home)
+    stdout
 }
 
 /// The whole point of an artifact, end to end: the host fetches it, proves
@@ -520,13 +501,14 @@ fn built_from(temp: &std::path::Path, image_body: &str) -> (String, std::path::P
 /// intercept.
 #[test]
 fn a_build_box_reads_the_artifact_the_host_proved() {
-    let temp = tempfile::tempdir().expect("temp dir");
-    let artifact = temp.path().join("tool");
+    let sandbox = Sandbox::new();
+    let data_home = sandbox.data().to_owned();
+    let artifact = sandbox.path().join("tool");
     std::fs::write(&artifact, "the real bytes\n").expect("artifact written");
 
     let digest = wormhole_core::sha256_hex(b"the real bytes\n");
-    let (stdout, data_home) = built_from(
-        temp.path(),
+    let stdout = built_from(
+        &sandbox,
         &format!(
             "build = [\"read line < /tmp/tool; echo \\\"the box read: $line\\\"\"]\n\
              [[image.artifact]]\nurl = \"file://{}\"\nsha256 = \"{digest}\"\ninto = \"/tmp/tool\"\n",
@@ -564,10 +546,11 @@ fn a_build_box_reads_the_artifact_the_host_proved() {
 /// one `apk` writes nor one an artifact could be asked for.
 #[test]
 fn the_build_box_is_pointed_at_the_host_bundle_it_was_given() {
-    let temp = tempfile::tempdir().expect("temp dir");
+    let sandbox = Sandbox::new();
+    let data_home = sandbox.data().to_owned();
     let bundle = wormhole_core::ca::CA_BUNDLE_IN_BUILD;
-    let (stdout, data_home) = built_from(
-        temp.path(),
+    let stdout = built_from(
+        &sandbox,
         &format!(
             "build = [\"echo \\\"points at $SSL_CERT_FILE\\\"; \
              read first < {bundle}; echo \\\"holds $first\\\"\"]\n\
@@ -607,7 +590,7 @@ fn a_box_runs_in_a_throwaway_copy_of_its_image() {
     let said = real.said(&[], WRITES_THE_ROOT);
 
     assert!(said.contains("written"), "{said}");
-    assert!(!one_image(&real.data).join("bin/mark").exists());
+    assert!(!real.image().join("bin/mark").exists());
 }
 
 #[test]
@@ -621,16 +604,16 @@ fn a_read_only_root_cannot_be_written_and_etc_still_can() {
 
     assert!(said.contains("held"), "{said}");
     assert!(said.contains("etc-writable"), "{said}");
-    assert!(!one_image(&real.data).join("etc/note").exists());
+    assert!(!real.image().join("etc/note").exists());
 }
 
 #[test]
 fn a_link_in_the_image_does_not_lead_a_start_onto_the_host() {
     for runtime in ["", "[runtime]\nrootfs = \"readonly\"\n"] {
         let real = RealBox::new(runtime);
-        let victim = real.temp.path().join("victim");
+        let victim = real.sandbox.path().join("victim");
         std::fs::write(&victim, "mine\n").expect("victim");
-        let etc = one_image(&real.data).join("etc");
+        let etc = real.image().join("etc");
         std::fs::create_dir_all(&etc).expect("etc");
         for name in ["hosts", "passwd", "resolv.conf"] {
             std::os::unix::fs::symlink(&victim, etc.join(name)).expect("planted");
@@ -653,7 +636,7 @@ fn a_link_in_the_image_does_not_lead_a_start_onto_the_host() {
 #[test]
 fn a_shared_login_is_the_host_file_in_the_box() {
     let real = RealBox::new("[agent]\nrun = \"claude\"\n");
-    let login = real.temp.path().join("host/.claude/.credentials.json");
+    let login = real.sandbox.host_home().join(".claude/.credentials.json");
     std::fs::write(&login, "host-login\n").expect("host login");
 
     let said = real.said(
@@ -679,7 +662,7 @@ fn a_box_holds_no_environment_but_the_declared() {
         .output()
         .expect("wormhole should spawn");
 
-    let said = String::from_utf8_lossy(&output.stdout);
+    let said = stdout(&output);
     assert!(said.contains("leak=[]"), "{said}");
 }
 
@@ -704,7 +687,7 @@ fn fake_scope_maker(dir: &Path) -> PathBuf {
 #[test]
 fn a_limited_box_starts_inside_a_scope_carrying_its_limits() {
     let real = RealBox::new("[limits]\nmemory = \"64M\"\npids = 20\ncpu = \"1.5\"\n");
-    let bin = fake_scope_maker(real.temp.path());
+    let bin = fake_scope_maker(real.sandbox.path());
     let path = format!(
         "{}:{}",
         bin.display(),
@@ -717,13 +700,9 @@ fn a_limited_box_starts_inside_a_scope_carrying_its_limits() {
         .output()
         .expect("wormhole should spawn");
 
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert!(String::from_utf8_lossy(&output.stdout).contains("inside"));
-    let asked = std::fs::read_to_string(real.temp.path().join("asked")).expect("it was asked");
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(stdout(&output).contains("inside"));
+    let asked = std::fs::read_to_string(real.sandbox.path().join("asked")).expect("it was asked");
     assert!(
         asked.starts_with(
             "--user --scope --quiet --collect \

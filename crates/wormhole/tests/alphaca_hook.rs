@@ -16,6 +16,7 @@ use tempfile::TempDir;
 
 mod common;
 use common::repo_root;
+use common::sandbox::stderr;
 
 /// The plugin, as the hook writes it: the here-document `kilo_rtk_plugin`
 /// prints.
@@ -89,11 +90,7 @@ impl Kilo {
             .envs(env.iter().copied())
             .output()
             .expect("node runs; the role's kilo plugin is tested with it");
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
+        assert!(output.status.success(), "{}", stderr(&output));
         String::from_utf8(output.stdout).expect("utf-8")
     }
 }
