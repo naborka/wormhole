@@ -413,11 +413,23 @@ fn next_input() -> Result<Input, String> {
 /// a broken terminal.
 struct Raw {
     terminal: Terminal<CrosstermBackend<Stdout>>,
+    _restore: Restore,
+}
+
+/// Gives the terminal back when dropped, whatever else was reached.
+struct Restore;
+
+impl Drop for Restore {
+    fn drop(&mut self) {
+        let _ = execute!(stdout(), cursor::Show, LeaveAlternateScreen);
+        let _ = terminal::disable_raw_mode();
+    }
 }
 
 impl Raw {
     fn enter() -> Result<Self, String> {
         terminal::enable_raw_mode().map_err(|e| format!("cannot enter raw mode: {e}"))?;
+        let restore = Restore;
         execute!(stdout(), EnterAlternateScreen, cursor::Hide)
             .map_err(|e| format!("cannot enter the alternate screen: {e}"))?;
         let backend = CrosstermBackend::new(stdout());
@@ -445,7 +457,10 @@ impl Raw {
             ),
         }
         .map_err(|e| format!("cannot take the terminal: {e}"))?;
-        Ok(Raw { terminal })
+        Ok(Raw {
+            terminal,
+            _restore: restore,
+        })
     }
 
     /// How big this terminal is, or what a terminal that cannot be
@@ -473,13 +488,6 @@ impl Raw {
             .draw(|frame| render_page(frame, page))
             .map(|_| ())
             .map_err(|e| format!("cannot draw: {e}"))
-    }
-}
-
-impl Drop for Raw {
-    fn drop(&mut self) {
-        let _ = execute!(stdout(), cursor::Show, LeaveAlternateScreen);
-        let _ = terminal::disable_raw_mode();
     }
 }
 

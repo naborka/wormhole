@@ -327,3 +327,55 @@ fn control_c_leaves_a_filter_instead_of_typing_into_it() {
 
     assert!(!seen.contains("zzq"), "{seen:?}");
 }
+
+#[test]
+fn n_with_nothing_to_start_from_says_so_and_stays_on_the_panel() {
+    let temp = tempfile::tempdir().expect("temp dir");
+    let data = temp.path();
+    let (id, workspace) = one_box(data);
+    common::keep_box(data, &common::a_record(&workspace, &id, None));
+
+    let mut command = common::binary();
+    command.env("XDG_DATA_HOME", data).current_dir(&workspace);
+    // `n` finds nothing to start from, `q` closes what says so, `q` leaves.
+    let seen = shown(&on_a_terminal(command, "quit", b"nqq"));
+
+    assert!(
+        seen.contains("no wormhole.toml in this workspace and no roles in"),
+        "{seen:?}"
+    );
+    assert!(seen.matches("join, or start").count() >= 2, "{seen:?}");
+}
+
+#[test]
+fn a_panel_that_cannot_draw_gives_the_terminal_back() {
+    use nix::sys::termios::{LocalFlags, tcgetattr};
+    use std::process::Stdio;
+
+    let temp = tempfile::tempdir().expect("temp dir");
+    let pty = nix::pty::openpty(Some(&common::TERMINAL), None).expect("a pty");
+    // Raw mode is set on stdin; the screen is written to stdout, which
+    // refuses every byte.
+    let full = std::fs::File::options()
+        .write(true)
+        .open("/dev/full")
+        .expect("/dev/full");
+    let status = common::binary()
+        .env("XDG_DATA_HOME", temp.path())
+        .env("TERM", "xterm")
+        .stdin(Stdio::from(pty.slave.try_clone().expect("slave fd")))
+        .stdout(Stdio::from(full))
+        .stderr(Stdio::null())
+        .status()
+        .expect("wormhole binary should run");
+
+    assert!(!status.success(), "drew on a full device: {status}");
+    let modes = tcgetattr(&pty.slave).expect("terminal modes");
+    assert!(
+        modes
+            .local_flags
+            .contains(LocalFlags::ICANON | LocalFlags::ECHO),
+        "the terminal was left in raw mode: {:?}",
+        modes.local_flags
+    );
+}

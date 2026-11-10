@@ -409,7 +409,7 @@ fn new_box_from_panel(data_home: &Path) {
     let workspace_manifest = PathBuf::from(MANIFEST).is_file();
     let roles = roles::installed_roles();
     if !workspace_manifest && roles.is_empty() {
-        fail(&format!(
+        return say(&format!(
             "no {MANIFEST} in this workspace and no roles in {}",
             paths::roles_dir(&config_home()).display()
         ));
