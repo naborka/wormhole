@@ -1,114 +1,50 @@
-//! Launch assertions and the banner. Facts come from real probes in the
-//! impl crate; every refusal decision is made here. Failure is refusal,
-//! never a warning — the agent is assumed hostile (CONCEPT.md §8).
+//! Launch assertions and the banner. The box hands over what it read of
+//! itself; every refusal is decided here. Failure is refusal, never a
+//! warning: the agent is assumed hostile.
 
-use core::fmt;
+use std::path::{Path, PathBuf};
 
-use std::path::PathBuf;
-
-/// What the pre-launch probes observed about the box about to start.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct LaunchFacts {
-    /// Set when the base rootfs digest does not match its pin.
-    pub base_digest_mismatch: Option<DigestMismatch>,
-    /// Credential paths that turned out readable from inside the box.
-    pub readable_credentials: Vec<PathBuf>,
-    /// Host paths mounted rw that the mount plan did not put there.
-    pub unplanned_rw_mounts: Vec<PathBuf>,
-    /// Capabilities still in the bounding set that must be gone.
-    pub retained_capabilities: Vec<String>,
-    /// Pid of another wormhole holding this workspace's lockfile.
-    pub lock_held_by: Option<u32>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DigestMismatch {
-    pub expected: String,
-    pub actual: String,
-}
-
-/// One violated launch assertion. Each variant is its own distinct,
-/// actionable refusal.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Violation {
-    BaseDigestMismatch { expected: String, actual: String },
-    CredentialReadable(PathBuf),
-    UnplannedRwMount(PathBuf),
-    CapabilityRetained(String),
-    WorkspaceLocked { pid: u32 },
-}
-
-impl fmt::Display for Violation {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Violation::BaseDigestMismatch { expected, actual } => write!(
-                f,
-                "base rootfs digest mismatch: expected {expected}, got {actual}"
-            ),
-            Violation::CredentialReadable(p) => write!(
-                f,
-                "credential file {} is readable inside the box",
-                p.display()
-            ),
-            Violation::UnplannedRwMount(p) => write!(
-                f,
+/// Refuses a box holding a read-write mount the plan did not ask for.
+/// The plan is tested; the mounts are what the box runs behind.
+pub fn refuse_unplanned_rw_mounts(mountinfo: &str, planned: &[&Path]) -> Result<(), String> {
+    let unplanned: Vec<String> = rw_mount_points(mountinfo)
+        .into_iter()
+        .filter(|point| !planned.contains(&point.as_path()))
+        .map(|point| {
+            format!(
                 "host path {} is mounted rw but is not in the plan",
-                p.display()
-            ),
-            Violation::CapabilityRetained(c) => {
-                write!(f, "capability {c} is still in the bounding set")
-            }
-            Violation::WorkspaceLocked { pid } => {
-                write!(f, "workspace is locked by another wormhole (pid {pid})")
-            }
-        }
-    }
+                point.display()
+            )
+        })
+        .collect();
+    refuse(unplanned)
 }
 
-/// Refuse to launch unless every assertion holds. All violations are
-/// reported, not just the first.
-pub fn assert_launch(facts: &LaunchFacts) -> Result<(), Vec<Violation>> {
-    let mut violations = Vec::new();
+/// Refuses a box whose capability bounding set is not proven empty. A
+/// status that does not say is no proof.
+pub fn refuse_capabilities(status: &str) -> Result<(), String> {
+    let retained = retained_capabilities(status)
+        .ok_or("the box's status names no readable capability bounding set")?;
+    refuse(
+        retained
+            .into_iter()
+            .map(|capability| format!("capability {capability} is still in the bounding set"))
+            .collect(),
+    )
+}
 
-    if let Some(m) = &facts.base_digest_mismatch {
-        violations.push(Violation::BaseDigestMismatch {
-            expected: m.expected.clone(),
-            actual: m.actual.clone(),
-        });
-    }
-    for p in &facts.readable_credentials {
-        violations.push(Violation::CredentialReadable(p.clone()));
-    }
-    for p in &facts.unplanned_rw_mounts {
-        violations.push(Violation::UnplannedRwMount(p.clone()));
-    }
-    for c in &facts.retained_capabilities {
-        violations.push(Violation::CapabilityRetained(c.clone()));
-    }
-    if let Some(pid) = facts.lock_held_by {
-        violations.push(Violation::WorkspaceLocked { pid });
-    }
-
+fn refuse(violations: Vec<String>) -> Result<(), String> {
     if violations.is_empty() {
         Ok(())
     } else {
-        Err(violations)
+        Err(violations.join("; "))
     }
 }
 
-/// Every mount point the box actually holds read-write, read out of its
-/// own `/proc/self/mountinfo` after the pivot.
-///
-/// This is the one launch fact that is a real observation rather than a
-/// restatement of what we just asked for: it is the kernel's answer, not
-/// the plan's. Its job is to catch a mount the plan never asked for —
-/// which today could only come from a regression in the apply loop, and
-/// that is exactly what a ratchet is for.
-///
-/// Mount points are escaped in `mountinfo`, so a path with a space in it
-/// arrives as `\040` and must be read back or it will never match a plan
-/// target.
-pub fn rw_mount_points(mountinfo: &str) -> Vec<PathBuf> {
+/// Every mount point the box holds read-write, out of its own
+/// `/proc/self/mountinfo` after the pivot. Mount points are escaped
+/// there: a space arrives as `\040`.
+fn rw_mount_points(mountinfo: &str) -> Vec<PathBuf> {
     mountinfo
         .lines()
         .filter_map(|line| {
@@ -191,42 +127,29 @@ const CAPABILITY_NAMES: [&str; 41] = [
     "CAP_CHECKPOINT_RESTORE",
 ];
 
-/// Which capabilities are still in the bounding set, out of the box's own
-/// `/proc/self/status`. Empty is what a box must reach: a capability that
-/// is not in the bounding set cannot be regained, by this process or any
-/// child, however it execs.
-///
-/// A status without the line is no capabilities rather than an error —
-/// the caller is asserting emptiness, and a missing line cannot prove the
-/// opposite.
-pub fn retained_capabilities(status: &str) -> Vec<String> {
-    let Some(mask) = status
+/// The capabilities still in the bounding set, out of the box's own
+/// `/proc/self/status`. `None` when the status does not say.
+fn retained_capabilities(status: &str) -> Option<Vec<String>> {
+    let mask = status
         .lines()
         .find_map(|line| line.strip_prefix("CapBnd:"))
-        .and_then(|hex| u64::from_str_radix(hex.trim(), 16).ok())
-    else {
-        return Vec::new();
-    };
-    (0..64)
-        .filter(|bit| mask & (1u64 << bit) != 0)
-        .map(|bit| {
-            CAPABILITY_NAMES
-                .get(bit)
-                .map_or_else(|| format!("capability {bit}"), |name| (*name).to_owned())
-        })
-        .collect()
+        .and_then(|hex| u64::from_str_radix(hex.trim(), 16).ok())?;
+    Some(
+        (0..64)
+            .filter(|bit| mask & (1u64 << bit) != 0)
+            .map(|bit| {
+                CAPABILITY_NAMES
+                    .get(bit)
+                    .map_or_else(|| bit.to_string(), |name| (*name).to_owned())
+            })
+            .collect(),
+    )
 }
 
-/// The line a start prints about what it was handed beyond the baseline —
-/// the workspace read-write, the host's own resolver, a copied root — or
-/// nothing when that is everything, so a line on the screen always means
-/// something was.
-///
-/// Read off the whole launch rather than a few fields of it. Assembling
-/// the line from hand-picked fields is how a new host path bound in gets
-/// added without the banner being told: every host path bound in — a
-/// grant, the CA bundle, a shared login — is counted here, so the next
-/// one cannot be added without passing through this function.
+/// The line a start prints about what it was handed beyond the baseline,
+/// or nothing when that is everything, so a line always means something.
+/// Every host path bound in is counted: a grant, the CA bundle, a shared
+/// login.
 pub fn banner(args: &crate::run::RunArgs) -> Option<String> {
     let mut parts = Vec::new();
     if let Some(dns) = args.dns {
@@ -245,172 +168,96 @@ pub fn banner(args: &crate::run::RunArgs) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::Path;
 
-    #[test]
-    fn clean_facts_launch() {
-        assert_eq!(assert_launch(&LaunchFacts::default()), Ok(()));
+    const PLANNED: &[&str] = &["/", "/proc"];
+
+    fn planned() -> Vec<&'static Path> {
+        PLANNED.iter().map(Path::new).collect()
     }
 
-    /// Real `mountinfo` lines. Only the read-write ones matter: a
-    /// read-only mount cannot be how an agent reaches back onto the host.
     #[test]
-    fn only_the_read_write_mount_points_come_back() {
+    fn a_box_holding_only_planned_mounts_starts() {
         let mountinfo = concat!(
             "23 1 0:21 / / rw,relatime - tmpfs tmpfs rw\n",
             "24 23 0:22 / /proc rw,nosuid,nodev,noexec - proc proc rw\n",
+        );
+        assert_eq!(refuse_unplanned_rw_mounts(mountinfo, &planned()), Ok(()));
+    }
+
+    #[test]
+    fn every_unplanned_rw_mount_is_named_and_a_read_only_one_is_not() {
+        let mountinfo = concat!(
+            "23 1 0:21 / / rw,relatime - tmpfs tmpfs rw\n",
             "25 23 8:2 /home/me/proj /home/me/proj ro,relatime - ext4 /dev/sda2 rw\n",
             "26 23 8:2 /opt/data /opt/data rw,relatime - ext4 /dev/sda2 rw\n",
+            "27 23 8:2 /etc /etc rw - ext4 /dev/sda2 rw\n",
         );
         assert_eq!(
-            rw_mount_points(mountinfo),
-            vec![
-                PathBuf::from("/"),
-                PathBuf::from("/proc"),
-                PathBuf::from("/opt/data"),
-            ]
+            refuse_unplanned_rw_mounts(mountinfo, &planned()),
+            Err(concat!(
+                "host path /opt/data is mounted rw but is not in the plan; ",
+                "host path /etc is mounted rw but is not in the plan"
+            )
+            .to_owned())
         );
     }
 
-    /// `ro` is a prefix of nothing and a suffix of nothing, but `rw` does
-    /// appear inside other option names. The option list is read as a list.
     #[test]
     fn an_option_that_merely_contains_rw_is_not_read_write() {
         let mountinfo = "23 1 0:21 / /x ro,relatime,errors=continue - ext4 /dev/sda rw\n";
-        assert!(rw_mount_points(mountinfo).is_empty());
+        assert_eq!(refuse_unplanned_rw_mounts(mountinfo, &[]), Ok(()));
     }
 
-    /// The kernel escapes a mount point's spaces, so a path with one
-    /// arrives as `\040` and would never match a plan target unescaped.
     #[test]
     fn an_escaped_mount_point_reads_back_as_the_real_path() {
         let mountinfo = "23 1 0:21 / /home/me/my\\040proj rw,relatime - ext4 /dev/sda rw\n";
         assert_eq!(
-            rw_mount_points(mountinfo),
-            vec![PathBuf::from("/home/me/my proj")]
+            refuse_unplanned_rw_mounts(mountinfo, &[Path::new("/home/me/my proj")]),
+            Ok(())
         );
     }
 
     #[test]
     fn a_short_or_empty_mount_table_is_no_mounts_not_a_panic() {
-        assert!(rw_mount_points("").is_empty());
-        assert!(rw_mount_points("23 1 0:21 /\n").is_empty());
+        assert_eq!(refuse_unplanned_rw_mounts("", &[]), Ok(()));
+        assert_eq!(refuse_unplanned_rw_mounts("23 1 0:21 /\n", &[]), Ok(()));
     }
 
-    /// What a box must reach: nothing left to regain. A capability out of
-    /// the bounding set cannot come back, by this process or any child,
-    /// however it execs.
     #[test]
-    fn an_empty_bounding_set_is_no_capabilities() {
+    fn an_empty_bounding_set_starts() {
         let status = "Name:\tsh\nCapBnd:\t0000000000000000\nSeccomp:\t0\n";
-        assert!(retained_capabilities(status).is_empty());
+        assert_eq!(refuse_capabilities(status), Ok(()));
     }
 
     #[test]
-    fn a_retained_capability_is_named_so_the_refusal_is_actionable() {
+    fn a_retained_capability_is_named() {
         // CAP_SYS_ADMIN is bit 21, CAP_CHOWN is bit 0.
         let status = format!("CapBnd:\t{:016x}\n", (1u64 << 21) | 1);
         assert_eq!(
-            retained_capabilities(&status),
-            vec!["CAP_CHOWN".to_owned(), "CAP_SYS_ADMIN".to_owned()]
+            refuse_capabilities(&status),
+            Err(concat!(
+                "capability CAP_CHOWN is still in the bounding set; ",
+                "capability CAP_SYS_ADMIN is still in the bounding set"
+            )
+            .to_owned())
         );
     }
 
-    /// A newer kernel's capability must be reported by its number rather
-    /// than given a name this build invented for it.
     #[test]
     fn a_capability_this_build_has_no_name_for_is_reported_by_number() {
         let status = format!("CapBnd:\t{:016x}\n", 1u64 << 60);
-        assert_eq!(retained_capabilities(&status), vec!["capability 60"]);
-    }
-
-    /// The caller is asserting the set is empty; a status that does not
-    /// say cannot be read as proof that it is not.
-    #[test]
-    fn a_status_without_the_line_reads_as_no_capabilities() {
-        assert!(retained_capabilities("Name:\tsh\n").is_empty());
-        assert!(retained_capabilities("CapBnd:\tnot hex\n").is_empty());
-    }
-
-    #[test]
-    fn each_violated_precondition_refuses_with_its_own_error() {
-        let cases: Vec<(LaunchFacts, Violation)> = vec![
-            (
-                LaunchFacts {
-                    base_digest_mismatch: Some(DigestMismatch {
-                        expected: "sha256:aa".into(),
-                        actual: "sha256:bb".into(),
-                    }),
-                    ..Default::default()
-                },
-                Violation::BaseDigestMismatch {
-                    expected: "sha256:aa".into(),
-                    actual: "sha256:bb".into(),
-                },
-            ),
-            (
-                LaunchFacts {
-                    readable_credentials: vec![PathBuf::from("/home/n/.aws/credentials")],
-                    ..Default::default()
-                },
-                Violation::CredentialReadable(PathBuf::from("/home/n/.aws/credentials")),
-            ),
-            (
-                LaunchFacts {
-                    unplanned_rw_mounts: vec![PathBuf::from("/etc")],
-                    ..Default::default()
-                },
-                Violation::UnplannedRwMount(PathBuf::from("/etc")),
-            ),
-            (
-                LaunchFacts {
-                    retained_capabilities: vec!["CAP_SYS_RAWIO".into()],
-                    ..Default::default()
-                },
-                Violation::CapabilityRetained("CAP_SYS_RAWIO".into()),
-            ),
-            (
-                LaunchFacts {
-                    lock_held_by: Some(4242),
-                    ..Default::default()
-                },
-                Violation::WorkspaceLocked { pid: 4242 },
-            ),
-        ];
-
-        let mut seen = Vec::new();
-        for (facts, expected) in cases {
-            let violations = assert_launch(&facts).unwrap_err();
-            assert_eq!(violations, vec![expected.clone()]);
-            let msg = expected.to_string();
-            assert!(!seen.contains(&msg), "duplicate message {msg:?}");
-            seen.push(msg);
-        }
-    }
-
-    #[test]
-    fn all_violations_are_reported_together() {
-        let facts = LaunchFacts {
-            readable_credentials: vec![PathBuf::from("/x")],
-            lock_held_by: Some(1),
-            ..Default::default()
-        };
-        assert_eq!(assert_launch(&facts).unwrap_err().len(), 2);
-    }
-
-    #[test]
-    fn violation_messages_name_the_offending_thing() {
-        let v = Violation::CredentialReadable(Path::new("/home/n/.ssh/id_ed25519").to_owned());
         assert_eq!(
-            v.to_string(),
-            "credential file /home/n/.ssh/id_ed25519 is readable inside the box"
+            refuse_capabilities(&status),
+            Err("capability 60 is still in the bounding set".to_owned())
         );
     }
 
-    /// The banner says what a start was handed beyond the baseline —
-    /// the workspace, the host's own resolver, a copied root — and says
-    /// nothing at all when that is everything, so a line on the screen
-    /// always means something was.
+    #[test]
+    fn a_status_that_does_not_say_is_refused() {
+        assert!(refuse_capabilities("Name:\tsh\n").is_err());
+        assert!(refuse_capabilities("CapBnd:\tnot hex\n").is_err());
+    }
+
     #[test]
     fn a_baseline_start_has_no_banner() {
         assert_eq!(banner(&run_args()), None);
@@ -443,9 +290,6 @@ mod tests {
         }
     }
 
-    /// Every host path bound into the box counts, not just the ones the
-    /// manifest calls `grants`: a CA bundle is a host path the box can
-    /// read, and a shared credential is one it can write.
     #[test]
     fn the_grant_count_covers_every_host_path_bound_in() {
         let mut args = run_args();

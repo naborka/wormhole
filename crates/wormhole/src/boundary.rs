@@ -445,20 +445,9 @@ fn drop_all_capabilities() -> Result<(), String> {
     }
     nix::sys::prctl::set_no_new_privs().map_err(|e| format!("cannot set no-new-privs: {e}"))?;
 
-    // Asserted, not assumed: the point of the drop is that it happened.
     let status = fs::read_to_string("/proc/self/status")
         .map_err(|e| format!("cannot read the box's own status: {e}"))?;
-    let facts = launch::LaunchFacts {
-        retained_capabilities: launch::retained_capabilities(&status),
-        ..launch::LaunchFacts::default()
-    };
-    launch::assert_launch(&facts).map_err(|violations| {
-        violations
-            .iter()
-            .map(ToString::to_string)
-            .collect::<Vec<_>>()
-            .join("; ")
-    })
+    launch::refuse_capabilities(&status)
 }
 
 /// PID 1 inside the build box: the image as a writable root, and the
@@ -721,31 +710,12 @@ fn enter_and_pivot(scratch: &Path, ops: &[MountOp], cwd: &Path) -> Result<(), St
     std::env::set_current_dir(cwd).map_err(|e| format!("cannot enter {}: {e}", cwd.display()))
 }
 
-/// CONCEPT.md §8: every launch proves the boundary and refuses if it
-/// cannot. The kernel's own mount table is read back after the pivot and
-/// every read-write mount in it must be one the plan asked for.
-///
-/// This is the ratchet. The plan is exhaustively tested but the plan is
-/// not what the box runs behind — the mounts are — and until now nothing
-/// checked that those two agreed.
+/// The kernel's own mount table, read back after the pivot.
 fn assert_no_unplanned_rw_mount(ops: &[MountOp]) -> Result<(), String> {
     let mountinfo = fs::read_to_string("/proc/self/mountinfo")
         .map_err(|e| format!("cannot read the box's own mount table: {e}"))?;
     let planned: Vec<&Path> = ops.iter().filter_map(MountOp::mount_point).collect();
-    let facts = launch::LaunchFacts {
-        unplanned_rw_mounts: launch::rw_mount_points(&mountinfo)
-            .into_iter()
-            .filter(|point| !planned.contains(&point.as_path()))
-            .collect(),
-        ..launch::LaunchFacts::default()
-    };
-    launch::assert_launch(&facts).map_err(|violations| {
-        violations
-            .iter()
-            .map(ToString::to_string)
-            .collect::<Vec<_>>()
-            .join("; ")
-    })
+    launch::refuse_unplanned_rw_mounts(&mountinfo, &planned)
 }
 
 /// A granted path is bound read-write at the same path inside the box.
