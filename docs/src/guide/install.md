@@ -16,12 +16,12 @@ Then check the host before anything else:
 wormhole doctor
 ```
 
-It runs five probes — user namespaces and the other pieces a box
-needs — and says plainly what works, what does not, and what that rules
+It runs five probes, user namespaces and the other pieces a box
+needs, and says plainly what works, what does not, and what that rules
 out. Exit code 0 means boxes will run.
 
-Then read the tool itself. One page, under 140 lines: every command, a
-commented manifest, how to make a role, and how to move the agent's version.
+Then read the tool itself. One page: every command, a commented manifest,
+how to make a role, and how to move the agent's version.
 
 ```sh
 wormhole help
@@ -43,7 +43,7 @@ cd wormhole
 cargo install --path crates/wormhole
 ```
 
-A symlink to the release build saves the reinstall after every change —
+A symlink to the release build saves the reinstall after every change:
 pick one of the two, not both:
 
 ```sh

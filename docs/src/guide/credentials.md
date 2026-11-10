@@ -22,9 +22,9 @@ wormhole box --credentials copy     # this start only; beats the manifest
 ## `none`
 
 Nothing of yours is read. The agent's own login flow runs inside the
-box — Claude Code prints a URL, you finish it in a browser, paste the
-code back — and the result lands in the box home, where it survives
-every restart of that box. A second box in the same folder is a second
+box: Claude Code prints a URL, you finish it in a browser and paste the
+code back. The result lands in the box home, where it survives every
+restart of that box. A second box in the same folder is a second
 login, because it is a second home.
 
 This is the default because it is the one mode where a box acts as an
@@ -34,11 +34,11 @@ is the honest answer to [what a login really carries](access.md#what-a-credentia
 ## `copy`
 
 On a start that finds the box home without a login, the agent's
-credential files are copied in from your home — `~/.claude/.credentials.json`
+credential files are copied in from your home: `~/.claude/.credentials.json`
 for `claude`, `~/.codex/auth.json` for `codex`, `~/.grok/auth.json` for
-`grok`, `~/.local/share/kilo/auth.json` for `kilo` — and, for `claude`,
-the account fields beside it in `.claude.json`, because the token alone
-is half a login. Once: a box that already has a login keeps it, so a
+`grok`, `~/.local/share/kilo/auth.json` for `kilo`. For `claude` the
+account fields beside it in `.claude.json` come too, because the token
+alone is half a login. Once: a box that already has a login keeps it, so a
 refresh the box made is never clobbered by the next start.
 
 From then on the box and the host hold two tokens for one account, and
@@ -51,7 +51,7 @@ home. One login, and a refresh in the box lands on the host. The banner
 counts it as a grant, because it is one: a host path the box can write.
 
 Only for an agent that writes that file in place. A bind is a mount
-point, and nothing can rename over a mount point — so an agent that
+point, and nothing can rename over a mount point, so an agent that
 saves a login by writing a new file and moving it into place gets
 `Resource busy` instead, after the whole login. `grok` is one, so a
 `share` naming it is refused before the box starts, with `copy` and
@@ -60,7 +60,7 @@ For `claude` the account fields in `.claude.json` are carried into the
 box home the same way `copy` does it; that file stays the box's own.
 
 The refresh token rotates on every use, so the host agent and a box
-refreshing at the same moment can invalidate each other — the cost is a
+refreshing at the same moment can invalidate each other: the cost is a
 `/login` on whichever side lost. Two boxes sharing one file have the
 same race with each other. `copy` avoids it at the price of a second
 token.

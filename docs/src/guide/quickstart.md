@@ -7,11 +7,11 @@ wormhole init
 ```
 
 `wormhole.toml` in your workspace root is the whole recipe: the image, the
-agent, and everything the box may reach. `init` writes a working one —
+agent, and everything the box may reach. `init` writes a working one:
 Alpine, Node, Claude Code, the host's network, and no login of yours in
-the box: the first start asks you to `/login` inside it, and the box
-keeps that login in its own home from then on (see
-[credentials](credentials.md) for the two ways to hand yours in):
+the box. The first start asks you to `/login` inside it, and the box
+keeps that login in its own home from then on. See
+[credentials](credentials.md) for the two ways to hand yours in.
 
 ```toml
 {{#include ../../../templates/wormhole.toml}}
@@ -23,7 +23,7 @@ Every key is in [the manifest reference](manifest.md). Read
 `init` never writes over a manifest that is already there.
 
 `wormhole help` is every command, the whole manifest and the update flow on
-one page — worth reading once before the rest of this guide.
+one page: worth reading once before the rest of this guide.
 
 ## 2. Build the image (optional)
 
@@ -52,7 +52,7 @@ The agent starts as PID 1 of a fresh copy of the image, in your workspace,
 holding your terminal. When it exits, the copy is deleted.
 
 Type it again later and you get the same box back, with its history and
-whatever it installed. A folder holds as many boxes as you make — see
+whatever it installed. A folder holds as many boxes as you make: see
 [boxes](boxes.md).
 
 ```sh
@@ -85,11 +85,11 @@ wormhole
 ```
 
 A live list of every box, running and idle, most recently used first.
-`Enter` does the one thing that row allows — join a running box's agent,
-or start an idle one again in its own workspace. `d` stops a running box.
+`Enter` does the one thing that row allows: join a running box, or ask
+an idle one which folder to start in. `d` stops a running box.
 `n` makes another box here: pick a [role](roles.md), then the CLI if that
 role lists more than one, then a preview of what the box will see. `x`
-removes a box and `r` resets one — both ask first, and `y` is the only
+removes a box and `r` resets one. Both ask first, and `y` is the only
 key that answers. `q` quits, or takes back a question.
 
 ```sh
@@ -118,7 +118,7 @@ is gone, a kept home nothing can start again and a lock whose box
 is gone are all proven *dead*, and `--delete` takes them.
 
 An image, a base or a fetched artifact that no box on this host starts
-from is proven *unreferenced* — a weaker claim, because a recipe you have
+from is proven *unreferenced*: a weaker claim, because a recipe you have
 built but never run a box from references nothing that can be counted. So
 `--delete` leaves those and `--unreferenced` is what asks for them; the
 report says how much more that flag would give back. One recipe that
@@ -127,8 +127,8 @@ gigabyte on a gap in the evidence.
 
 ## Where to next
 
-- [The manifest](manifest.md) — every key, including the boundary ones
-- [Boxes](boxes.md) — several in one folder, resumable by id
-- [Roles](roles.md) — one recipe, any workspace
-- [Credentials](credentials.md) — none, copy, or share
-- [What the box can reach](access.md) — the security model
+- [The manifest](manifest.md): every key, including the boundary ones
+- [Boxes](boxes.md): several in one folder, resumable by id
+- [Roles](roles.md): one recipe, any workspace
+- [Credentials](credentials.md): none, copy, or share
+- [What the box can reach](access.md): the security model

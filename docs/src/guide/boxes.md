@@ -28,7 +28,7 @@ the name you gave it. Which one you typed is decided by the string itself.
 Every box has a twelve-character id, assigned when it is made and fixed
 for as long as it exists. It is the one name wormhole uses: `ps` prints
 it, `attach` takes it, `--id` takes it. A box can also be given a name to
-type instead — see [Names](#names).
+type instead: see [Names](#names).
 
 ```
 $ wormhole ps --all
@@ -66,7 +66,7 @@ wormhole stop web
 wormhole box --id api        # back into it later
 ```
 
-Everything that takes a box takes both forms — the id `ps` prints, or the
+Everything that takes a box takes both forms: the id `ps` prints, or the
 name you gave it. Which one you typed comes from the string itself: twelve
 hex characters is always an id, which is why a name may never be twelve hex
 characters.
@@ -94,10 +94,12 @@ a3f9c1e40b2d  Alphaca  api    running 8213  alphaca  claude  2m         /home/me
 It resumes the most recently used box for this role that has run in this
 workspace. If every one of them is already running, it makes another. A
 role that says `resume = "anywhere"` widens that to its boxes from every
-workspace — see [one box, many workspaces](#one-box-many-workspaces).
+workspace: see [one box, many workspaces](#one-box-many-workspaces).
 
 So typing the same command twice gets you back the same box, and you never
 pile up strangers by accident. Making another is something you ask for.
+A start that fails part way, on a bad base URL or a failed build, still
+leaves the box: the next start resumes it instead of making another.
 
 ```sh
 $ wormhole box              # box: a3f9c1e40b2d (new)
@@ -172,7 +174,7 @@ wormhole stop <id>
 
 Ends the box's PID 1; its own `wormhole box` sees that and cleans up. `d`
 in the [panel](#from-the-panel) does the same to the row the cursor is on, and
-says so — on a box that is not running it says that instead, rather than
+says so. On a box that is not running it says that instead, rather than
 redrawing an unchanged screen.
 
 ## Renaming one
@@ -185,7 +187,7 @@ Sets what a box answers to instead of twelve hex characters. `--as` does
 the same at start; this does it without starting anything, so a box you
 named badly in a hurry is not a box you have to boot to fix.
 
-No two boxes on the host may share a name — one that already answers for
+No two boxes on the host may share a name: one that already answers for
 another box is refused, with that box's id in the message. A name may
 never be spellable as an id.
 
@@ -200,7 +202,7 @@ wormhole reset <id|name>
 ```
 
 Empties the box's home and keeps the box. Same id, same name, same
-workspaces, same role — nothing the agent put there. The next start seeds
+workspaces, same role: nothing the agent put there. The next start seeds
 the instructions and the first-run answers again, and the
 agent logs in again.
 
@@ -216,7 +218,7 @@ wormhole remove <id|name> [<id|name>...]
 
 Takes the box away: its home, and with it the history, the logins and
 whatever the agent installed. This cannot be
-undone, so it is the one thing wormhole never does on its own — `gc`
+undone, so it is the one thing wormhole never does on its own: `gc`
 removes only what it can *prove* is dead, and a box you are simply
 finished with is not something anything can prove.
 
@@ -231,7 +233,7 @@ ever delete a home an agent is writing to. A running box is refused, with
 the `wormhole stop` line that comes first.
 
 A home whose record cannot be read is still a box here. Its directory name
-carries the id, which is why `--id` can start one — so `remove` takes one too.
+carries the id, which is why `--id` can start one, so `remove` takes one too.
 A box you can see and cannot get rid of is a state this store does not
 have.
 
@@ -239,7 +241,7 @@ have.
 
 | Per box | Where |
 |---|---|
-| `$HOME` — history, logins, toolchain, caches | `~/.local/share/wormhole/homes/<workspace>-<id>/` |
+| `$HOME`: history, logins, toolchain, caches | `~/.local/share/wormhole/homes/<workspace>-<id>/` |
 | Its claim, so the same box cannot start twice | `~/.local/share/wormhole/locks/<workspace>-<id>.lock` |
 | Its record: where it ran, its role, its CLI, its name | `~/.local/share/wormhole/records/<workspace>-<id>.toml` |
 
@@ -258,7 +260,7 @@ throwaway copy and deletes it on exit.
 ## What they do share: the workspace
 
 Boxes in one folder edit the same files, with no coordination between
-them. That is the point — two agents working the same tree, like two
+them. That is the point: two agents working the same tree, like two
 people would. It is also the cost, and it is worth knowing exactly where
 it bites:
 
@@ -267,7 +269,7 @@ it bites:
 - **The git index.** `.git/index` is shared *when both boxes work the same
   tree*. Past the `index.lock` collisions, one agent's `git commit -a`
   sweeps in the other's half-finished files and commits them. A worktree
-  each ends this — see below.
+  each ends this: see below.
 - **Build directories.** `target/`, `build/` and the like are fine: cargo
   and gradle take file locks, so builds queue instead of corrupting each
   other. Slower, not broken.
@@ -285,11 +287,11 @@ wormhole box --new     # and another at wt/feature-b
 ```
 
 Each worktree has its own index, its own `HEAD` and its own branch, so
-two agents stop sharing `.git/index` entirely — while still sharing one
+two agents stop sharing `.git/index` entirely, while still sharing one
 object store, which a clone would duplicate.
 
 **Where the worktree lives is the whole question.** A worktree's `.git` is
-a line of text — `gitdir: /abs/path/to/main/.git/worktrees/<name>` — and
+a line of text, `gitdir: /abs/path/to/main/.git/worktrees/<name>`, and
 the box sees only the workspace you started it in. Created *inside* the
 workspace, that path is inside the mount and every git command works.
 Created *outside* it, the path is not there and git answers `fatal: not a
@@ -331,6 +333,42 @@ The agent stays in the terminal the box was started in. Start boxes in a
 tmux, herdr or zellij pane and that terminal can be reached from any other
 one, a phone included: [From your phone](remote.md).
 
+## The environment
+
+A variable reaches a box only when it is declared: by `[env]` in the
+[manifest](manifest.md), or by `--env` on the command line.
+
+```sh
+wormhole box --env PGUSER=root        # this value
+wormhole box --env GITHUB_TOKEN       # the value your shell exports
+wormhole attach api --env PGUSER=dev  # change it in a running box
+```
+
+A bare `--env NAME` carries your shell's value, which keeps a secret out
+of the shell history. A bare name that has no value anywhere is refused.
+
+A start settles each variable once, in this order: the manifest's `fixed`
+value, then `--env`, then your shell's value, then a kept `ask` answer,
+then the manifest's `default`. The result is the box's environment for its
+whole life. It is kept beside the running box, readable only by you, and
+`wormhole ps <id|name>` prints it with secrets masked.
+
+Every `wormhole attach` refreshes it for the session it opens:
+
+- a value your attaching shell exports wins;
+- where your shell exports none, the box's value stays;
+- a `fixed` value never moves;
+- `--env` on the attach sets or adds one, and the change is kept, so later
+  attaches get it too.
+
+The attach prints which variables changed. A refresh reaches new sessions
+only: the agent started with the box keeps the values it started with,
+because Linux lets no process rewrite another's environment.
+
+A running box whose kept environment cannot be read refuses the attach,
+and says to stop the box and start it again. The session never falls back
+to your whole shell environment.
+
 ## From the panel
 
 ```sh
@@ -344,20 +382,23 @@ them:
 [boxes] roles  store  secrets  host
 ```
 
-- **boxes** — every box, running and idle, most recently used first
-- **roles** — what is installed, and whether each can start
-- **store** — what the data home holds and what of it can be given back
-- **secrets** — the names of values `ask` keeps, never the values
-- **host** — the probes `wormhole doctor` runs
+- **boxes**: every box, running and idle, most recently used first
+- **roles**: what is installed, and whether each can start
+- **store**: what the data home holds and what of it can be given back
+- **secrets**: the names of values `ask` keeps, never the values
+- **host**: the probes `wormhole doctor` runs
 
 Every tab shares four keys. `?` lists that tab's own keys on a screen of
-its own — including the ones the hint line has no room for. `/` narrows
+its own, including the ones the hint line has no room for. `/` narrows
 the list to what you type next, and while you are typing it every letter
 is a letter rather than the key it spells. `:` opens every command this
 tool has, bound to the row the cursor is on and showing the exact command
-line each one is. `q` leaves; `esc` takes back a filter first.
+line each one is. A command that removes asks first, as its key does. `q`
+leaves; `esc` takes back a filter first. Ctrl with a letter is not that
+letter: a chord is ignored, and Ctrl-C leaves the screen that is up, as
+`esc` does.
 
-On the boxes tab, enter does the one thing that row allows — join a box
+On the boxes tab, enter does the one thing that row allows: join a box
 that is running, start one that is not. The session runs on this
 terminal, and when it ends the panel is back, with the list as it now
 is. A session that failed waits for a key first, so what it printed can
@@ -369,8 +410,8 @@ be read before the panel covers it.
 | `n` | new box: pick a role, then everything a start can be told |
 | `d` | stop the running box on this row |
 | `N` | name this box, without starting it |
-| `x` | remove this box — asks first |
-| `r` | reset this box, keeping the box — asks first |
+| `x` | remove this box: asks first |
+| `r` | reset this box, keeping the box: asks first |
 | `y` | the one key that answers a question |
 | `q` | quit, or take back a question |
 
@@ -401,7 +442,7 @@ any more. It is shown because it is part of what the box is, and it is
 never offered as somewhere to start.
 
 `x` and `r` both take an agent's history, so both ask before they act, and
-`y` is the only key that answers. **Every** other key cancels — `q`
+`y` is the only key that answers. **Every** other key cancels: `q`
 included, because `q` is the reflex for "no" and taking the whole panel
 down on it would be the one answer nobody meant.
 
@@ -430,10 +471,9 @@ start this box in:
 ```
 
 The cursor starts on the folder a start that asked nobody would have
-taken — the one you are standing in when the box has worked there,
+taken: the one you are standing in when the box has worked there,
 otherwise the one it used last. So agreeing costs one more keystroke than
-not being asked, and disagreeing is possible at all, which it was not when
-the panel chose silently.
+not being asked, and disagreeing is possible.
 
 A folder that is gone is not offered, because it is not somewhere a box
 can start. `wormhole ps <id>` still lists it, marked `(gone)`, because it
@@ -444,7 +484,7 @@ the folder you are standing in and never has. Choosing it is the same
 thing `wormhole box --id <id>` typed in a new folder does: it points the
 box's kept home, with its history and its logins, at this folder, and adds
 this folder to the ones it can be resumed in. So it is not done on a
-keystroke — the screen says what it means and shows the whole recipe under
+keystroke: the screen says what it means and shows the whole recipe under
 it, and Enter is what agrees:
 
 ```
@@ -464,8 +504,8 @@ list it is asked about holds one entry.
 
 ### `n`: everything a start can be told
 
-`n` asks what the box starts from — this workspace's `wormhole.toml` or an
-installed role — then, when that role lists more than one, which CLI. Then
+`n` asks what the box starts from, this workspace's `wormhole.toml` or an
+installed role, then, when that role lists more than one, which CLI. Then
 it shows what the start will be, as the command line it is:
 
 ```
@@ -484,7 +524,7 @@ start a box with:
 Enter on a line sets it; enter on the last line starts. The login cycles
 through `none`, `copy` and `share` rather than being typed. What is unset
 reads as what leaving it unset means, the same way the permission preview
-reads. The last line is the command, and it is the command that runs — so
+reads. The last line is the command, and it is the command that runs, so
 the screen cannot promise an argument the start would refuse.
 
 ### The other tabs
@@ -503,14 +543,14 @@ to be asked for deliberately, so it stays a command you typed.
 it, and how big it is. `u` widens the count to what no box on this host
 references. `x` gives back everything the sweep has proven, asking first.
 
-**secrets** lists the names of what `ask` has kept — never the values. `s`
+**secrets** lists the names of what `ask` has kept, never the values. `s`
 keeps one, reading it masked. `x` forgets one.
 
 **host** is `wormhole doctor`: every probe and its result, with the detail
 of a failure under the list. `r` runs them again.
 
 A home the panel cannot read is named under `could not read:`, on the
-panel's own screen — nothing prints over the box list while the panel is
+panel's own screen: nothing prints over the box list while the panel is
 up. Such a home has no row to put a cursor on, so it is reached by id from
 the command line: `wormhole box --id <id>` starts it and `wormhole remove
 <id>` takes it away, both by its directory rather than by a record neither
@@ -548,11 +588,16 @@ can start it again, and its record and its recipe say so together:
 | of a role whose directory is gone | always: no start can resolve its role | |
 | of a role that cannot be read | never | live while a workspace it ran in exists, unproven after |
 
-A box kept however long it has been idle is still kept. A lock file or a
-record whose box is gone is dead too — `remove` leaves the lock behind on
+A box that is running is live, whatever its record says. A box kept
+however long it has been idle is still kept. A lock file or a
+record whose box is gone is dead too: `remove` leaves the lock behind on
 purpose, because unlinking a lock while holding it would let another start
-take a second, different one for the same box. A build's claim lives
-beside the box claims and is never taken.
+take a second, different one for the same box. A build's lock file lives
+beside the box locks and is never removed.
+
+`gc` holds a box's claim while it removes that box's home, and a build's
+claim while it removes a half-built image. A start that arrives between
+the report and the removal is refused instead of raced.
 
 ```sh
 wormhole gc                            # report only
@@ -566,7 +611,7 @@ Each of these is named by a digest, and a recipe names every digest the
 store keeps on its behalf: the image it builds to, the base rootfs it
 starts from, and every artifact it pins. So reading the recipe of every
 box on this host turns *"nothing records what this belongs to"* into a
-proof, and a version bump no longer leaves a gigabyte behind for good.
+proof, and a version bump does not leave a gigabyte behind for good.
 
 Three verdicts, and the difference between them is the whole point:
 
@@ -578,7 +623,7 @@ Three verdicts, and the difference between them is the whole point:
 
 `unreferenced` is not the same claim as `dead`. A recipe you have built
 but never started a box from references nothing that can be counted, so it
-reads unreferenced and is correct to keep — which is why a bare `--delete`
+reads unreferenced and is correct to keep, which is why a bare `--delete`
 leaves it and you have to ask for it by name. The report says how much
 more the flag would give back, so the number is never silently missing
 from both columns.
@@ -587,4 +632,5 @@ One recipe that cannot be read may be the very one that references an
 image, so a single unreadable manifest makes the whole answer `unproven`
 rather than quietly deleting on a gap in the evidence. The image a
 *running* box is using is always kept: with `rootfs = "readonly"` that
-image is the box's live root.
+image is the box's live root. An image that is still being built is live
+while its build runs, and dead once that build is gone.

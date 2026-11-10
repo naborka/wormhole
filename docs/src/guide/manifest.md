@@ -16,10 +16,10 @@ Two keys at the top, then one table per concern:
 version = 1
 name = "Alphaca"          # optional; what `wormhole ps` calls this box
 
-[image]                   # what gets built — changing anything here rebuilds
+[image]                   # what gets built; changing anything here rebuilds
 [agent]                   # who runs, and what it reads before starting
 [access]                  # what the box can reach
-[runtime]                 # how the box is made, and what it leaves behind
+[runtime]                 # how the box is made
 [limits]                  # what it may use of the machine
 [env.NAME]                # one table per environment variable
 ```
@@ -29,7 +29,7 @@ table, so `version` and `name` belong above the first `[table]`. No two
 tables share a key spelling, so a misplaced line lands on a field that
 does not exist and is refused by name.
 
-### `role` — a manifest that carries no recipe
+### `role`: a manifest that carries no recipe
 
 A workspace can hand its box to a [role](roles.md) instead of describing
 one, in which case that line is the whole file:
@@ -40,11 +40,11 @@ role = "github:you/alphaca-java@<40 hex characters>"
 ```
 
 `role` names the recipe *instead of* carrying one, so it may not appear
-beside `[image]` — both together is refused rather than merged. An
+beside `[image]`, both together is refused rather than merged. An
 explicit `--role` still beats it: the flag is you speaking, the file is a
 default.
 
-## `[image]` — what gets built
+## `[image]`: what gets built
 
 The digest of this table, and nothing else, names the built image. Change
 a line here and the next `wormhole build` builds. Change one anywhere else
@@ -64,18 +64,18 @@ sha256 = "<64 lowercase hex>"
 into = "/tmp/claude-code.tgz"
 ```
 
-For a real base and a real digest, run `wormhole init` — the
+For a real base and a real digest, run `wormhole init`: the
 [quickstart](quickstart.md) prints what it writes. A URL and a digest are
 kept in one place in this repository so they cannot go stale in four.
 
 | Key | Meaning |
 |---|---|
 | `base` | URL of the base rootfs tarball (`file://` works too) |
-| `base_sha256` | That tarball's digest, 64 lowercase hex. Verified before extraction — the only thing standing between a URL and arbitrary code in the box |
+| `base_sha256` | That tarball's digest, 64 lowercase hex. Verified before extraction: the only thing standing between a URL and arbitrary code in the box |
 | `package_sources` | Written to `/etc/apk/repositories` before installing. `http` is fine: `apk` verifies package signatures, and a fresh rootfs has no CA store yet |
 | `packages` | `apk add`, once, at build time |
 | `build` | Shell lines run in the image after the packages, in order, stopping at the first failure. Each one is echoed before it runs, so the last line printed is the one that failed |
-| `[[image.artifact]]` | Files fetched on the host and proved by digest, then placed in the build box — see below |
+| `[[image.artifact]]` | Files fetched on the host and proved by digest, then placed in the build box: see below |
 
 After `apk add`, the build refuses an image whose CA store the packages
 left empty. Alpine's `ca-certificates` trigger discards its own output and
@@ -84,7 +84,7 @@ install and every later `https` fetch fails with a verify error naming no
 cause. The store the packages left behind is the build's business, so the
 build is where it is checked.
 
-### `[[image.artifact]]` — fetched on the host, proved by digest
+### `[[image.artifact]]`: fetched on the host, proved by digest
 
 The rule `base` already lives by, applied to everything else a recipe
 installs. One table per file:
@@ -106,7 +106,7 @@ into = "/tmp/rustup-init"
 your proxy and your trust store already work; what crosses into the build
 box is bytes whose digest the recipe already named. So a build that names
 all its fetches this way opens no TLS connection of its own, and a network
-that intercepts TLS — Cloudflare WARP, a corporate proxy — has nothing to
+that intercepts TLS (Cloudflare WARP, a corporate proxy) has nothing to
 intercept. It also cannot substitute the bytes: the digest is fixed.
 
 Four rules follow from what an artifact is, and each is refused rather
@@ -121,7 +121,7 @@ than worked around:
   deliberate `cp /tmp/tool /tmp/run-tool && chmod +x /tmp/run-tool`.
 - **An artifact needs a `build` line.** One nothing could use changes
   nothing about the image, so two byte-identical images would sit under
-  two digests — the digest would be saying something untrue.
+  two digests: the digest would be saying something untrue.
 - **These tables go after every plain key of `[image]`.** TOML reads a
   `build` or `packages` line written below one of them as part of *its*
   table, and it is refused by name.
@@ -129,11 +129,11 @@ than worked around:
 Fetched files are cached under their own digest, so two recipes naming the
 same bytes share one copy and a changed digest can never read the old one.
 
-What a recipe *cannot* pin — the toolchain `rustup` fetches for itself,
-whatever `apk` resolves — still terminates TLS inside the build box. That
-is what `[access] host_ca` is for, and it now reaches the build box too.
+What a recipe *cannot* pin (the toolchain `rustup` fetches for itself,
+whatever `apk` resolves) still terminates TLS inside the build box. That
+is what `[access] host_ca` is for, and it reaches the build box too.
 
-## `[agent]` — who runs
+## `[agent]`: who runs
 
 ```toml
 [agent]
@@ -193,7 +193,7 @@ A role takes any variable in the last column back by declaring it:
 fixed = ""   # switch models on a flag after all
 ```
 
-## `[access]` — what the box can reach
+## `[access]`: what the box can reach
 
 ```toml
 [access]
@@ -208,11 +208,11 @@ host_ca = false
 | `grants` | Host paths the box may see, bound read-write at their host paths. `~` expands to your home. Symlinks, `..` and workspace overlap are refused |
 | `credentials` | How the agent logs in. `"none"` (default): a clean box home, `/login` inside the box. `"copy"`: the host's login files copied into the box home once, where absent; the box refreshes its own copy and the host is never written. `"share"`: the host's login file bound read-write at the same place in the box home, so one login serves both and a refresh in the box lands on the host. `wormhole box --credentials MODE` beats this for one start. See [credentials](credentials.md) |
 | `dns` | The resolver the box uses, building and running alike. Absent means the host's own `/etc/resolv.conf`, bound read-only |
-| `host_ca` | **Adds** the host's CA bundle to what the box trusts, and points every TLS client at it — most do not read a bundle unless told to, and Node, which the agent is, never reads one at all. Applies to the build box as well. For networks that intercept TLS with their own CA. Off by default — see [what the box can reach](access.md) |
+| `host_ca` | **Adds** the host's CA bundle to what the box trusts, and points every TLS client at it: most do not read a bundle unless told to, and Node, which the agent is, never reads one at all. Applies to the build box as well. For networks that intercept TLS with their own CA. Off by default, see [what the box can reach](access.md) |
 
 The box is on the host's network and speaks to the API for itself.
 Nothing here filters a connection; what `[access]` decides is what of
-*yours* the box can read — paths, trust, and the login it acts as. A box
+*yours* the box can read: paths, trust, and the login it acts as. A box
 with no `[access]` table holds no login of yours and reaches the
 workspace and nothing else.
 
@@ -220,7 +220,7 @@ A host with no `/etc/resolv.conf` and no `dns` line is refused: a box on
 the host's network with no resolver would fail every lookup and blame
 the network.
 
-## `[runtime]` — how the box is made
+## `[runtime]`: how the box is made
 
 ```toml
 [runtime]
@@ -233,12 +233,13 @@ rootfs = "copy"      # or "readonly"
 and deletes it on exit. On Btrfs or XFS that is free; on ext4 it is a full
 physical copy of the image on every start.
 
-`"readonly"` binds the cached image itself instead, with a small tmpfs
-seeded from the image over `/etc` and `/var`. There is no copy at all, so
-start time stops scaling with image size. The trade is real: the box can no
-longer `apk add` anything at run time.
+`"readonly"` makes no copy. The root is a small in-memory layer with the
+image's own directories bound read-only into it, and `/etc` and `/var`
+writable in memory, seeded from the image. Start time stops scaling with
+image size. The trade is real: the box cannot `apk add` anything at run
+time.
 
-## `[limits]` — what it may use
+## `[limits]`: what it may use
 
 ```toml
 [limits]
@@ -248,15 +249,18 @@ pids = 256         # the cheap answer to a fork bomb
 ```
 
 cgroup v2 caps, applied to the box and not to the process reporting on it.
-A limit that cannot be applied **stops the box** — a manifest that asked
-for a ceiling and silently got none is the exact failure the limit exists
-to prevent. Applying them needs a delegated cgroup hierarchy; `wormhole
-doctor` says whether your host has one.
+The box starts inside them, and a bad value is refused before anything
+runs. A limit that cannot be applied **stops the box**: a manifest that
+asked for a ceiling and silently got none is the exact failure the limit
+exists to prevent. Applying them needs a delegated cgroup hierarchy;
+`wormhole doctor` says whether your host has one.
 
-## `[env.NAME]` — the environment
+## `[env.NAME]`: the environment
 
-The box's environment is exactly the variables the manifest declares.
-An undeclared host variable never reaches the box.
+The box's environment is exactly the variables declared: here, or by
+`--env` on a start or an attach (see
+[the environment](boxes.md#the-environment)). An undeclared host variable
+never reaches the box.
 
 ```toml
 [env.ANTHROPIC_API_KEY]
@@ -267,17 +271,17 @@ fixed = "/bin/bash"       # the host's value is ignored
 ```
 
 `default` is for things that describe you (keys, tokens). `fixed` is for
-things that describe the box — your host `SHELL` is a path that does not
+things that describe the box: your host `SHELL` is a path that does not
 exist in there.
 
 `PATH` is never declared: the box has its own, `~/.local/bin` first and
 the image's directories after, in exec and in every login shell alike.
 
-One more per-variable key: `ask = true` fills it by asking you — once,
+One more per-variable key: `ask = true` fills it by asking you, once,
 ever. The first start that finds an asked variable empty prompts on the
 terminal (input masked) and keeps the answer in
 `~/.config/wormhole/secrets.toml` (0600), so every later box that
-declares the same name — any role, any workspace — already has it. One
+declares the same name, any role, any workspace, already has it. One
 `CONTEXT7_API_KEY` typed one time serves all ten of your roles. An asked
 value is a secret: it is masked on every screen wormhole prints, and it
 never comes from the manifest, so a role you fetch cannot carry one. Off
@@ -315,7 +319,7 @@ wormhole: this wormhole reads manifest version 1, not "v1alpha1"
 ```
 
 The key exists for exactly that case. An *added* key is already caught
-without it — unknown keys are refused — but a *renamed* one would surface
+without it, since unknown keys are refused, but a *renamed* one would surface
 as a heap of unknown-field errors instead of "your wormhole is too old".
 
 
@@ -347,7 +351,7 @@ built. What a box *does* redo on every start:
   [answers](#what-every-box-answers-for-its-agent) into the kept home, so
   a manifest edit or a wormhole upgrade takes effect at once
 
-The kept home itself survives — one per box — so history, settings, logins
+The kept home itself survives, one per box, so history, settings, logins
 and installed toolchains carry over every time that box starts again. A
 workspace holds as many boxes as you make; see [boxes](boxes.md).
 
@@ -367,4 +371,4 @@ Editing `[image]` builds a *new* image beside the old one. The old one
 stays until you ask for it: `wormhole gc` reads the recipe of every box on
 this host, and an image, base or artifact no box starts from is reported
 `unreferenced`. `wormhole gc --delete --unreferenced` gives that space
-back — see [Reclaiming](boxes.md#reclaiming).
+back: see [Reclaiming](boxes.md#reclaiming).

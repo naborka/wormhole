@@ -20,7 +20,7 @@ This repository ships `alphaca`. It can run as claude, codex, grok or kilo.
 | **Role** | Who it is. One directory. |
 | **Product** | Which CLI: `claude`, `codex`, `grok` or `kilo`. |
 
-Same role, one box per CLI — own home, login, history.
+Same role, one box per CLI: own home, login, history.
 
 ```sh
 wormhole box --role alphaca            # pick which CLI
@@ -120,7 +120,7 @@ Seven rules:
    starts. It is a context budget as well: every installed skill's
    description sits in the model's prompt for the whole session, so a
    skill nobody uses is paid for on every message. Measured in `alphaca`
-   on 2026-09-20 — 59 skills installed, 37 of them in the listing, about
+   on 2026-09-20: 59 skills installed, 37 of them in the listing, about
    1,900 tokens a session; the named set is 21 skills and about 1,000.
 
    Let the hook own the set, or an earlier run's picks stay forever:
@@ -249,7 +249,7 @@ A project can say which role it uses, in one line, and then nobody types
 `--role` at all:
 
 ```toml
-# wormhole.toml — the whole file
+# wormhole.toml: the whole file
 version = 1
 role = "github:you/alphaca-java@<40 hex characters>"
 ```
@@ -262,7 +262,7 @@ The pin lives in version control and moves in a pull request, rather than
 in whichever shell history happens to be right.
 
 **Not inheritance.** `role` names the recipe *instead of* carrying one. A
-manifest with `role` and `[image]` together is refused, not merged —
+manifest with `role` and `[image]` together is refused, not merged:
 merging is where a key like this turns into an override system nobody can
 predict.
 
@@ -274,8 +274,8 @@ does. Cloning a repository causes nothing to be fetched and nothing to run.
 ### Three ways to name one role, not three roles
 
 Which of the three you type changes nothing about *which box you get*. A
-role is identified by where it comes from — the directory a local one
-lives in, the repository a fetched one came from — so all of these resume
+role is identified by where it comes from, the directory a local one
+lives in, the repository a fetched one came from, so all of these resume
 the same box, with the same home, history and toolchain:
 
 ```sh
@@ -315,16 +315,18 @@ java     https://github.com/you/role at 1b2c3d4e5f60  ready
 old      https://github.com/you/x at 9f8e7d6c5b4a     needs `role add` to fetch
 ```
 
-`role show` puts up the same screen `role add` asks with — grants, CA
+`role show` puts up the same screen `role add` asks with, grants, CA
 trust, DNS, environment, hooks, the base tarball and its digest, every
 artifact the build is handed with its URL and digest, the package list and
-every build line — and installs nothing. It is a dry run
+every build line, and installs nothing. It is a dry run
 for `--role`, and the only way to read an approval screen again once you
 have answered it.
 
-`role remove` unlinks the name and never follows it: removing a local role
-you installed takes the name back and leaves the directory you work in
-exactly where it was.
+`role remove` takes a name, never a path, and never deletes a recipe.
+For a local role it removes the link and leaves the directory you work in
+exactly where it was. For a pinned role it removes the pointer. A role
+directory you wrote by hand under `~/.config/wormhole/roles/` is refused:
+delete that one yourself.
 
 ## From a git repository
 
@@ -333,7 +335,7 @@ wormhole role add github:you/your-role@<40 hex characters>
 ```
 
 wormhole fetches that commit, shows you everything the role asks for, and
-asks before anything is kept. Then it is a role like any other — the same
+asks before anything is kept. Then it is a role like any other: the same
 name, the same panel entry, the same `--role`:
 
 ```sh
@@ -348,7 +350,7 @@ wormhole role add github:you/wormhole-role-java@<sha> --as java
 
 To move a role to a newer commit, run `role add` again with the new sha.
 wormhole prints the old commit and the new one, shows the fresh recipe,
-and asks again — a re-pin is where a role's grants and build shell can
+and asks again: a re-pin is where a role's grants and build shell can
 change under a name you already trust.
 
 To remove one:
@@ -360,7 +362,7 @@ wormhole role remove your-role
 ### The commit is the pin, and there is no other kind
 
 A ref with no `@<sha>` is refused where you type it. `git` verifies every
-object it receives against its own hash, so the commit id is the proof —
+object it receives against its own hash, so the commit id is the proof:
 nothing about the transport is trusted, and the same forty characters mean
 the same bytes forever.
 
@@ -372,16 +374,17 @@ the same bytes forever.
 | `file:///path/to/repo@<sha>` | a repository on this machine |
 
 wormhole runs `git` and asks for no credentials of its own, so a **private**
-repository needs a form your `git` can already authenticate — usually
+repository needs a form your `git` can already authenticate, usually
 `git@host:owner/repo`, since `github:` expands to `https://` and a plain
 https fetch of a private repository has nothing to authenticate with.
 
 ### What you are approving
 
-A role's `[image] build` is arbitrary shell that runs on your machine when
-its image is built. Before anything is kept, wormhole shows you the whole
-recipe — grants, CA trust, DNS, environment, hooks, the base tarball and
-its digest, the package list, and every build line — and waits.
+A role's `[image] build` is arbitrary shell. It runs on your machine, in
+a throwaway box with nothing of yours mounted, when its image is built.
+Its grants then decide what the running box sees. Before anything is kept, wormhole shows you the whole
+recipe, grants, CA trust, DNS, environment, hooks, the base tarball and
+its digest, the package list, and every build line, and waits.
 
 Approval is per commit, and host-wide. Approve `you/role@<sha>` once and it
 is approved in every workspace on this machine, because a commit names the
@@ -390,12 +393,12 @@ no approval at all.
 
 **What approval does not bound:** nothing limits what a role may ask for.
 A role that asks for `~` gets your whole home, read-write, if you approve
-it. The preview is what stands there — read it. See
+it. The preview is what stands there: read it. See
 [what the box can reach](access.md).
 
 ### Where it lands, and what a launch will not do
 
-The pointer — the URL and the commit — is written to
+The pointer, the URL and the commit, is written to
 `~/.config/wormhole/roles/<name>/source.toml`, which is small enough to
 read and diff. The fetched commit itself goes under
 `~/.local/share/wormhole/checkouts/<sha>`, beside the images and bases it
@@ -415,7 +418,7 @@ wormhole box --role github:you/role@<sha>
 ```
 
 That is a person present at a terminal, so it fetches and asks. With no
-terminal on stdin it refuses like everything else — a question nobody can
+terminal on stdin it refuses like everything else: a question nobody can
 see is never treated as answered.
 
 ## From a folder on this machine
@@ -429,7 +432,7 @@ wormhole box --role ./roles/alphaca
 wormhole box --role ~/work/my-role
 ```
 
-Edits to that directory take effect on the next start — there is no copy
+Edits to that directory take effect on the next start: there is no copy
 and no cache of the files, so the directory is always what runs.
 
 **Installed by name.** Give it a name once and type the name after that:
@@ -440,7 +443,7 @@ wormhole box --role alphaca
 ```
 
 `role add` on a directory links it rather than copying it, so the
-directory you edit stays the role — a copy would leave the name quietly
+directory you edit stays the role: a copy would leave the name quietly
 running whatever the recipe said on the day you installed it. The name
 defaults to the directory's; `--as <name>` overrides it.
 
@@ -456,7 +459,7 @@ wait for it then than at the start of a session.
 An installed role shows up in the panel (`wormhole`, then `n`) alongside
 the workspace's own manifest. If `run` lists several products, `n` asks
 which CLI next. Then the permission preview. A `--role ./path` does not
-show in that list — it was never installed. One `role add` puts it there.
+show in that list: it was never installed. One `role add` puts it there.
 
 A role is also part of a box's identity, and it is *where the role comes
 from* that counts, never how you spelled it. See
@@ -470,9 +473,9 @@ travel by seeding into the box's kept home before start:
 
 - `[agent] instructions` is composed after the built-in instructions into
   one canonical `AGENTS.md` at the box home root; the path the agent
-  actually reads gets a pointer to it — `.claude/CLAUDE.md` holding
+  actually reads gets a pointer to it, `.claude/CLAUDE.md` holding
   `@~/AGENTS.md`, or a symlink at `.codex/AGENTS.md`,
-  `.grok/rules/AGENTS.md` and `.config/kilo/AGENTS.md` — so the text
+  `.grok/rules/AGENTS.md` and `.config/kilo/AGENTS.md`, so the text
   exists once however many agents learn to read it. Both are rewritten on
   every start, so a line a tool appends to either lives one session; text
   that must stay belongs in the role's instructions
@@ -496,11 +499,11 @@ Keep host specifics out. The tools that make that possible:
 - `[[image.artifact]]` for everything the build installs from the network:
   a URL and a `sha256`, fetched on *their* host and proved before their
   build box starts. A role written this way builds on a network that
-  intercepts TLS, because its build opens no TLS connection — and it
+  intercepts TLS, because its build opens no TLS connection, and it
   installs the same bytes on every machine, which a `wget` in
   `[image] build` could not promise
-- `[access] host_ca = true` for what a recipe cannot pin — the toolchain
-  `rustup` fetches for itself, whatever `cargo` reaches at run time —
+- `[access] host_ca = true` for what a recipe cannot pin (the toolchain
+  `rustup` fetches for itself, whatever `cargo` reaches at run time)
   instead of granting a CA bundle path; wormhole finds the host's bundle
   wherever its distro keeps it
 - `default`-style env for the user's own keys; `fixed`-style only for
@@ -510,7 +513,7 @@ What a shared role still means on someone else's machine: every grant and
 trust in it is granted from *their* host, to a box running on *their*
 machine. The [access model](access.md) explains what each grant carries.
 
-To publish one, put the role at the repository root — `wormhole.toml`
-beside `ROLE.md` and `hooks/` — and tell people the commit. A repository
+To publish one, put the role at the repository root (`wormhole.toml`
+beside `ROLE.md` and `hooks/`) and tell people the commit. A repository
 with no `wormhole.toml` at its root is refused at the fetch, so a role in a
 subdirectory is not installable; give it a repository of its own.
