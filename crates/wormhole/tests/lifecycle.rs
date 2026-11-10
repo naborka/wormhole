@@ -485,3 +485,29 @@ fn gc_leaves_a_build_in_progress_and_takes_one_that_died() {
     assert!(in_progress.exists(), "gc took a build in progress");
     assert!(!left_over.exists(), "gc left a build that died");
 }
+
+#[test]
+fn a_start_that_fails_leaves_a_box_the_next_start_resumes() {
+    let temp = tempfile::tempdir().expect("temp dir");
+    let data = temp.path().join("data");
+    let ws = common::a_dir(temp.path(), "proj");
+    common::a_role(&ws, "");
+    let homes = || -> Vec<PathBuf> {
+        std::fs::read_dir(data.join("wormhole/homes"))
+            .expect("homes")
+            .map(|entry| entry.expect("entry").path())
+            .collect()
+    };
+
+    let first = wormhole(&data, &ws, &["box", "--", "/bin/true"]);
+    assert!(!first.status.success(), "the base cannot be fetched");
+    let kept = homes();
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    common::kept_record(&data, &kept[0]);
+
+    let second = wormhole(&data, &ws, &["box", "--", "/bin/true"]);
+    assert!(said(&second).contains("(resumed)"), "{}", said(&second));
+    assert_eq!(homes(), kept, "a retry made another box");
+    let store = wormhole(&data, &ws, &["gc"]);
+    assert!(!said(&store).contains("unproven"), "{}", said(&store));
+}

@@ -370,6 +370,26 @@ fn run_box(args: &[String]) -> ! {
         fail(&refusal);
     }
 
+    // The record before the home: a start that fails further down must
+    // leave a box that can be listed and resumed, never a home nothing
+    // can name.
+    let now = now_unix();
+    write_record(
+        &data_home,
+        home::Record {
+            key: box_key.clone(),
+            id: box_id.clone(),
+            workspace: workspace.clone(),
+            earlier: Vec::new(),
+            role: role_typed,
+            source: role_source,
+            alias: box_alias.clone(),
+            name: manifest.name.clone(),
+            agent: manifest.agent.product().map(str::to_owned),
+            created_unix: now,
+            started_unix: now,
+        },
+    );
     let home = paths::home_dir(&data_home, &box_key);
     std::fs::create_dir_all(&home)
         .unwrap_or_else(|e| fail(&format!("cannot create box home {}: {e}", home.display())));
@@ -424,27 +444,6 @@ fn run_box(args: &[String]) -> ! {
         },
     );
 
-    // The box's own record, host-side, beside its claim. A home is named
-    // by a digest, and a digest cannot be inverted: without this nothing
-    // could say which workspace a home belongs to, list it for resuming,
-    // or tell whether it is still wanted.
-    let now = now_unix();
-    write_record(
-        &data_home,
-        home::Record {
-            key: box_key.clone(),
-            id: box_id.clone(),
-            workspace: workspace.clone(),
-            earlier: Vec::new(),
-            role: role_typed,
-            source: role_source,
-            alias: box_alias.clone(),
-            name: manifest.name.clone(),
-            agent: manifest.agent.product().map(str::to_owned),
-            created_unix: now,
-            started_unix: now,
-        },
-    );
     let source = Confined::beneath(&manifest_dir).unwrap_or_else(|e| fail(&e));
     let shared_credentials = seed::home(
         &kept,
