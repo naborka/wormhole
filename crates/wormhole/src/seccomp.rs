@@ -1,53 +1,25 @@
-//! The last narrowing before the agent runs: a seccomp filter that shrinks
-//! the kernel surface an assumed-hostile agent can reach.
+//! The last narrowing before the agent runs: a seccomp filter over the
+//! kernel surface an assumed-hostile agent can reach.
 //!
-//! CONCEPT.md §1 names the one row the boundary does not fill: a kernel LPE
-//! reachable from an unprivileged user namespace. Two things make that row
-//! wide open without this filter, and both are proven, not assumed:
+//! A denylist, not an allowlist: the box runs an autonomous agent, and a
+//! filter that broke `git` or a build on an unlisted syscall would be paid
+//! for every hour. It denies what buys a new namespace (a new user
+//! namespace starts with every capability again) or a known escalation
+//! primitive, and nothing an ordinary tool needs.
 //!
-//! - **Nested user namespaces hand back every capability.** A new user
-//!   namespace resets the bounding set to full (`cap_bset = CAP_FULL_SET`
-//!   in the kernel's `set_cred_user_ns`), so an agent that calls
-//!   `unshare(CLONE_NEWUSER)` — or `clone` with the flag — undoes the empty
-//!   bounding set the box started with and reaches `mount`, overlayfs and
-//!   the rest of the admin-only surface.
-//! - **`io_uring` is the single largest LPE surface Linux has.** Google's
-//!   kCTF work put it in 60% of winning kernel exploits; Docker and ChromeOS
-//!   turn it off by default.
+//! A denied call returns ENOSYS, not EPERM: callers fall back on it, and
+//! `clone3` requires it. Its flags sit behind a pointer the filter cannot
+//! read, and ENOSYS sends glibc to `clone`, whose flags it can.
 //!
-//! So the filter denies exactly the syscalls that buy an agent a new
-//! namespace or a known escalation primitive, and nothing an ordinary tool
-//! needs. It is a denylist, not an allowlist: the box exists to run an
-//! autonomous agent reliably, and a filter that broke `git`, `node` or a
-//! build the moment it met an unlisted syscall would be paid for every hour
-//! against a threat this design has already chosen its ground on.
-//!
-//! Every denied syscall returns **ENOSYS**, "the kernel does not have it",
-//! not EPERM. That is the gentlest signal a caller can get — `liburing`,
-//! `keyctl` probes and feature checks all fall back on it — and it is what
-//! `clone3` in particular *requires*: its flags live behind a pointer a BPF
-//! filter cannot read, so it cannot be inspected; forcing ENOSYS makes
-//! glibc fall back to plain `clone`, whose flags the filter *can* read
-//! (this is the moby #42681 lesson).
-//!
-//! Applied after `pivot_root` and the capability drop, immediately before
-//! the agent's `execve`. A seccomp filter is inherited across `execve` and
-//! by every child, so one application covers the agent and everything it
-//! spawns. The build box is deliberately left unfiltered: it installs
-//! packages as root-in-userns, holds nothing of the host, and is thrown
-//! away.
+//! Inherited across `execve` and by every child. The build box is left
+//! unfiltered: it installs as root-in-userns and holds nothing of the host.
 
 use nix::libc;
 use seccompiler::{
     BpfProgram, SeccompAction, SeccompCmpArgLen, SeccompCmpOp, SeccompCondition, SeccompFilter,
-    SeccompRule,
+    SeccompRule, sock_filter,
 };
 
-/// The namespace flags to `clone`. Any one of them buys a new namespace —
-/// and a new user namespace is what hands back the capabilities the box
-/// dropped. `unshare` and `setns` are denied outright below; `clone` is
-/// denied only when it carries one of these, so ordinary process and
-/// thread creation (which sets none) is untouched.
 const CLONE_NAMESPACE_FLAGS: [libc::c_int; 7] = [
     libc::CLONE_NEWNS,
     libc::CLONE_NEWCGROUP,
@@ -58,16 +30,11 @@ const CLONE_NAMESPACE_FLAGS: [libc::c_int; 7] = [
     libc::CLONE_NEWNET,
 ];
 
-/// Syscalls denied whatever their arguments: a new namespace, a known
-/// container-escape primitive, or a kernel surface too broad to reason
-/// about. The comment on each is why it is here, not merely why it is
-/// unusual.
+/// Denied whatever the arguments.
 const DENIED: &[libc::c_long] = &[
     // A new namespace undoes the empty capability bounding set.
     libc::SYS_unshare,
     libc::SYS_setns,
-    // clone3's flags hide behind a pointer the filter cannot read, so it
-    // cannot be inspected like clone; ENOSYS pushes glibc onto clone.
     libc::SYS_clone3,
     // The largest kernel-LPE surface Linux has.
     libc::SYS_io_uring_setup,
@@ -80,7 +47,7 @@ const DENIED: &[libc::c_long] = &[
     // Persistent kernel programs and host-wide profiling.
     libc::SYS_bpf,
     libc::SYS_perf_event_open,
-    // Handing the kernel a page-fault handler in userspace.
+    // A page-fault handler in userspace.
     libc::SYS_userfaultfd,
     // Replacing or extending the running kernel.
     libc::SYS_kexec_load,
@@ -88,68 +55,94 @@ const DENIED: &[libc::c_long] = &[
     libc::SYS_init_module,
     libc::SYS_finit_module,
     libc::SYS_delete_module,
-    // A file handle sidesteps the mount namespace — an old breakout.
+    // A file handle sidesteps the mount namespace.
     libc::SYS_open_by_handle_at,
 ];
 
-/// ENOSYS: "the kernel does not have it". See the module note for why this
-/// and not EPERM.
-const NOT_THERE: u32 = libc::ENOSYS as u32;
+/// The box holds the terminal it was started from. These two requests put
+/// input into it as if typed, and so into the shell that started the box.
+const TIOCSTI: u64 = 0x5412;
+const TIOCLINUX: u64 = 0x541C;
 
-/// Builds the agent's seccomp filter. Pure: it reads no state and touches
-/// nothing, so the policy can be checked without a kernel and only
-/// [`narrow`] performs it.
+const DENY: u32 = libc::SECCOMP_RET_ERRNO | libc::ENOSYS.unsigned_abs();
+
 pub fn filter() -> Result<BpfProgram, String> {
-    let mut rules: std::collections::BTreeMap<i64, Vec<SeccompRule>> =
-        std::collections::BTreeMap::new();
-
-    // The outright denials carry no argument conditions: an empty rule
-    // vector means "this syscall, whatever its arguments".
-    for syscall in DENIED {
-        rules.insert(*syscall, Vec::new());
-    }
-
-    // clone is denied only when it asks for a namespace. One rule per flag,
-    // ORed by the filter, each true exactly when that bit is set — so a
-    // clone that sets none (every thread and ordinary fork) is allowed and
-    // a clone that sets any is not.
-    let clone_rules = CLONE_NAMESPACE_FLAGS
+    let mut rules: std::collections::BTreeMap<i64, Vec<SeccompRule>> = DENIED
         .iter()
-        .map(|flag| {
-            let bit = *flag as u64;
-            SeccompCondition::new(0, SeccompCmpArgLen::Qword, SeccompCmpOp::MaskedEq(bit), bit)
-                .and_then(|condition| SeccompRule::new(vec![condition]))
-                .map_err(|e| format!("cannot build the clone rule: {e}"))
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    rules.insert(libc::SYS_clone, clone_rules);
+        .map(|syscall| (*syscall, Vec::new()))
+        .collect();
+    // One rule per value, ORed by the filter.
+    rules.insert(
+        libc::SYS_clone,
+        CLONE_NAMESPACE_FLAGS
+            .iter()
+            .map(|flag| {
+                let bit = u64::from(flag.unsigned_abs());
+                when(0, SeccompCmpArgLen::Qword, SeccompCmpOp::MaskedEq(bit), bit)
+            })
+            .collect::<Result<_, _>>()?,
+    );
+    rules.insert(
+        libc::SYS_ioctl,
+        [TIOCSTI, TIOCLINUX]
+            .iter()
+            .map(|request| when(1, SeccompCmpArgLen::Dword, SeccompCmpOp::Eq, *request))
+            .collect::<Result<_, _>>()?,
+    );
 
-    let filter = SeccompFilter::new(
+    let program: BpfProgram = SeccompFilter::new(
         rules,
         SeccompAction::Allow,
-        SeccompAction::Errno(NOT_THERE),
+        SeccompAction::Errno(libc::ENOSYS.unsigned_abs()),
         target_arch()?,
     )
+    .and_then(TryInto::try_into)
     .map_err(|e| format!("cannot build the seccomp filter: {e}"))?;
+    Ok(without_x32(program))
+}
 
-    filter
-        .try_into()
-        .map_err(|e| format!("cannot compile the seccomp filter: {e}"))
+fn when(
+    arg: u8,
+    len: SeccompCmpArgLen,
+    op: SeccompCmpOp,
+    value: u64,
+) -> Result<SeccompRule, String> {
+    SeccompCondition::new(arg, len, op, value)
+        .and_then(|condition| SeccompRule::new(vec![condition]))
+        .map_err(|e| format!("cannot build a seccomp rule: {e}"))
+}
+
+/// An x32 call carries the native number plus one bit, under the same
+/// architecture word, so a filter of native numbers lets every one
+/// through. Nothing in a box speaks x32: all of them are denied first.
+#[cfg(target_arch = "x86_64")]
+fn without_x32(program: BpfProgram) -> BpfProgram {
+    const X32_SYSCALL_BIT: u32 = 0x4000_0000;
+    const LOAD_SYSCALL_NUMBER: u16 = 0x20;
+    const JUMP_IF_AT_LEAST: u16 = 0x35;
+    const RETURN: u16 = 0x06;
+    let step = |code, jt, jf, k| sock_filter { code, jt, jf, k };
+    let mut guarded = vec![
+        step(LOAD_SYSCALL_NUMBER, 0, 0, 0),
+        step(JUMP_IF_AT_LEAST, 0, 1, X32_SYSCALL_BIT),
+        step(RETURN, 0, 0, DENY),
+    ];
+    guarded.extend(program);
+    guarded
+}
+
+#[cfg(not(target_arch = "x86_64"))]
+fn without_x32(program: BpfProgram) -> BpfProgram {
+    program
 }
 
 /// Installs the filter on the calling thread and every thread it later
-/// spawns. `seccompiler` sets `no_new_privs` itself, so this needs no
-/// capability — which is the point, since it runs after the box has
-/// dropped them all.
+/// spawns.
 pub fn narrow() -> Result<(), String> {
     let program = filter()?;
     seccompiler::apply_filter(&program).map_err(|e| format!("cannot apply the seccomp filter: {e}"))
 }
 
-/// This build's architecture, as seccompiler names it. A filter is a
-/// program of syscall numbers, and those differ per architecture, so a
-/// filter built for the wrong one would deny by number what it never meant
-/// to.
 fn target_arch() -> Result<seccompiler::TargetArch, String> {
     #[cfg(target_arch = "x86_64")]
     {
@@ -169,20 +162,95 @@ fn target_arch() -> Result<seccompiler::TargetArch, String> {
 mod tests {
     use super::*;
 
-    /// The filter compiles to a real BPF program on this architecture. A
-    /// filter that only builds in principle is one nothing has proven the
-    /// kernel will take.
-    #[test]
-    fn the_filter_compiles() {
-        assert!(!filter().expect("the filter builds").is_empty());
+    const ALLOW: u32 = libc::SECCOMP_RET_ALLOW;
+
+    #[cfg(target_arch = "x86_64")]
+    const ARCH: u32 = 0xC000_003E;
+    #[cfg(target_arch = "aarch64")]
+    const ARCH: u32 = 0xC000_00B7;
+
+    /// Runs the filter the way the kernel does, over one syscall.
+    fn verdict(nr: i64, args: [u64; 6]) -> u32 {
+        let program = filter().expect("the filter builds");
+        let word = |offset: u32| -> u32 {
+            let low = |value: u64| u32::try_from(value & 0xFFFF_FFFF).expect("masked");
+            match offset {
+                0 => low(u64::try_from(nr).expect("a syscall number")),
+                4 => ARCH,
+                8 | 12 => 0,
+                _ => {
+                    let arg = args[usize::try_from((offset - 16) / 8).expect("an argument")];
+                    if (offset - 16).is_multiple_of(8) {
+                        low(arg)
+                    } else {
+                        low(arg >> 32)
+                    }
+                }
+            }
+        };
+        let (mut acc, mut pc) = (0u32, 0usize);
+        loop {
+            let step = &program[pc];
+            pc += 1;
+            let jump = |taken: bool| usize::from(if taken { step.jt } else { step.jf });
+            match step.code {
+                0x20 => acc = word(step.k),
+                0x54 => acc &= step.k,
+                0x05 => pc += usize::try_from(step.k).expect("a jump"),
+                0x15 => pc += jump(acc == step.k),
+                0x25 => pc += jump(acc > step.k),
+                0x35 => pc += jump(acc >= step.k),
+                0x45 => pc += jump(acc & step.k != 0),
+                0x06 => return step.k,
+                other => panic!("the test does not run opcode {other:#x}"),
+            }
+        }
     }
 
-    /// The two syscalls a nested user namespace needs are both denied — the
-    /// hole the whole filter exists to close.
+    fn call(nr: libc::c_long) -> u32 {
+        verdict(nr, [0; 6])
+    }
+
     #[test]
-    fn the_namespace_syscalls_are_denied() {
-        for wanted in [libc::SYS_unshare, libc::SYS_setns, libc::SYS_clone3] {
-            assert!(DENIED.contains(&wanted), "syscall {wanted} is not denied");
+    fn an_ordinary_syscall_is_allowed() {
+        assert_eq!(call(libc::SYS_read), ALLOW);
+        assert_eq!(call(libc::SYS_execve), ALLOW);
+    }
+
+    #[test]
+    fn every_listed_syscall_is_denied_as_missing() {
+        for nr in DENIED {
+            assert_eq!(call(*nr), DENY, "syscall {nr}");
         }
+    }
+
+    #[test]
+    fn clone_is_denied_only_when_it_asks_for_a_namespace() {
+        let clone = |flags: libc::c_int| {
+            let flags = u64::try_from(flags).expect("flags");
+            verdict(libc::SYS_clone, [flags, 0, 0, 0, 0, 0])
+        };
+        assert_eq!(clone(libc::CLONE_VM | libc::CLONE_THREAD), ALLOW);
+        for flag in CLONE_NAMESPACE_FLAGS {
+            assert_eq!(clone(flag | libc::CLONE_VM), DENY, "flag {flag:#x}");
+        }
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn an_x32_call_cannot_carry_a_denied_syscall_past_the_filter() {
+        for nr in [libc::SYS_unshare, libc::SYS_read] {
+            assert_eq!(call(nr | 0x4000_0000), DENY, "syscall {nr}");
+        }
+    }
+
+    #[test]
+    fn a_terminal_cannot_be_fed_input_by_the_box() {
+        let ioctl = |request: u64| verdict(libc::SYS_ioctl, [0, request, 0, 0, 0, 0]);
+        assert_eq!(ioctl(TIOCSTI), DENY);
+        assert_eq!(ioctl(TIOCLINUX), DENY);
+        // The kernel reads the request as 32 bits.
+        assert_eq!(ioctl(TIOCSTI | 1 << 40), DENY);
+        assert_eq!(ioctl(0x5401), ALLOW);
     }
 }
