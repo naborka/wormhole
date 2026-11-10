@@ -3,53 +3,37 @@
 
 use std::path::{Path, PathBuf};
 
-/// The extracted tarball, untouched, under its own digest. Two manifests
-/// naming the same rootfs share one extraction, and a changed digest can
-/// never reuse the old one.
+/// The extracted tarball, untouched, under its own digest.
 pub fn base_dir(data_home: &Path, sha256: &str) -> PathBuf {
     bases_dir(data_home).join(sha256)
 }
 
-/// A fetched artifact, under its own digest. The digest is the file's
-/// whole identity, so two recipes naming the same bytes at two addresses
-/// share one copy and a changed digest can never read the old one.
 pub fn artifact_file(data_home: &Path, sha256: &str) -> PathBuf {
     artifacts_dir(data_home).join(sha256)
 }
 
-/// Where every fetched artifact lives.
 pub fn artifacts_dir(data_home: &Path) -> PathBuf {
     data_home.join("wormhole/artifacts")
 }
 
-/// Where every fetched rootfs lives, for the scan that reports them.
 pub fn bases_dir(data_home: &Path) -> PathBuf {
     data_home.join("wormhole/bases")
 }
 
-/// Where every built image lives, likewise. `gc` walks all three, and
-/// spelling the layout there instead of here is how a store grows two
-/// descriptions of itself.
 pub fn images_dir(data_home: &Path) -> PathBuf {
     data_home.join("wormhole/images")
 }
 
-/// A base with the manifest's packages and setup applied, under the digest
-/// of the recipe that produced it. Change the recipe and you get a new
-/// image; change nothing and the built one is reused.
+/// `recipe` is the recipe's digest.
 pub fn image_dir(data_home: &Path, recipe: &str) -> PathBuf {
     images_dir(data_home).join(recipe)
 }
 
-/// How many characters of a digest name a box. Twelve: short enough to
-/// type, far past collision for the number of boxes one host holds.
+/// Twelve: short enough to type, far past collision for the boxes one host holds.
 const ID_LEN: usize = 12;
 
-/// A box's permanent identity. `ordinal` is which box in the workspace
-/// this is, so ids need no random source and stay stable across restarts
-/// — and ordinal zero lands on exactly the digest a kept home was already
-/// named by, so every home that existed before boxes had ids is that
-/// workspace's first box, history and toolchain intact.
+/// `ordinal` is which box in the workspace this is. Ordinal zero hashes the
+/// path alone: the digest that homes made before boxes had ids are named by.
 pub fn box_id(workspace: &Path, ordinal: u32) -> String {
     let path = workspace.display().to_string();
     let seed = match ordinal {
@@ -59,16 +43,10 @@ pub fn box_id(workspace: &Path, ordinal: u32) -> String {
     crate::sha256_hex(seed.as_bytes())[..ID_LEN].to_owned()
 }
 
-/// Whether a string could be a box id at all, so a typo is refused as a
-/// typo instead of resolving to a directory that will never exist.
 pub fn is_box_id(text: &str) -> bool {
     crate::is_lowercase_hex(text, ID_LEN)
 }
 
-/// What names a box on disk: its workspace's basename, so a person can
-/// find it by eye, and its id, so several boxes in one workspace stay
-/// apart. One body, because a box's home and the lock that guards it
-/// must never disagree about which box they are.
 pub fn box_key(workspace: &Path, id: &str) -> String {
     let name = workspace.file_name().map_or_else(
         || "workspace".to_owned(),
@@ -77,37 +55,22 @@ pub fn box_key(workspace: &Path, id: &str) -> String {
     format!("{name}-{id}")
 }
 
-/// The id a key ends in, when it ends in one.
-///
-/// This is what lets an id name a box by its *directory*, with nothing
-/// inside it read: a home whose record is corrupt is still a box, and one
-/// that could be started but never removed would be a box you can see and
-/// cannot name. The inverse of [`box_key`], as far as a key can be
-/// inverted — the workspace's basename is not recoverable and is not
-/// needed, because the key itself is what every store path is built from.
+/// The id a key ends in, if it ends in one. Lets an id name a box whose record cannot be read.
 pub fn key_id(key: &str) -> Option<&str> {
     let id = key.rsplit_once('-')?.1;
     is_box_id(id).then_some(id)
 }
 
-/// One kept home per box, so its history, settings, logins and installed
-/// toolchain survive every restart of that box. Several boxes may share a
-/// workspace; none of them shares a home.
 pub fn home_dir(data_home: &Path, key: &str) -> PathBuf {
     data_home.join("wormhole/homes").join(key)
 }
 
-/// Where every kept home lives, for the scan that lists boxes.
 pub fn homes_dir(data_home: &Path) -> PathBuf {
     data_home.join("wormhole/homes")
 }
 
-/// Which directory an XDG variable names: its own value when that is an
-/// absolute path, and the default under `$HOME` otherwise. Unset, empty
-/// and relative all take the default, which is what the spec says and
-/// what safety needs — a relative store follows the working directory,
-/// so a box started in one folder would not see the locks, homes and
-/// registry of a box started in another.
+/// Unset, empty and relative all take the default under `$HOME`, as the spec
+/// says. A relative store would follow the working directory.
 pub fn xdg_dir(value: Option<&Path>, home: &Path, home_suffix: &str) -> PathBuf {
     match value {
         Some(path) if path.is_absolute() => path.to_owned(),
@@ -115,74 +78,49 @@ pub fn xdg_dir(value: Option<&Path>, home: &Path, home_suffix: &str) -> PathBuf 
     }
 }
 
-/// The file whose lock means "this box is running". The kernel owns the
-/// claim, so it ends when the holding process ends — a box that is
-/// killed, or that dies before it can clean up, leaves nothing stale to
-/// reap and nothing for a second start to mistake for free.
-///
-/// It is per box, not per workspace: two boxes in one workspace are two
-/// boxes, and only starting the *same* box twice is refused.
-///
-/// It sits beside the kept home rather than inside it: the home is the
-/// agent's, wiped and rebuilt, and a claim that a `rm -rf` could drop is
-/// not a claim.
+/// The file whose `flock` is the box's claim. The kernel drops it when the
+/// holder dies, so nothing stale is left. Beside the home, never inside it:
+/// the home is the agent's to wipe.
 pub fn lock_file(data_home: &Path, key: &str) -> PathBuf {
     locks_dir(data_home).join(format!("{key}.lock"))
 }
 
-/// A box's record, beside its lock and never in its home; see
-/// [`crate::home`].
+/// Beside the lock and never in the home; see [`crate::home`].
 pub fn record_file(data_home: &Path, key: &str) -> PathBuf {
     records_dir(data_home).join(format!("{key}.toml"))
 }
 
-/// Where every box's record lives. `gc` reads it: a record whose home is
-/// gone belongs to a box that no longer exists.
 pub fn records_dir(data_home: &Path) -> PathBuf {
     data_home.join("wormhole/records")
 }
 
-/// Where every box's claim token lives. `gc` reads the directory: a lock
-/// whose home is gone is a claim on a box that no longer exists, and the
-/// file stem is exactly the key its home is named by.
+/// A lock's file stem is the key its home is named by.
 pub fn locks_dir(data_home: &Path) -> PathBuf {
     data_home.join("wormhole/locks")
 }
 
-/// A role: a manifest plus its instructions, kept in the user's config
-/// (not data — roles are written by hand, not by wormhole). A role
-/// fetched from a repository keeps only its pointer here; the checkout it
-/// names is data, because wormhole wrote it.
+/// In config, not data: roles are written by hand. A fetched role keeps only
+/// its pointer here; its checkout is data.
 pub fn role_dir(config_home: &Path, name: &str) -> PathBuf {
     roles_dir(config_home).join(name)
 }
 
-/// Where every installed role lives, for the scan that lists them and for
-/// a refusal that has to name the place a role was looked for.
 pub fn roles_dir(config_home: &Path) -> PathBuf {
     config_home.join("wormhole/roles")
 }
 
-/// The host-side secret store: values asked for once and shared by every
-/// box that declares them. In config beside the roles that ask — the
-/// person's own file, 0600, never a box's.
+/// The person's own file, 0600, never a box's.
 pub fn secrets_file(config_home: &Path) -> PathBuf {
     config_home.join("wormhole/secrets.toml")
 }
 
-/// One fetched commit, under the commit itself. Named by what was
-/// fetched rather than by what wanted it: a pin names a commit, not a
-/// role, so two roles pinned to one commit share one checkout and one
-/// approval — and a changed pin can never reuse the old bytes.
+/// Named by the commit, not by the role: two roles pinned to one commit
+/// share one checkout and one approval.
 pub fn checkout_dir(data_home: &Path, sha: &str) -> PathBuf {
     checkouts_dir(data_home).join(sha)
 }
 
-/// That a person read what this commit's manifest runs and agreed to it.
-///
-/// Beside the checkout rather than inside it: the checkout is the fetched
-/// repository, byte for byte, and a marker written into it would be
-/// wormhole editing what it just verified.
+/// Beside the checkout, never inside it: the checkout is the fetched repository byte for byte.
 pub fn approval_file(data_home: &Path, sha: &str) -> PathBuf {
     checkouts_dir(data_home).join(format!("{sha}{APPROVED}"))
 }
@@ -196,39 +134,29 @@ pub fn checkout_commit(name: &str) -> &str {
     name.strip_suffix(APPROVED).unwrap_or(name)
 }
 
-/// The one place the checkout layout is spelled, so a checkout and the
-/// approval beside it can never drift into different directories.
 pub fn checkouts_dir(data_home: &Path) -> PathBuf {
     data_home.join("wormhole/checkouts")
 }
 
-/// Where every running box's record lives; `wormhole ps` scans this.
+/// One directory per running box.
 pub fn boxes_dir(data_home: &Path) -> PathBuf {
     data_home.join("wormhole/boxes")
 }
 
-/// Everything one running box owns on the host: `box.toml` (the registry
-/// entry), `env.toml` (the baked env) and `root` (the throwaway copy of
-/// the image). Named by the pid of the `wormhole box` that runs it, and
-/// removed when it exits.
+/// What one running box owns on the host: `box.toml` (the registry entry),
+/// `env.toml` (the baked env) and `root` (the throwaway image copy). Named
+/// by the pid of its `wormhole box`, removed when it exits.
 pub fn box_dir(data_home: &Path, pid: u32) -> PathBuf {
     boxes_dir(data_home).join(pid.to_string())
 }
 
-/// The baked env a start writes beside the box's pid; what `attach`
-/// refreshes and `wormhole ps <id>` shows.
 pub fn baked_env(box_dir: &Path) -> PathBuf {
     box_dir.join("env.toml")
 }
 
-/// The file whose lock means "this process is building the thing that
-/// digest names" — a base extraction or an installed image.
-///
-/// A build assembles one `.partial` directory named by that digest, so two
-/// processes building the same thing would write into each other's work.
-/// Nothing made that ordinary while building was a command a person typed;
-/// a box that builds its own image does, because two boxes started at once
-/// want the same image at once.
+/// The file whose lock means "this process is building what `digest` names".
+/// A build assembles one `.partial` directory per digest, so two builders
+/// would write into each other's work.
 pub fn build_lock(data_home: &Path, digest: &str) -> PathBuf {
     locks_dir(data_home).join(format!("{BUILD_LOCK_PREFIX}{digest}.lock"))
 }
@@ -243,8 +171,7 @@ pub fn is_build_lock(stem: &str) -> bool {
         .is_some_and(|digest| crate::is_lowercase_hex(digest, 64))
 }
 
-/// Where a directory is assembled before it is renamed into place. A
-/// half-written one must never be mistaken for a finished one.
+/// Where a directory is assembled before it is renamed into place.
 pub fn partial(dir: &Path) -> PathBuf {
     let mut partial = dir.to_owned().into_os_string();
     partial.push(PARTIAL);
@@ -266,10 +193,6 @@ mod tests {
         box_key(workspace, &box_id(workspace, ordinal))
     }
 
-    /// Boxes had no id before they could share a workspace, and a kept
-    /// home was named by a digest of the workspace alone. Ordinal zero is
-    /// that digest, so every home that already exists is picked up as its
-    /// workspace's first box instead of being orphaned by this change.
     #[test]
     fn the_first_box_lands_on_the_name_a_kept_home_already_had() {
         let workspace = Path::new(WORKSPACE);
@@ -301,8 +224,6 @@ mod tests {
         );
     }
 
-    /// A typed id that could never name a box is refused as a typo, not
-    /// resolved against a directory that will never exist.
     #[test]
     fn only_twelve_lowercase_hex_characters_can_name_a_box() {
         assert!(is_box_id("0123456789ab"));
@@ -331,9 +252,6 @@ mod tests {
         assert!(is_box_id(id), "{id}");
     }
 
-    /// Several boxes may share a workspace. None of them shares a home:
-    /// one shared `$HOME` is two agents writing one history, one config
-    /// and one instructions file at the same time.
     #[test]
     fn two_boxes_in_one_workspace_never_share_a_home() {
         let data = Path::new("/data");
@@ -360,25 +278,18 @@ mod tests {
         assert_eq!(lock_file(data, &key(0)), lock_file(data, &key(0)));
     }
 
-    /// Only starting the *same* box twice is refused. Two boxes in one
-    /// workspace are two boxes, and each holds its own claim.
     #[test]
     fn two_boxes_in_one_workspace_hold_separate_claims() {
         let data = Path::new("/data");
         assert_ne!(lock_file(data, &key(0)), lock_file(data, &key(1)));
     }
 
-    /// The home is the agent's to wipe; the claim on it is not. A lock a
-    /// `rm -rf ~/.local/share/wormhole/homes/...` could drop would let a
-    /// second start in behind the first.
     #[test]
     fn a_lock_is_not_inside_the_home_it_guards() {
         let data = Path::new("/data");
         assert!(!lock_file(data, &key(0)).starts_with(home_dir(data, &key(0))));
     }
 
-    /// The home and the lock answer the same question — which box is
-    /// this — so they are named by one key and cannot drift.
     #[test]
     fn the_lock_agrees_with_the_home_on_which_box_it_is() {
         let data = Path::new("/data");
@@ -420,9 +331,6 @@ mod tests {
         );
     }
 
-    /// A fetched role is wormhole's own writing, so it lives in data —
-    /// beside the bases and images it is exactly like, keyed by a digest
-    /// and never mutated.
     #[test]
     fn a_fetched_commit_lives_in_data_under_the_commit() {
         let data = Path::new("/data");
@@ -434,8 +342,6 @@ mod tests {
         assert_ne!(checkout, checkout_dir(data, &DIGEST.replace('0', "1")));
     }
 
-    /// The approval is about a commit, so one commit fetched for two
-    /// roles is approved once — and a changed pin has no approval at all.
     #[test]
     fn an_approval_names_the_commit_and_sits_outside_the_checkout() {
         let data = Path::new("/data");
@@ -452,9 +358,6 @@ mod tests {
         );
     }
 
-    /// A build's claim and a box's claim live in one directory, so a name
-    /// they could share would have a build hold a box or the other way
-    /// round.
     #[test]
     fn a_build_claim_is_never_a_box_claim() {
         let data = Path::new("/data");
@@ -472,11 +375,6 @@ mod tests {
         assert!(partial(&dir).to_string_lossy().ends_with(".partial"));
     }
 
-    /// A relative or empty XDG variable is invalid by the spec, and the
-    /// reason is not pedantry: a relative store follows the working
-    /// directory, so two boxes started in different folders would keep
-    /// their locks, homes and registries in different places and neither
-    /// would see the other.
     #[test]
     fn only_an_absolute_xdg_directory_is_used() {
         let home = Path::new("/home/me");

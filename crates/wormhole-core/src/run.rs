@@ -3,22 +3,15 @@
 
 use std::fmt;
 
-/// How the box's root filesystem is made out of its image.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum RootMode {
-    /// A writable `cp --reflink` copy of the image, thrown away on exit.
-    /// Free where reflink applies and a multi-second physical copy of the
-    /// whole image where it does not — which is every ext4 host.
+    /// A writable `cp --reflink` copy of the image, thrown away on exit. A full
+    /// physical copy where reflink is absent, which is every ext4 host.
     #[default]
     Copy,
-    /// The image itself, bound read-only, with a tmpfs over the few paths
-    /// that must be writable. No copy at all, so a box starts in the time
-    /// it takes to mount.
-    ///
-    /// The trade is real and is the point: the box can no longer install a
-    /// package at run time. Today it can, and throws the result away when
-    /// it exits.
+    /// The image itself, bound read-only, with a tmpfs over the paths that must
+    /// be writable. No copy, and no package install at run time.
     Readonly,
 }
 
@@ -44,7 +37,7 @@ pub enum ParseError {
     EnvWithoutName,
     UnusableEnvName(String),
     EnvBoxOwn(String),
-    /// The command was typed wrong: answered with how it is typed.
+    /// Holds the command, answered with how it is typed.
     Usage(&'static str),
     UnreferencedAlone,
 }
@@ -92,36 +85,25 @@ impl fmt::Display for ParseError {
     }
 }
 
-/// Command line after `box` (and `build`, which shares `--role`):
-/// `[--role <name|dir>] [-- <command> [args...]]`.
 #[derive(Debug, PartialEq, Eq)]
 pub struct BoxArgs {
-    /// A role to use instead of the workspace's own manifest — a name in
-    /// the config dir, or a directory when it has a path separator.
     pub role: Option<String>,
-    /// Start this exact kept box again, by the id `wormhole ps --all`
-    /// shows. `None` resumes the workspace's most recently used free box.
+    /// A box id or alias. `None` resumes the workspace's most recently used free box.
     pub id: Option<String>,
-    /// Start another box in this workspace rather than resuming one. A
-    /// workspace holds as many boxes as you make; each keeps its own home.
+    /// Start another box in this workspace rather than resuming one.
     pub new: bool,
-    /// What to call this box, so it can be reached by that instead of by
-    /// its twelve-character id. Set on the box this start makes or resumes.
+    /// Set on the box this start makes or resumes.
     pub alias: Option<String>,
     /// A command that replaces the agent. `None` runs the agent.
     pub command: Option<Vec<String>>,
-    /// Variables declared on the command line, on top of the manifest's.
     pub env: Vec<EnvArg>,
-    /// Where this start's agent login comes from, when typed; `None`
-    /// takes the manifest's answer.
+    /// `None` takes the manifest's answer.
     pub credentials: Option<crate::manifest::Credentials>,
-    /// Which product this start runs, when typed; `None` takes the
-    /// recorded product of `--id`, or asks when the role offers several.
+    /// `None` takes the recorded product of `--id`, or asks when the role offers several.
     pub run: Option<String>,
 }
 
-/// One `--env` flag: a variable named with the host's value (`NAME`) or
-/// with a spelled one (`NAME=VALUE`).
+/// `NAME` carries the host's value (`value` is `None`); `NAME=VALUE` spells one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EnvArg {
     pub name: String,
@@ -190,17 +172,15 @@ pub fn parse_box_args(args: &[String]) -> Result<BoxArgs, ParseError> {
                 alias = Some(wanted.clone());
             }
             "--id" => {
-                // An id or an alias — which it is comes from the string
-                // itself, and only the store can say whether either names
-                // a box, so nothing is judged here.
+                // An id or an alias: only the store can say whether either names a box,
+                // so nothing is judged here.
                 id = Some(flags.next().ok_or(ParseError::IdWithoutValue)?.clone());
             }
             "--new" => new = true,
             _ => return Err(ParseError::Usage("box")),
         }
     }
-    // Naming a box and asking for another one are opposite instructions;
-    // guessing which was meant would silently start the wrong box.
+    // Opposite instructions: guessing would silently start the wrong box.
     if new && id.is_some() {
         return Err(ParseError::NewAndId);
     }
@@ -216,16 +196,12 @@ pub fn parse_box_args(args: &[String]) -> Result<BoxArgs, ParseError> {
     })
 }
 
-/// Command line after the `attach` subcommand:
-/// `<id> [--env NAME[=VALUE]]... [-- <command> [args...]]`.
 #[derive(Debug, PartialEq, Eq)]
 pub struct AttachArgs {
-    /// The box to join: the id `wormhole ps` shows. The same id `--id`
-    /// takes and `--all` lists — wormhole names a box exactly one way.
+    /// A box id or alias.
     pub id: String,
-    /// What runs in the box: a shell unless a command follows `--`.
+    /// A shell unless a command follows `--`.
     pub command: Vec<String>,
-    /// Variables set or refreshed for the box from here on.
     pub env: Vec<EnvArg>,
 }
 
@@ -260,12 +236,10 @@ pub fn parse_attach_args(args: &[String]) -> Result<AttachArgs, ParseError> {
     })
 }
 
-/// Command line after the `ps` subcommand: `[--all | <id|name>]`.
 #[derive(Debug, PartialEq, Eq)]
 pub enum PsArgs {
     Running,
-    /// Every box this host keeps, not only the running ones. An idle box
-    /// is the one you resume, so it has to be listable.
+    /// Every box this host keeps, not only the running ones.
     All,
     /// One box, and the environment it runs under.
     One(String),
@@ -280,19 +254,12 @@ pub fn parse_ps_args(args: &[String]) -> Result<PsArgs, ParseError> {
     }
 }
 
-/// Command line after `rm`: the boxes to take away.
 #[derive(Debug, PartialEq, Eq)]
 pub struct RemoveArgs {
-    /// Each one an id or the name somebody gave a box — the two forms
-    /// every command that takes a box takes.
+    /// Each an id or an alias.
     pub ids: Vec<String>,
 }
 
-/// Whether an argument is a flag rather than the name of something.
-///
-/// One rule for every command that takes boxes by name, so `remove`,
-/// `reset` and `rename` cannot disagree about whether `--foo` is a typo
-/// or a box nobody has.
 fn is_flag(arg: &str) -> bool {
     arg.starts_with('-')
 }
@@ -304,7 +271,6 @@ pub fn parse_remove_args(args: &[String]) -> Result<RemoveArgs, ParseError> {
     Ok(RemoveArgs { ids: args.to_vec() })
 }
 
-/// Command line after `reset`: the one box to empty.
 #[derive(Debug, PartialEq, Eq)]
 pub struct ResetArgs {
     pub id: String,
@@ -317,7 +283,6 @@ pub fn parse_reset_args(args: &[String]) -> Result<ResetArgs, ParseError> {
     }
 }
 
-/// Command line after `rename`: the box, then what to call it.
 #[derive(Debug, PartialEq, Eq)]
 pub struct RenameArgs {
     pub id: String,
@@ -331,8 +296,6 @@ pub fn parse_rename_args(args: &[String]) -> Result<RenameArgs, ParseError> {
     if is_flag(id) {
         return Err(ParseError::Usage("rename"));
     }
-    // The same rule `--as` is held to, asked in the same place: what may
-    // name a box is one decision, and two spellings of it would drift.
     if !crate::home::is_usable_alias(alias) {
         return Err(ParseError::UnusableAlias(alias.clone()));
     }
@@ -342,11 +305,6 @@ pub fn parse_rename_args(args: &[String]) -> Result<RenameArgs, ParseError> {
     })
 }
 
-/// Command line after `gc`: whether to give anything back, and how much.
-///
-/// Parsed straight into the sweep `gc` acts on, so the flags a person
-/// typed and the policy the report and the delete loop both read are one
-/// value rather than three that have to agree.
 pub fn parse_gc_args(args: &[String]) -> Result<crate::gc::Sweep, ParseError> {
     let mut parsed = crate::gc::Sweep::default();
     for flag in args {
@@ -356,23 +314,20 @@ pub fn parse_gc_args(args: &[String]) -> Result<crate::gc::Sweep, ParseError> {
             _ => return Err(ParseError::Usage("gc")),
         }
     }
-    // On its own it widens nothing, so it is a half-typed
-    // `--delete --unreferenced` and is answered as one.
+    // On its own it widens nothing: a half-typed `--delete --unreferenced`.
     if parsed.unreferenced && !parsed.delete {
         return Err(ParseError::UnreferencedAlone);
     }
     Ok(parsed)
 }
 
-/// How the boxed child ended, as reported by `wait`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WaitOutcome {
     Exited(i32),
     Signaled(i32),
 }
 
-/// The exit code a launch itself reports: the child's own code, or
-/// the shell convention 128+signal when the child was killed.
+/// The child's own code, or the shell convention 128+signal when it was killed.
 pub fn exit_code(outcome: WaitOutcome) -> i32 {
     match outcome {
         WaitOutcome::Exited(code) => code,
@@ -388,8 +343,6 @@ mod tests {
         args.iter().map(|s| (*s).to_owned()).collect()
     }
 
-    /// Spelled from the registry, so a product added there is offered
-    /// wherever `--run` is explained.
     #[test]
     fn every_product_is_named_where_run_is_explained() {
         let bare = ParseError::RunWithoutName.to_string();
@@ -461,8 +414,6 @@ mod tests {
         );
     }
 
-    /// A workspace holds as many boxes as you make. `--new` is how you
-    /// make another; `--id` is how you go back to one.
     #[test]
     fn a_box_can_be_asked_for_as_another_one_or_named_outright() {
         assert!(parse_box_args(&strings(&["--new"])).expect("valid").new);
@@ -488,8 +439,6 @@ mod tests {
         );
     }
 
-    /// `--credentials` names one of the three answers and refuses
-    /// anything else, so a typo cannot fall back to sharing a login.
     #[test]
     fn a_box_takes_its_login_mode_by_name() {
         for (spelled, wanted) in [
@@ -516,8 +465,6 @@ mod tests {
         );
     }
 
-    /// Opposite instructions. Guessing which was meant would silently
-    /// start the wrong box — a whole other history and toolchain.
     #[test]
     fn asking_for_another_box_and_naming_one_together_is_refused() {
         assert_eq!(
@@ -526,10 +473,6 @@ mod tests {
         );
     }
 
-    /// `--id` takes an id or the name you gave a box. Which it is comes
-    /// from the string, and only the store can say whether either names
-    /// anything — so nothing is judged here beyond the flag being given
-    /// a value at all.
     #[test]
     fn naming_a_box_takes_an_id_or_an_alias() {
         for wanted in ["0123456789ab", "api"] {
@@ -544,9 +487,6 @@ mod tests {
         );
     }
 
-    /// A name a person can type instead of twelve hex characters. Refused
-    /// where it is set if it could be read as an id, because then
-    /// `attach <that>` would name two things.
     #[test]
     fn a_box_can_be_given_a_name_that_is_not_an_id() {
         assert_eq!(
@@ -567,8 +507,6 @@ mod tests {
         );
     }
 
-    /// `--env NAME` carries the host's value without spelling it, so a
-    /// secret stays out of shell history; `--env NAME=VALUE` spells it.
     #[test]
     fn box_and_attach_declare_variables_by_name_or_by_value() {
         assert_eq!(
@@ -666,8 +604,6 @@ mod tests {
         );
     }
 
-    /// `attach` takes the same two forms everything else does, so a word
-    /// is an alias to be looked up rather than a typo to refuse here.
     #[test]
     fn attach_takes_an_alias_and_refuses_an_empty_command() {
         assert_eq!(
@@ -681,8 +617,6 @@ mod tests {
         assert_eq!(parse_attach_args(&[]), Err(ParseError::Usage("attach")));
     }
 
-    /// `rm` takes several, because clearing up after a day's work is the
-    /// case it exists for and typing the command once per box is not it.
     #[test]
     fn rm_takes_one_box_or_several() {
         assert_eq!(
@@ -696,9 +630,6 @@ mod tests {
         assert_eq!(parse_remove_args(&[]), Err(ParseError::Usage("remove")));
     }
 
-    /// Resetting is per box on purpose: it throws away one agent's whole
-    /// history, and a typo that did it to several at once is not a thing
-    /// this command should be able to do.
     #[test]
     fn reset_takes_exactly_one_box() {
         assert_eq!(
@@ -723,8 +654,6 @@ mod tests {
         );
     }
 
-    /// The same rule `--as` is held to, in the same words: one place
-    /// decides what may name a box, so the two spellings cannot drift.
     #[test]
     fn rename_refuses_a_name_that_could_be_an_id() {
         assert_eq!(
@@ -758,9 +687,6 @@ mod tests {
         );
     }
 
-    /// `--unreferenced` widens what `--delete` takes. On its own it would
-    /// widen nothing, so it is a typo for `--delete --unreferenced` and
-    /// is said to be one rather than quietly doing nothing.
     #[test]
     fn gc_refuses_unreferenced_without_delete() {
         assert_eq!(

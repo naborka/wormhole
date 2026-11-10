@@ -7,16 +7,13 @@ use std::ffi::OsString;
 use std::net::IpAddr;
 use std::path::{Component, Path, PathBuf};
 
-/// The box's fixed hostname; also what the synthetic `/etc/hosts` names.
 pub const BOX_HOSTNAME: &str = "wormhole";
 
-/// The box's own `PATH`, never the host's. A host `PATH` describes a
-/// filesystem the box does not have: Arch drops `/bin`, Alpine keeps
-/// busybox there, and the box would find neither `mkdir` nor `apk`.
+/// The box's own `PATH`, never the host's: a host `PATH` describes a
+/// filesystem the box does not have.
 pub const BOX_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 
-/// The `PATH` a box runs under: the kept home's `.local/bin` first, so a
-/// tool installed there outlives the throwaway root, then the image's.
+/// The kept home's `.local/bin` first, so a tool installed there outlives the throwaway root.
 #[must_use]
 pub fn box_path(home: &Path) -> String {
     format!("{}/.local/bin:{BOX_PATH}", home.display())
@@ -29,10 +26,9 @@ pub struct User {
     pub gid: u32,
 }
 
-/// A grant as the user asked for it plus what the resolver found.
 /// `resolved` differing from `requested` means the path is a symlink.
-/// `target` is where the source lands in the box — the same path for a
-/// plain grant, somewhere else for a retargeted one like the CA bundle.
+/// `target` is where it lands in the box: the same path for a plain grant,
+/// elsewhere for a retargeted one like the CA bundle.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Grant {
     pub requested: PathBuf,
@@ -52,8 +48,8 @@ impl Grant {
         }
     }
 
-    /// An already-resolved host file bound at a different box path: the
-    /// CA bundle read-only, a shared login read-write.
+    /// An already-resolved host file bound at another box path: the CA bundle
+    /// read-only, a shared login read-write.
     pub fn bound(resolved: impl Into<PathBuf>, target: impl Into<PathBuf>, rw: bool) -> Self {
         let resolved = resolved.into();
         Grant {
@@ -74,10 +70,8 @@ pub enum MountOp {
         /// Permission bits for the mount point, as passed in `mode=`.
         mode: u32,
     },
-    /// A tmpfs that starts out holding a copy of the image's own directory
-    /// at `target`. What makes a read-only root usable: `/etc` and `/var`
-    /// must be writable, and a bare tmpfs over either would hide the
-    /// image's own contents rather than let the box change them.
+    /// A tmpfs that starts as a copy of the image's own directory at `target`:
+    /// a bare tmpfs would hide the image's contents.
     TmpfsFrom {
         target: PathBuf,
         image: PathBuf,
@@ -92,15 +86,12 @@ pub enum MountOp {
     },
     /// Relative symlink created inside the box root.
     Symlink { link: PathBuf, to: PathBuf },
-    /// One of the fixed device nodes from `DEVICES`, bound at the same
-    /// path. Kept apart from `Bind` so the rule "a bind source is the
-    /// workspace, the home, or a grant" stays true of every `Bind`.
+    /// One of the fixed nodes from `DEVICES`, bound at the same path.
     Device { path: PathBuf },
     /// A fresh `proc` for this box's PID namespace. Must be mounted by a
     /// process already inside that namespace, or it shows the host's.
     Proc { target: PathBuf },
-    /// A `devpts` of the box's own, so tools can open pseudo-terminals
-    /// without seeing the host's.
+    /// A `devpts` of the box's own, so tools open pseudo-terminals without seeing the host's.
     DevPts { target: PathBuf },
     /// The image's entries in `dir`, each bound read-only into the writable
     /// layer already there, all but `except`. How a read-only root gets mount
@@ -114,13 +105,10 @@ pub enum MountOp {
 }
 
 impl MountOp {
-    /// Where this op puts something inside the box, when it puts it
-    /// somewhere a mount table can name. `File` and `Symlink` write into
-    /// the root rather than mounting, so neither has one.
-    ///
-    /// The launch assertion compares the kernel's rw mount list against
-    /// these, so a new variant that does mount something and forgets to
-    /// answer here fails the assertion rather than slipping past it.
+    /// `None` for `File` and `Symlink`, which write into the root, and for
+    /// `Mirror`, whose binds are all read-only. The launch assertion compares the
+    /// kernel's rw mount list against these: a new variant that mounts read-write
+    /// must answer here.
     pub fn mount_point(&self) -> Option<&Path> {
         match self {
             MountOp::TmpfsRoot => Some(Path::new("/")),
@@ -144,25 +132,13 @@ impl MountOp {
     }
 }
 
-/// The build box's throwaway directory, and the only place an artifact
-/// may land.
-///
-/// It is a tmpfs, so a file bound there leaves nothing in the image when
-/// the mount goes. Anywhere else is the image itself, where the bind
-/// would have to create the mount point first and an empty file would
-/// survive into the finished image.
+/// The build box's throwaway directory, and the only place an artifact may
+/// land. A tmpfs: a file bound anywhere else would leave an empty mount
+/// point in the finished image.
 pub const BUILD_SCRATCH: &str = "/tmp";
 
-/// Whether a path names a file in the build box's scratch: absolute,
-/// stepping through no parent directory, and under the scratch itself.
-///
-/// The `..` rule is checked before the prefix is believed, because
-/// `/tmp/../etc/passwd` starts with the scratch and is not in it.
-///
-/// It lives here, beside the mount it decides, rather than beside the
-/// parser that calls it: this is the rule that keeps an artifact from
-/// being bound over the image being built, and a rule stated a module
-/// away from the mechanism it protects is one that can be forgotten.
+/// `..` is refused before the prefix is believed: `/tmp/../etc/passwd`
+/// starts with the scratch and is not in it.
 #[must_use]
 pub fn is_in_build_scratch(path: &str) -> bool {
     let path = Path::new(path);
@@ -173,10 +149,9 @@ pub fn is_in_build_scratch(path: &str) -> bool {
         .is_ok_and(|under| under.file_name().is_some())
 }
 
-/// The only host device nodes a box sees. Every one is characterless —
-/// no disk, no input, nothing that identifies the machine. `/dev/tty` is
-/// the terminal the box was started from, which it already holds as
-/// inherited stdio; interactive tools open it by name.
+/// The only host device nodes a box sees: no disk, no input, nothing that
+/// identifies the machine. `/dev/tty` is the terminal the box was started
+/// from, already held as stdio.
 pub const DEVICES: [&str; 6] = [
     "/dev/null",
     "/dev/zero",
@@ -186,10 +161,10 @@ pub const DEVICES: [&str; 6] = [
     "/dev/tty",
 ];
 
-/// The box that builds an image: the image directory itself as a writable
-/// root, because installing is the point, plus only what a package manager
-/// needs. No workspace, no home, no grants — nothing of yours is reachable
-/// while third-party install scripts run.
+/// The build box: the image directory itself as a writable root, plus only
+/// what a package manager needs. No workspace, no home, no grants: nothing of
+/// yours is reachable while install scripts run. `bound` is
+/// `(host source, box target)`, each bound read-only.
 pub fn build_ops(image: &Path, resolver: &Resolver, bound: &[(PathBuf, PathBuf)]) -> Vec<MountOp> {
     let mut ops = vec![image_root(image, true)];
     ops.extend(device_ops());
@@ -200,8 +175,8 @@ pub fn build_ops(image: &Path, resolver: &Resolver, bound: &[(PathBuf, PathBuf)]
         target: PathBuf::from(BUILD_SCRATCH),
         mode: 0o1777,
     });
-    // Wormhole's own, kept apart from the scratch a recipe writes into:
-    // the host CA bundle lands here, where no artifact can be asked for.
+    // Wormhole's own, apart from the scratch a recipe writes into: the host
+    // CA bundle lands here, where no artifact can.
     ops.push(MountOp::Tmpfs {
         target: PathBuf::from("/run"),
         mode: 0o755,
@@ -227,21 +202,11 @@ fn image_root(image: &Path, rw: bool) -> MountOp {
     }
 }
 
-/// What a read-only root must still be able to write to.
-///
-/// `/etc` because a synthetic `passwd`, `group`, `hosts` and `resolv.conf`
-/// are written into it on every start, and because the image's own
-/// contents — the CA bundle above all — must stay visible, which a bare
-/// tmpfs would hide. `/var` because `apk`'s state, locks and caches live
-/// there and a package manager that cannot write its own database fails in
-/// ways that read as anything but a read-only root.
-///
-/// Both are small. Copying them is what makes not copying the other
-/// gigabyte possible.
+/// `/etc`: synthetic `passwd`, `group`, `hosts` and `resolv.conf` are written
+/// there on every start, and the image's own contents must stay visible.
+/// `/var`: `apk` keeps its state, locks and caches there.
 const WRITABLE_OVER_READONLY: [&str; 2] = ["/etc", "/var"];
 
-/// `/dev` and the fixed nodes inside it — one body, so the run box and
-/// the build box can never disagree on what a box's `/dev` holds.
 fn device_ops() -> Vec<MountOp> {
     let mut ops = vec![MountOp::Tmpfs {
         target: PathBuf::from("/dev"),
@@ -255,7 +220,7 @@ fn device_ops() -> Vec<MountOp> {
     ops
 }
 
-/// Where `/etc/profile` reads the box's `PATH` back, after resetting it.
+/// Alpine's `/etc/profile` resets `PATH`, then sources `profile.d`: the box's `PATH` is read back here.
 const PROFILE_D_PATH: &str = "/etc/profile.d/00-wormhole.sh";
 
 fn profile_op(home: &Path) -> MountOp {
@@ -272,8 +237,6 @@ fn hosts_op() -> MountOp {
     }
 }
 
-/// What answers the box's name lookups. A box on the host's network
-/// always has one: the resolver named, or the host's own file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Resolver {
     /// One nameserver, the only line of the box's `resolv.conf`.
@@ -345,25 +308,17 @@ impl fmt::Display for PlanError {
 
 impl std::error::Error for PlanError {}
 
-/// What the box's root is made of.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Root<'a> {
-    /// A built image directory, writable, thrown away when the box exits.
-    /// One `cp --reflink` away from the cached image, so writes inside the
-    /// box can never reach it.
+    /// A throwaway copy of the image, writable. Writes in the box never reach the cached image.
     Image(&'a Path),
-    /// The cached image itself, bound read-only, with a tmpfs over the few
-    /// paths that must be writable. No copy is made at all, so the box
-    /// starts in the time it takes to mount instead of the time it takes
-    /// to copy a gigabyte — which on a host without reflink is every start.
-    ///
-    /// Because nothing is copied, the image is shared by every box using
-    /// it, and read-only is what makes that safe rather than merely fast.
+    /// The cached image itself, bound read-only, with a tmpfs over the paths
+    /// that must be writable. Shared by every box using it: read-only is what
+    /// makes that safe.
     ImageReadOnly(&'a Path),
 }
 
-/// Where the box's home lands, decided beside the passwd entry and the
-/// bind that both encode it.
+/// The passwd entry in `compute` spells the same path.
 pub fn home_in_box(user: &User) -> PathBuf {
     PathBuf::from(format!("/home/{}", user.name))
 }
@@ -389,10 +344,8 @@ pub fn compute(
         Root::Image(image) => ops.push(image_root(image, true)),
         Root::ImageReadOnly(image) => {
             ops.push(MountOp::TmpfsRoot);
-            // Before everything else that writes into the root: the
-            // synthetic `/etc` files below land in this tmpfs, not in the
-            // shared image, which is the whole reason the image can be
-            // read-only and shared at all.
+            // Before everything else that writes into the root: the synthetic `/etc`
+            // files below must land in this tmpfs, not in the shared image.
             for target in WRITABLE_OVER_READONLY {
                 ops.push(MountOp::TmpfsFrom {
                     target: PathBuf::from(target),
@@ -550,11 +503,9 @@ fn validate_and_normalize(workspace: &Path, grants: &[Grant]) -> Result<Vec<Gran
     });
 
     // A grant is covered when an ancestor grant already mounts it with the
-    // same mode, or rw (an rw ancestor makes the child reachable rw either
-    // way — the user chose that when granting the ancestor). An rw child
-    // under an ro ancestor stays: it needs its own bind. Only same-path
-    // grants take part: a retargeted grant mounts somewhere no ancestor
-    // reaches, so it neither covers nor is covered.
+    // same mode, or rw. An rw child under an ro ancestor stays: it needs its
+    // own bind. Only same-path grants take part: a retargeted grant mounts
+    // where no ancestor reaches, so it neither covers nor is covered.
     let same_path = |g: &Grant| g.target == g.requested;
     let mut kept: Vec<Grant> = Vec::with_capacity(sorted.len());
     for g in sorted {
@@ -576,8 +527,6 @@ fn validate_and_normalize(workspace: &Path, grants: &[Grant]) -> Result<Vec<Gran
 mod tests {
     use super::*;
 
-    /// A tool the agent installs into its kept home is found before the
-    /// image's copy, and the image's directories are all still there.
     #[test]
     fn the_box_path_puts_the_homes_local_bin_first_and_keeps_the_images() {
         let path = box_path(Path::new("/home/me"));
@@ -585,7 +534,6 @@ mod tests {
         assert!(path.ends_with(BOX_PATH), "{path}");
     }
 
-    /// Alpine's `/etc/profile` resets `PATH` first and sources `profile.d` after.
     #[test]
     fn a_login_shell_gets_the_same_path_as_the_exec() {
         let ops = plan(&[]).unwrap();
@@ -639,8 +587,6 @@ mod tests {
             .collect()
     }
 
-    /// The host bundle lands read-only at the box's canonical path, so
-    /// every TLS client inside finds it without being told where to look.
     #[test]
     fn a_trusted_host_ca_is_bound_read_only_at_the_canonical_path() {
         let host_bundle = Path::new("/etc/ca-certificates/extracted/tls-ca-bundle.pem");
@@ -669,8 +615,6 @@ mod tests {
         );
     }
 
-    /// A retargeted grant mounts where no ancestor reaches, so an
-    /// enclosing grant must not swallow it.
     #[test]
     fn a_retargeted_grant_is_never_covered_by_an_ancestor() {
         let ops = plan(&[
@@ -727,9 +671,6 @@ mod tests {
         );
     }
 
-    /// The interim host-`/usr` root is the one deliberate exception; an
-    /// image root has no host sources beyond the image itself and the
-    /// host's resolver file.
     #[test]
     fn no_host_path_beyond_workspace_home_grants_and_resolver() {
         let grant = Grant::direct("/opt/data", false);
@@ -754,8 +695,6 @@ mod tests {
         }
     }
 
-    /// The point of a read-only root: the image is bound, never copied,
-    /// and the box cannot write to the thing every other box shares.
     fn readonly(workspace: &str, grants: &[Grant]) -> Vec<MountOp> {
         compute(
             Path::new(workspace),
@@ -789,7 +728,6 @@ mod tests {
             .collect()
     }
 
-    /// The image is never written to, not even for a mount point it lacks.
     #[test]
     fn a_readonly_root_is_a_tmpfs_that_lends_the_image_read_only() {
         let ops = readonly("/w", &[]);
@@ -811,8 +749,6 @@ mod tests {
         }
     }
 
-    /// The bug this pins: the box home is bound at `/home/<you>`, which the
-    /// read-only image did not have and could not be given.
     #[test]
     fn a_readonly_root_gets_a_writable_way_to_every_mount_point() {
         let ops = readonly("/srv/proj", &[Grant::direct("/opt/data", false)]);
@@ -836,7 +772,6 @@ mod tests {
         }
     }
 
-    /// Below a writable mount a box makes its own mount points.
     #[test]
     fn nothing_under_a_writable_mount_is_shadowed() {
         let ops = readonly("/home/nabor/proj", &[Grant::direct("/tmp/x", true)]);
@@ -860,7 +795,6 @@ mod tests {
         assert!(lent(&ops).is_empty(), "{ops:#?}");
     }
 
-    /// What it mounts is read-only; a writable one would be unplanned and refused.
     #[test]
     fn lending_is_no_writable_mount_point() {
         let op = MountOp::Mirror {
@@ -896,9 +830,6 @@ mod tests {
         }
     }
 
-    /// The synthetic `/etc` files are written after the tmpfs that must
-    /// hold them. The other order writes them into the shared image, which
-    /// a read-only bind refuses — the box would not start.
     #[test]
     fn the_etc_tmpfs_is_mounted_before_anything_is_written_into_etc() {
         let ops = compute(
@@ -929,16 +860,12 @@ mod tests {
         }
     }
 
-    /// A writable root still gets no seeded tmpfs: it is a throwaway copy
-    /// already, so `/etc` and `/var` are its own to write.
     #[test]
     fn a_copied_root_needs_no_seeded_tmpfs() {
         let ops = plan(&[]).expect("plan");
         assert!(!ops.iter().any(|op| matches!(op, MountOp::TmpfsFrom { .. })));
     }
 
-    /// No resolver named: the host's own file, read-only, and nothing
-    /// else at that path.
     #[test]
     fn without_a_named_resolver_the_hosts_file_is_bound_read_only() {
         let ops = plan(&[]).unwrap();
@@ -970,15 +897,12 @@ mod tests {
         ));
     }
 
-    /// The build box resolves names the same way a running box does.
     #[test]
     fn the_build_box_gets_the_same_resolver_as_a_running_box() {
         let ops = build_ops(Path::new("/i"), &host_resolver(), &[]);
         assert_eq!(resolv_conf(&ops), resolv_conf(&plan(&[]).unwrap()));
     }
 
-    /// A named resolver is the only one the box can reach; the host's
-    /// own setup never leaks in beside it.
     #[test]
     fn a_named_resolver_becomes_the_only_line_of_resolv_conf() {
         let dns = Resolver::Named("1.1.1.1".parse().expect("valid address"));
@@ -1102,8 +1026,6 @@ mod tests {
         assert_eq!(devices, expected);
     }
 
-    /// `/dev` is a tmpfs, so the device nodes and `/dev/shm` inside it
-    /// only survive if they are created after it is mounted.
     #[test]
     fn dev_is_mounted_before_anything_inside_it() {
         let ops = plan(&[]).unwrap();
@@ -1130,9 +1052,8 @@ mod tests {
         }
     }
 
-    /// Tools that open their own pseudo-terminal — `tmux`, `script`, an
-    /// attached agent — need a `devpts` of the box's own, plus the
-    /// `/dev/ptmx` entry glibc's `openpty` starts from.
+    /// Tools that open a pseudo-terminal need the box's own `devpts`, and the
+    /// `/dev/ptmx` that glibc's `openpty` starts from.
     #[test]
     fn the_box_gets_its_own_devpts_and_ptmx_link() {
         let ops = plan(&[]).unwrap();
@@ -1159,10 +1080,8 @@ mod tests {
         );
     }
 
-    /// An artifact is bound after the scratch tmpfs is mounted, so the
-    /// mount point the bind creates lands on the tmpfs and not in the
-    /// image being built. Read-only, because a build that could write
-    /// back through one would be changing a file the digest already named.
+    /// Read-only: a build that wrote back through one would change a file the
+    /// digest already named.
     #[test]
     fn an_artifact_is_bound_read_only_onto_the_scratch_after_it_exists() {
         let artifact = (

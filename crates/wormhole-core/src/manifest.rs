@@ -1,13 +1,7 @@
-//! The box recipe, as written in `wormhole.toml`: which base to start
-//! from, what to install into it, which product runs, and what it may see.
-//! Parsing, validation and the decisions that follow from it — fetching,
-//! installing and launching live in the `wormhole` binary.
-//!
-//! Only `version` and `name` sit at the top level; everything else is in
-//! a named table. TOML reads a top-level key written below a header as
-//! part of that header's table, so no two tables share a key spelling —
-//! a misplaced line lands on a field that does not exist and is refused
-//! by name, rather than quietly meaning something else.
+//! The box recipe, as written in `wormhole.toml`: parsing, validation and
+//! the decisions that follow. Only `version` and `name` sit at the top
+//! level. No two tables share a key spelling: TOML reads a key below a
+//! header into that table, so a misplaced line must hit an unknown field.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -18,21 +12,17 @@ use serde::{Deserialize, Deserializer};
 
 use crate::product::{self, Product};
 
-/// The only manifest version this build understands. A manifest names it
-/// so a newer one is refused clearly instead of half-read.
+/// The only manifest version this build understands.
 pub const VERSION: u32 = 1;
 
-/// A SHA-256 written out: 64 lowercase hex characters. The base and every
-/// artifact are held to it.
+/// Length of a SHA-256 in hex.
 const SHA256_HEX: usize = 64;
 
-/// A box recipe.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Manifest {
     pub version: u32,
-    /// What the box calls itself in `wormhole ps` and the panel. Nothing
-    /// functional hangs off it.
+    /// Shown in `wormhole ps` and the panel. Nothing functional hangs off it.
     #[serde(default)]
     pub name: Option<String>,
     pub image: Image,
@@ -42,7 +32,6 @@ pub struct Manifest {
     pub access: Access,
     #[serde(default)]
     pub runtime: Runtime,
-    /// What the box may use of the machine.
     #[serde(default)]
     pub limits: crate::limits::Limits,
     /// The box's whole environment, declared. Nothing else reaches it.
@@ -50,13 +39,12 @@ pub struct Manifest {
     pub env: BTreeMap<String, EnvVar>,
 }
 
-/// What gets built, and nothing else. The digest of this table alone names
-/// the image, so changing anything here rebuilds and changing anything
-/// outside it never does.
+/// The digest of this table alone names the image: a change here rebuilds,
+/// a change outside it never does.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Image {
-    /// Where the base rootfs tarball comes from.
+    /// URL of the base rootfs tarball.
     pub base: String,
     /// The tarball's SHA-256, lowercase hex. The build refuses anything else.
     pub base_sha256: String,
@@ -70,73 +58,51 @@ pub struct Image {
     /// Shell lines run inside the image after the packages, in order.
     #[serde(default)]
     pub build: Vec<String>,
-    /// Files fetched on the host, proved by digest, and placed in the
-    /// build box read-only. Written `[[image.artifact]]`, one table per
-    /// file; the field is plural because a list of them is what it is.
+    /// Written `[[image.artifact]]`, one table per file.
     #[serde(default, rename = "artifact")]
     pub artifacts: Vec<Artifact>,
 }
 
-/// One file a build needs, named by URL and proved by its SHA-256.
-///
-/// The rule the base rootfs already lives by, applied to everything else a
-/// recipe installs. Wormhole fetches it on the host, where the machine's
-/// own resolver, proxy and trust store already work, checks the digest,
-/// and binds it into the build box read-only. The box opens no connection
-/// for it, so nothing about the transport has to be trusted and a network
-/// that intercepts TLS cannot break the build.
+/// Fetched on the host and bound into the build box read-only, so the box
+/// opens no connection for it.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Artifact {
-    /// Where the bytes come from. Any scheme `curl` speaks.
+    /// Any scheme `curl` speaks.
     pub url: String,
-    /// Their SHA-256, lowercase hex. A mismatch stops the build.
+    /// Lowercase hex. A mismatch stops the build.
     pub sha256: String,
-    /// Where the file appears in the build box. Under
-    /// [`crate::mount_plan::BUILD_SCRATCH`], which is a tmpfs, so the
-    /// finished image carries what the artifact did and not the artifact.
+    /// Where the file appears in the build box. Under [`crate::mount_plan::BUILD_SCRATCH`],
+    /// a tmpfs, so the finished image never carries the artifact itself.
     pub into: String,
 }
 
-/// Who runs in the box and what it reads before it starts.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Agent {
-    /// Products this role may run. A string or a list of known names.
-    /// Empty means a box that runs none. A list is a choice at start:
-    /// `--run` names one, a terminal picks, a kept box keeps its own.
-    /// Not `name`: the box has one of those, and two keys spelled alike in
-    /// adjacent tables is how a misplaced line becomes a valid one.
+    /// A string or a list of known names. Empty: the box runs none. A list is a
+    /// choice at start. Named `run`, not `name`: two keys spelled alike in
+    /// adjacent tables would let a misplaced line parse.
     #[serde(default, deserialize_with = "deserialize_run")]
     pub run: Vec<String>,
-    /// Passed to the product as its model, when it takes one.
     #[serde(default)]
     pub model: Option<String>,
-    /// A file beside the manifest with extra instructions, appended after
-    /// the built-in ones so it wins where they disagree.
+    /// A file beside the manifest, appended after the built-in instructions so it wins.
     #[serde(default)]
     pub instructions: Option<String>,
-    /// A script beside the manifest, run in the box before the agent
-    /// starts. Where skills or extra tooling get set up. Seeded into the
-    /// box home and run from there, because the manifest's directory — a
-    /// role's especially — is not in the box.
+    /// A script beside the manifest, run in the box before the agent. Seeded into
+    /// the box home and run from there: the manifest's directory is not in the box.
     #[serde(default)]
     pub preflight: Option<String>,
-    /// A directory beside the manifest whose files the agent reads on
-    /// demand, not at start: the instructions name each one and when it
-    /// applies, so a box pays for a rule set only when its subject comes
-    /// up. Seeded into `rules/` at the box home, fresh on every start.
+    /// A directory beside the manifest, read on demand, not at start. Seeded
+    /// into `rules/` at the box home, fresh on every start.
     #[serde(default)]
     pub rules: Option<String>,
-    /// Whether a bare start in a workspace this role's boxes never ran in
-    /// resumes one of them. One home then keeps its login and its setup
-    /// for every workspace, and puts every project's history in reach of
-    /// every other.
+    /// Whether a bare start in a workspace this role's boxes never ran in resumes one of them.
     #[serde(default)]
     pub resume: Resume,
 }
 
-/// How far a bare start looks for a box of this role to resume.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Resume {
@@ -147,7 +113,6 @@ pub enum Resume {
     Anywhere,
 }
 
-/// A string is one product; a list is the products this role may run.
 fn deserialize_run<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<String>, D::Error> {
     #[derive(Deserialize)]
     #[serde(untagged)]
@@ -164,44 +129,26 @@ fn deserialize_run<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<Str
     }
 }
 
-/// What the box can reach. Every field defaults to the answer that keeps
-/// an agent working; each is one line away from the tighter one.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Access {
-    /// Host paths the box may see, as written — `~` allowed, expanded by
-    /// the caller because a home directory is not a pure decision.
+    /// Host paths the box may see, as written. `~` is expanded by the caller.
     #[serde(default)]
     pub grants: Vec<String>,
-    /// The one resolver the box uses, build and run alike. Absent means
-    /// the host's own `/etc/resolv.conf`, bound read-only — the box is on
-    /// the host's network, so the host's resolver is the natural one.
+    /// The one resolver the box uses, build and run alike. Absent: the host's
+    /// own `/etc/resolv.conf`, bound read-only.
     #[serde(default)]
     pub dns: Option<IpAddr>,
-    /// How the agent gets a login. `"none"` (the default) starts with a
-    /// clean box home and the agent's own `/login` does the rest;
-    /// `"copy"` seeds the host's credential into the box home once, and
-    /// the box refreshes its own copy from then on; `"share"` binds the
-    /// host's credential file read-write, so a refresh in the box lands on
-    /// the host too. A start typed with `--credentials` beats this.
+    /// A start typed with `--credentials` beats this.
     #[serde(default)]
     pub credentials: Credentials,
-    /// Adds the host's CA bundle to the box's own trust, for networks that
-    /// intercept TLS with their own CA — Cloudflare WARP, a corporate
-    /// proxy. Adds, not replaces: OpenSSL reads `SSL_CERT_DIR` as well as
-    /// the bundle and trusts the union, so the image's own roots keep
-    /// working. The host path is found at start, not written here, so a
-    /// role stays host-independent.
-    ///
-    /// It reaches the build box too. A recipe cannot pin what `npm` or
-    /// `apk` resolve for themselves, so a build terminates some TLS of its
-    /// own; everything a recipe *can* pin belongs in
-    /// `[[image.artifact]]`, which needs no trust at all.
+    /// Adds the host's CA bundle to the box's trust, for networks that intercept
+    /// TLS. Adds, never replaces. The host path is found at start, not written
+    /// here, so a role stays host-independent. Reaches the build box too.
     #[serde(default)]
     pub host_ca: bool,
 }
 
-/// Where a box's agent login comes from.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Credentials {
@@ -226,47 +173,36 @@ impl fmt::Display for Credentials {
     }
 }
 
-/// How the box is made from its image and what it leaves behind.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Runtime {
-    /// `"copy"` (the default) or `"readonly"`. `"readonly"` binds the
-    /// cached image itself instead of copying it, with a tmpfs seeded from
-    /// the image over `/etc` and `/var`. A box then starts in the time it
-    /// takes to mount rather than the time it takes to copy a gigabyte —
-    /// and cannot install a package at run time, which is the trade.
+    /// `"readonly"` binds the cached image itself, with a tmpfs seeded from the
+    /// image over `/etc` and `/var`: a faster start, and no package install at run time.
     #[serde(default)]
     pub rootfs: crate::run::RootMode,
 }
 
-/// Where the preflight hook is seeded, relative to the box home. The
-/// launcher writes it there; the launch command runs it from there.
+/// Relative to the box home.
 pub const PREFLIGHT_SEED: &str = ".wormhole/preflight";
 
-/// Where `[agent] rules` files are seeded, relative to the box home. Not
-/// a dotfile: the agent is told to read them, so they sit where a `~/`
-/// path in its instructions reaches without a hidden hop.
+/// Relative to the box home. Not a dotfile: the agent's instructions name it by a `~/` path.
 pub const RULES_SEED: &str = "rules";
 
-/// The product this start bound, so a preflight hook can branch without
-/// wormhole parsing it. Injected as a fixed env variable.
+/// Fixed to the product this start bound, so a preflight hook can branch on it.
 pub const RUN_ENV: &str = "WORMHOLE_RUN";
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EnvVar {
-    /// Used when the host has no value for it. An empty default means
-    /// "declared, may be empty" — the host can fill it in.
+    /// Used when no other source has a value. Empty is no default.
     #[serde(default)]
     pub default: String,
-    /// The host's value is ignored. For anything that describes the box
-    /// rather than you — `SHELL` is a path inside the box, and your
-    /// `/usr/bin/zsh` does not exist in here.
+    /// The host's value is ignored. For what describes the box, not you: `SHELL`
+    /// is a path inside the box.
     #[serde(default)]
     pub fixed: Option<String>,
-    /// With no value anywhere, a start on a terminal asks for one, once,
-    /// and keeps the answer host-side for every box. A credential by
-    /// nature, so it is masked wherever wormhole prints it.
+    /// With no value anywhere, a start on a terminal asks once and keeps the
+    /// answer host-side. Masked wherever it is printed.
     #[serde(default)]
     pub ask: bool,
 }
@@ -276,28 +212,22 @@ pub enum ManifestError {
     Syntax(String),
     Version(String),
     Sha256NotHex(String),
-    /// An artifact destination that is not an absolute path inside the box.
     ArtifactPath(String),
-    /// An artifact in a recipe with no build line at all.
     ArtifactWithNoBuild(String),
     UnknownProduct(String),
-    /// `run` names the same product twice.
     DuplicateProduct(String),
-    /// `model` with more than one `run` name: no one product to give it to.
     ModelOnManyRuns,
-    /// `--run` named a known product this role does not offer.
     ProductNotInRole {
         wanted: String,
         offered: Vec<String>,
     },
     /// A fixed variable that also carries `default`.
     EnvFixedConflict(String),
-    /// `ask` beside a value that is never missing.
+    /// `ask` beside `fixed` or `default`.
     EnvAskConflict(String),
     /// A variable wormhole sets for every box.
     EnvBoxOwn(String),
     NoProduct,
-    /// A manifest that both names a role and carries a recipe.
     RoleAndImage,
     /// A recipe was wanted and this manifest hands its box to a role.
     HandsToARole,
@@ -381,34 +311,18 @@ impl fmt::Display for ManifestError {
 
 impl std::error::Error for ManifestError {}
 
-/// The file as TOML, before anything is asked of it. Parsed once; the
-/// version, the role and the removed keys are read off this table and
-/// the manifest is built from it.
 fn table(text: &str) -> Result<toml::Table, ManifestError> {
     toml::from_str(text).map_err(|e| ManifestError::Syntax(e.message().to_owned()))
 }
 
-/// What a wormhole file claims as its version, written exactly as it wrote
-/// it — `1`, `"v1alpha1"`, or `None` for a file that names none.
-///
-/// Read before the file itself, so one from another version is named as
-/// such instead of surfacing as a type error on one field or a heap of
-/// unknown keys. That is the whole reason the key exists.
+/// As the file wrote it: `1`, `"v1alpha1"`. Read before the body, so a file
+/// from another version is named as such, not failed on a renamed key.
 fn claimed_version(table: &toml::Table) -> Option<String> {
     table.get("version").map(|found| found.to_string())
 }
 
-/// The role a workspace's manifest hands its box over to, if it does.
-///
-/// Read before the manifest is parsed, because a manifest that names a
-/// role carries no recipe of its own — `[image]` is required and there
-/// would be nothing to put in it. A project says which role it uses in one
-/// line, everyone who clones it types `wormhole box` and nothing else, and
-/// the pin moves in a pull request rather than in somebody's shell history.
-///
-/// Not inheritance. `role` names the recipe *instead of* carrying one; a
-/// manifest holding both is refused rather than merged, because merging is
-/// where a key like this turns into an override system nobody can predict.
+/// The role a workspace's manifest hands its box to, if any. Not inheritance:
+/// a manifest holding both `role` and `[image]` is refused, never merged.
 pub fn names_a_role(text: &str) -> Result<Option<String>, ManifestError> {
     role_in(&table(text)?)
 }
@@ -490,14 +404,9 @@ pub fn parse(text: &str) -> Result<Manifest, ManifestError> {
     Ok(manifest)
 }
 
-/// The box's environment: every variable the manifest declares, taking the
-/// host's value when it has one and the default when it does not. Anything
-/// the manifest does not name never reaches the box.
-///
-/// Everything the manifest declares plus what the recipe implies — `[env]`
-/// as written, with the model and the CA pointers folded in as fixed ones
-/// and the terminal as defaults. The single input every env screen and
-/// every resolution starts from.
+/// `[env]` as written, plus what the recipe implies: the terminal as defaults;
+/// the model, the bound product and the CA pointers as fixed. The one input
+/// every env screen and every resolution starts from.
 #[must_use]
 pub fn declarations(manifest: &Manifest, product: Option<&Product>) -> BTreeMap<String, EnvVar> {
     let fixed = |value: String| EnvVar {
@@ -512,9 +421,8 @@ pub fn declarations(manifest: &Manifest, product: Option<&Product>) -> BTreeMap<
         });
     }
     if let Some(product) = product {
-        // Only where the product reads a model variable at all: exporting
-        // ANTHROPIC_MODEL to codex would be a line nobody reads, and a lie
-        // about how the model was passed.
+        // Only where the product reads a model variable: ANTHROPIC_MODEL exported
+        // to codex would be read by nobody.
         if let (Some(model), Some(var)) = (manifest.agent.model.as_deref(), product.model_env) {
             declared.insert(var.to_owned(), fixed(model.to_owned()));
         }
@@ -525,10 +433,7 @@ pub fn declarations(manifest: &Manifest, product: Option<&Product>) -> BTreeMap<
                 .or_insert_with(|| fixed((*value).to_owned()));
         }
     }
-    // Mounting the host's bundle is not enough on its own: the clients in
-    // the box mostly do not read that path unless they are told to, and
-    // the product's own runtime never reads the filesystem at all. Named as
-    // defaults, so a manifest that declares one of these means it and wins.
+    // A manifest that declares one of these names wins.
     if manifest.access.host_ca {
         for (name, bundle) in crate::ca::readers_pointing_at(crate::ca::CA_BUNDLE_IN_BOX) {
             declared
@@ -545,8 +450,7 @@ mod tests {
 
     const DIGEST: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
-    /// The smallest manifest that parses. `extra` goes above `[image]`,
-    /// where TOML requires a top-level key to be.
+    /// `extra` goes above `[image]`, where TOML requires a top-level key to be.
     fn text(extra: &str) -> String {
         format!(
             "version = {VERSION}\n{extra}[image]\nbase = \"https://example.test/rootfs.tar.gz\"\nbase_sha256 = \"{DIGEST}\"\n"
@@ -561,16 +465,13 @@ mod tests {
         parse(&text(extra)).expect("valid")
     }
 
-    /// A manifest whose `[image]` carries `extra`. `build` lines and
-    /// `[[image.artifact]]` tables belong to that table, so they go after
-    /// its header, not above it where `text` puts things.
+    /// `extra` goes after the `[image]` header: `build` lines and
+    /// `[[image.artifact]]` tables belong to that table.
     fn image(extra: &str) -> String {
         format!("{}{extra}", text(""))
     }
 
-    /// `declarations` resolved as a bare start would: no `--run`, no
-    /// `--env`. What these tests pin is the fold above, not the resolver,
-    /// which `boxenv` proves for itself.
+    /// `declarations` resolved as a bare start would: no `--run`, no `--env`.
     fn box_env(manifest: &Manifest, host: &BTreeMap<String, String>) -> BTreeMap<String, String> {
         let product = product::bind(manifest, None).expect("offered");
         crate::boxenv::to_env(&crate::boxenv::resolve(
@@ -588,8 +489,6 @@ mod tests {
             .collect()
     }
 
-    /// What a manifest does not say, the box does not get: no product, no
-    /// grant, no login, no host trust, no home shared across workspaces.
     #[test]
     fn a_version_and_a_base_are_enough_and_hand_the_box_nothing() {
         let manifest = parse(&minimal()).expect("valid");
@@ -616,9 +515,6 @@ mod tests {
         );
     }
 
-    /// The version key earns its place on exactly this case: a file whose
-    /// keys have been renamed since. It must say which version it is, not
-    /// fail on the first key that moved.
     #[test]
     fn a_manifest_from_before_the_keys_were_renamed_is_named_as_old() {
         let text = "version = \"v1alpha1\"\nrootfs = \"https://x.test/r.tar.gz\"\n";
@@ -669,8 +565,6 @@ mod tests {
         );
     }
 
-    /// `--credentials` and every message spell a mode the way a manifest
-    /// does.
     #[test]
     fn a_credentials_mode_prints_as_a_manifest_spells_it() {
         for spelled in ["none", "copy", "share"] {
@@ -679,8 +573,6 @@ mod tests {
         }
     }
 
-    /// The terminal is wormhole's business: it carries the description in,
-    /// so it names the fallback too. A manifest that says otherwise wins.
     #[test]
     fn every_box_is_told_a_terminal_without_the_manifest_saying_so() {
         let bare = full("");
@@ -714,8 +606,6 @@ mod tests {
         }
     }
 
-    /// A fixed value already answers the question `default` asks, so a
-    /// manifest combining them is confused, not flexible.
     #[test]
     fn a_fixed_variable_takes_no_default() {
         let extra = "[env.SHELL]\nfixed = \"/bin/bash\"\ndefault = \"/bin/sh\"\n";
@@ -725,8 +615,6 @@ mod tests {
         );
     }
 
-    /// A value that is fixed or defaulted is never missing, so asking for
-    /// it could never happen; a manifest combining them is confused.
     #[test]
     fn an_asked_variable_takes_no_fixed_and_no_default() {
         for extra in [
@@ -755,11 +643,6 @@ mod tests {
         assert!(matches!(parse(&text), Err(ManifestError::Sha256NotHex(_))));
     }
 
-    /// An artifact is bound over the build box's root, which is the image
-    /// being built. Anywhere but the scratch tmpfs would leave an empty
-    /// file behind in the finished image once the mount goes — so the
-    /// scratch is the only place one may land, and `..` is refused before
-    /// the prefix is believed.
     #[test]
     fn an_artifact_lands_in_the_build_scratch_or_nowhere() {
         for bad in ["tmp/f", "/tmp/../etc/passwd", "/", "/opt/f", "/tmp"] {
@@ -774,10 +657,6 @@ mod tests {
         }
     }
 
-    /// The digest answers "what is in this image". An artifact no build
-    /// line can reach changes nothing about that, so two byte-identical
-    /// images would sit under two digests — the digest would be saying
-    /// something untrue. Refused rather than fetched and ignored.
     #[test]
     fn an_artifact_in_a_recipe_that_runs_nothing_is_refused() {
         let artifact =
@@ -789,9 +668,6 @@ mod tests {
         assert!(parse(&image(&format!("build = [\"true\"]\n{artifact}"))).is_ok());
     }
 
-    /// Two artifacts at one destination is one bind over another: the
-    /// second wins, the first is fetched and never read, and the recipe
-    /// says something that is not true of the image it builds.
     #[test]
     fn two_artifacts_may_not_land_on_one_path() {
         let both = format!(
@@ -805,10 +681,6 @@ mod tests {
         ));
     }
 
-    /// The bug this pins: `host_ca = true` mounted the host's bundle and
-    /// stopped. The agent is Node, Node carries its own roots and never
-    /// reads a bundle off the filesystem, so on a network that intercepts
-    /// TLS the one program wormhole exists to run still refused to connect.
     #[test]
     fn trusting_the_host_ca_points_every_client_at_the_bundle() {
         let env = box_env(&full("[access]\nhost_ca = true\n"), &BTreeMap::new());
@@ -821,8 +693,6 @@ mod tests {
         }
     }
 
-    /// Off unless asked for. A box that was never told to trust the host
-    /// must not be pointed at a bundle it does not have.
     #[test]
     fn no_host_ca_names_no_bundle() {
         let env = box_env(&full(""), &BTreeMap::new());
@@ -831,7 +701,6 @@ mod tests {
         }
     }
 
-    /// A manifest that declares one of these names itself means it.
     #[test]
     fn a_declared_bundle_beats_the_one_host_ca_implies() {
         let manifest = full(
@@ -850,9 +719,6 @@ mod tests {
         );
     }
 
-    /// A project either wrote out a whole recipe or everyone working on it
-    /// typed `--role X` by hand, every time, correctly, forever. There was
-    /// no third option; this is it.
     #[test]
     fn a_workspace_can_hand_its_box_to_a_role() {
         let sha = "1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e";
@@ -863,10 +729,6 @@ mod tests {
         );
     }
 
-    /// A role's own manifest naming a role would chain, and roles do not.
-    /// The rule used to be enforced only by accident — `Manifest` has no
-    /// `role` field, so serde said `unknown field` and named the key
-    /// rather than the rule.
     #[test]
     fn a_manifest_that_hands_over_is_refused_where_a_recipe_was_wanted() {
         let refused = parse("version = 1\nrole = \"alphaca\"\n").expect_err("no recipe");
@@ -876,23 +738,17 @@ mod tests {
         assert!(!said.contains("unknown field"), "{said}");
     }
 
-    /// A manifest that carries its own recipe hands over to nothing.
     #[test]
     fn a_manifest_with_a_recipe_names_no_role() {
         assert_eq!(names_a_role(&minimal()), Ok(None));
     }
 
-    /// Not inheritance. Merging a role's recipe with a local one is where
-    /// a key like this turns into an override system nobody can predict,
-    /// so both together is refused rather than resolved.
     #[test]
     fn naming_a_role_and_carrying_a_recipe_is_refused() {
         let text = text("role = \"alphaca\"\n");
         assert_eq!(names_a_role(&text), Err(ManifestError::RoleAndImage));
     }
 
-    /// An empty `role` is a line somebody meant to fill in. Said here,
-    /// rather than resolved as a role with no name.
     #[test]
     fn a_role_that_names_nothing_is_refused() {
         for empty in ["", "   "] {
@@ -901,8 +757,6 @@ mod tests {
         }
     }
 
-    /// A role that wants a flagged message to switch models after all
-    /// says so in its own `[env]`.
     #[test]
     fn a_manifest_takes_back_a_setting_by_declaring_it() {
         let env = box_env(
@@ -968,8 +822,6 @@ mod tests {
         full(&format!("[agent]\nrun = \"{name}\"\n{rest}"))
     }
 
-    /// A product that reads no variable for a model gets it through its
-    /// config file, and no variable says a model was passed that way.
     #[test]
     fn a_model_reaches_a_product_only_through_the_variable_it_reads() {
         for name in product::names() {
@@ -984,8 +836,6 @@ mod tests {
         }
     }
 
-    /// What the box settles for a product the host cannot undo, and no
-    /// other product's box is told it.
     #[test]
     fn a_box_is_told_its_own_products_settings_and_no_others() {
         let settings = |name: &str| product::named(name).expect("in the table").env;

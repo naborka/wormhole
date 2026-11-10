@@ -3,14 +3,9 @@
 
 use crate::manifest::Image;
 
-/// Everything that changes what a built image contains, which is all of
-/// `[image]` and nothing outside it: changing where the box looks for
-/// your keys must not force a reinstall.
-///
-/// The labels are this function's own and deliberately do not track the
-/// manifest's key names. The digest answers "what is in this image", and
-/// spelling the labels after the keys would throw away every cached image
-/// on a rename that installs exactly the same bytes.
+/// The digest's input: all of `[image]` and nothing outside it. The labels
+/// are this function's own, not the manifest's key names: renaming one
+/// would orphan every cached image.
 #[must_use]
 pub fn text(image: &Image) -> String {
     let mut text = format!("rootfs {}\nsha256 {}\n", image.base, image.base_sha256);
@@ -32,21 +27,13 @@ pub fn text(image: &Image) -> String {
     text
 }
 
-/// The image's whole identity: same digest, same image, reused; changed
-/// digest, new build. One body, so no caller can compose the key another
-/// way.
 #[must_use]
 pub fn digest(image: &Image) -> String {
     crate::sha256_hex(text(image).as_bytes())
 }
 
-/// Every digest the store keeps on this recipe's behalf: the image it
-/// builds to, the base rootfs it starts from, and every artifact it pins.
-///
-/// The store names all three by digest (`images/<recipe>`,
-/// `bases/<sha256>`, `artifacts/<sha256>`), so this one list decides which
-/// of them a recipe keeps alive, and nothing has to maintain a
-/// back-pointer.
+/// What a recipe keeps alive in the store: its image (`images/<recipe>`),
+/// its base (`bases/<sha256>`) and each artifact (`artifacts/<sha256>`).
 #[must_use]
 pub fn referenced_digests(image: &Image) -> Vec<String> {
     let mut digests = vec![digest(image), image.base_sha256.clone()];
@@ -59,10 +46,7 @@ pub fn referenced_digests(image: &Image) -> Vec<String> {
     digests
 }
 
-/// The shell script that turns a base into the image: package sources
-/// first, then packages, then the manifest's own build lines, stopping at
-/// the first failure. `None` when the recipe has no source, package or
-/// build line to write.
+/// `None` when the recipe has no source, package or build line.
 #[must_use]
 pub fn build_script(image: &Image) -> Option<String> {
     let mut steps = String::new();
@@ -85,8 +69,7 @@ pub fn build_script(image: &Image) -> Option<String> {
     (!steps.is_empty()).then(|| format!("set -eu\n{steps}"))
 }
 
-/// One step, said before it runs. A shell under `set -eu` dies without
-/// naming the command, so the last line printed is the step that failed.
+/// Said before it runs: a shell under `set -eu` dies without naming the command.
 fn step(line: &str) -> String {
     format!("{}{line}\n", say(line))
 }
@@ -98,15 +81,9 @@ fn say(message: &str) -> String {
     )
 }
 
-/// Refuses an image whose trust store `apk` left unusable.
-///
-/// Alpine's `ca-certificates` trigger is `update-ca-certificates` with
-/// its output discarded and `exit 0` after it, so a bundle it failed to
-/// write is still reported as a successful install. Every https fetch in
-/// the build then fails with a verify error that names no cause.
-///
-/// A bundle that is absent is not judged: nothing claimed there would be
-/// one. Only one that exists and holds no certificate is a failure.
+/// Alpine's `ca-certificates` trigger discards `update-ca-certificates`'s
+/// output and exits 0, so a bundle it failed to write passes as installed.
+/// An absent bundle is not judged; only one holding no certificate fails.
 fn assert_trust_store() -> String {
     let bundle = crate::ca::CA_BUNDLE_IN_BOX;
     let refusal = say("the packages left an empty CA store; \
@@ -150,8 +127,6 @@ mod tests {
         }
     }
 
-    /// What `wormhole gc` needs to prove a built thing is still wanted:
-    /// the three things the store keeps for one recipe.
     #[test]
     fn a_recipe_names_every_digest_the_store_keeps_for_it() {
         let image = Image {
@@ -165,10 +140,6 @@ mod tests {
         );
     }
 
-    /// The digest names what is in the image, so a manifest that installs
-    /// the same bytes must keep the same digest however its keys are
-    /// spelled. A rename that moved this text would silently orphan every
-    /// image on every host.
     #[test]
     fn the_recipe_text_does_not_move_when_a_key_is_renamed() {
         let image = Image {
@@ -201,8 +172,6 @@ mod tests {
         assert_ne!(digest(&one), digest(&two));
     }
 
-    /// An artifact is installed bytes, so its digest is in the recipe and
-    /// not just its URL: two files at one address are two images.
     #[test]
     fn two_files_at_one_address_are_two_images() {
         let with = |sha256| Image {
@@ -218,9 +187,6 @@ mod tests {
         assert_eq!(build_script(&bare()), None);
     }
 
-    /// The digest names the sources, so the build has to write them: a
-    /// recipe that differs from the bare base only in its digest would be
-    /// one image under two names.
     #[test]
     fn package_sources_alone_are_written_because_the_digest_names_them() {
         let sourced = Image {
@@ -281,8 +247,6 @@ mod tests {
         assert!(script.contains("BEGIN CERTIFICATE"), "{script}");
     }
 
-    /// A recipe that installs nothing has no store to judge, and must not
-    /// grow a check that can only fail.
     #[test]
     fn a_recipe_that_installs_no_package_checks_no_store() {
         let image = Image {

@@ -1,62 +1,43 @@
-//! What in the data home can be given back, and what only looks like it
-//! can. The walking and the deleting are the binary's; the verdict and the
-//! report are decided here.
-//!
-//! The rule the whole module turns on: **wormhole deletes only what it can
-//! prove is dead.** A kept home holds an agent's history, settings and
-//! logins, and an image costs over a gigabyte to rebuild. Guessing wrong in
-//! either direction is worse than leaving the pile alone, so anything whose
+//! What in the data home can be given back. The walking and the deleting
+//! are the binary's; the verdict and the report are decided here. The one
+//! rule: wormhole deletes only what it can prove is dead. Anything whose
 //! references are not recorded is reported and never removed.
 
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-/// One thing in the data home, and what is known about it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Item {
     pub path: PathBuf,
     pub bytes: u64,
     pub verdict: Verdict,
-    /// The claim that must be held while this is removed: a box's for its
-    /// home, a build's for a half-built tree. A verdict is a reading; the
-    /// claim is what makes acting on it safe.
+    /// The claim to hold while this is removed: a box's for its home, a build's
+    /// for a half-built tree.
     pub guard: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Verdict {
-    /// Proven dead: the box's process is gone, or the workspace this home
-    /// was kept for no longer exists. Safe to remove.
+    /// Proven finished with. What a bare `--delete` takes.
     Dead(String),
-    /// In use, or claimed by something still running.
+    /// In use, or claimed by something still running. Never taken.
     Live(String),
-    /// Proven that no box on this host would start from it — which is not
-    /// the same as proven unwanted, because a recipe with no box yet
-    /// references nothing that can be counted. Removed only when asked
-    /// for by name, never by a bare `--delete`.
+    /// Proven that no box on this host starts from it. Weaker than dead: taken
+    /// only with `--unreferenced`.
     Unreferenced(String),
-    /// Nothing records what references this, so nothing can prove it is
-    /// unreferenced. Reported with its size; never removed.
+    /// A recipe could not be read, so nothing proves it either way. Reported, never taken.
     Unproven(String),
 }
 
-/// What a `gc` run was asked to take.
-///
-/// One value rather than two loose booleans threaded through a report and
-/// a delete loop: the two must agree, and the way to make them agree is
-/// for there to be one of them.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Sweep {
-    /// Remove what the scan proved dead. Off by default: looking is the
-    /// safe thing, so looking is what a bare `gc` does.
+    /// Remove what the scan proved dead. Off: a bare `gc` only looks.
     pub delete: bool,
-    /// Also remove what no box on this host starts from. A wider and less
-    /// certain claim than dead, so it is asked for separately.
+    /// Also remove what no box on this host starts from.
     pub unreferenced: bool,
 }
 
 impl Verdict {
-    /// Whether this sweep takes it.
     pub fn taken_by(&self, sweep: Sweep) -> bool {
         match self {
             Verdict::Dead(_) => true,
@@ -84,14 +65,9 @@ impl Verdict {
     }
 }
 
-/// Whether a built thing — an image, a base rootfs, a fetched artifact —
-/// is still referenced by a recipe some box on this host would start from.
-///
-/// `referenced` is every digest collected from those recipes; `complete`
-/// says whether all of them could be read. One unreadable recipe may be
-/// the very one that references this, so an incomplete answer proves
-/// nothing and says which it is — the alternative is deleting a gigabyte
-/// on a gap in the evidence.
+/// For an image, a base or an artifact. `referenced` is every digest named by
+/// a recipe some box here starts from; `complete` is whether all of those
+/// recipes could be read. An incomplete answer proves nothing.
 pub fn built_verdict(
     digest: &str,
     referenced: &std::collections::BTreeSet<String>,
@@ -110,9 +86,8 @@ pub fn built_verdict(
     }
 }
 
-/// A fetched role's commit, or the approval beside it. `pinned` is every
-/// commit a role on this host is pinned to; `complete` is whether every
-/// pin could be read.
+/// For a checkout or the approval beside it. `pinned` is every commit a role
+/// here is pinned to; `complete` is whether every pin could be read.
 pub fn checkout_verdict(
     commit: &str,
     pinned: &std::collections::BTreeSet<String>,
@@ -130,8 +105,7 @@ pub fn checkout_verdict(
     }
 }
 
-/// A tree a build was still assembling. `building` is whether that
-/// build's claim is held now; with nobody holding it the build died.
+/// `building`: whether that build's claim is held now. Unheld, the build died.
 pub fn partial_verdict(building: bool, what: &str) -> Verdict {
     if building {
         Verdict::Live(format!("this {what} is being built now"))
@@ -140,17 +114,10 @@ pub fn partial_verdict(building: bool, what: &str) -> Verdict {
     }
 }
 
-/// Whether a lock file is still a claim on anything, from its file stem
-/// and the key of every kept home. A box's lock whose home is gone belongs
-/// to a box that no longer exists.
-///
-/// `rm` leaves one behind on purpose: unlinking the lock it is holding
-/// would let another start take a second, different one for the same box.
-/// So reclaiming them is this command's job, and the rule lives here with
-/// every other verdict.
-///
-/// A build claim lives in the same directory and never has a home. It is
-/// never taken: unlinked while held, the next builder locks a new file.
+/// `stem` is the lock's file stem, `kept` the key of every kept home. `rm`
+/// leaves its lock behind on purpose: unlinking a held lock would let another
+/// start take a second one for the same box. A build claim is never taken:
+/// unlinked while held, the next builder locks a new file.
 pub fn lock_verdict(stem: &str, kept: &std::collections::BTreeSet<String>) -> Verdict {
     if crate::paths::is_build_lock(stem) {
         return Verdict::Live("a build's claim, never a box's".to_owned());
@@ -158,9 +125,7 @@ pub fn lock_verdict(stem: &str, kept: &std::collections::BTreeSet<String>) -> Ve
     kept_verdict(stem, kept)
 }
 
-/// Whether a lock or a record still belongs to a box, from its file stem
-/// and the key of every kept home. The home is the box; without one there
-/// is nothing left to claim or describe.
+/// For a lock or a record: without a kept home there is no box left.
 pub fn kept_verdict(stem: &str, kept: &std::collections::BTreeSet<String>) -> Verdict {
     if kept.contains(stem) {
         Verdict::Live("the box it belongs to is still kept".to_owned())
@@ -169,8 +134,7 @@ pub fn kept_verdict(stem: &str, kept: &std::collections::BTreeSet<String>) -> Ve
     }
 }
 
-/// What a kept box's recipe says about who can still start it, as far as
-/// it could be read.
+/// Who can still start a kept box, as far as its recipe could be read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Recipe {
     /// Resumed only where it has run: a role that says so, or a box made
@@ -184,9 +148,8 @@ pub enum Recipe {
     Unread,
 }
 
-/// What a kept box's recipe says about who can still start it. `read` is
-/// its manifest when that could be read; `exists` says whether a path is
-/// still there.
+/// `read` is the box's manifest when it could be read; `exists` says whether
+/// a path is still there.
 pub fn recipe(
     record: &crate::home::Record,
     read: Option<&crate::manifest::Manifest>,
@@ -203,32 +166,23 @@ pub fn recipe(
     match read.map(|manifest| manifest.agent.resume) {
         Some(crate::manifest::Resume::Anywhere) => Recipe::Anywhere,
         Some(crate::manifest::Resume::Here) => Recipe::Here,
-        // Older than role identities, so judged the way such boxes always
-        // were: by their workspace.
+        // A record older than sources: judged by its workspace.
         None if record.source.is_none() => Recipe::Here,
         None => Recipe::Unread,
     }
 }
 
-/// What `gc` knows about one kept box.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Evidence<'a> {
-    /// The process running in it now.
+    /// Pid running in it now.
     pub running: Option<u32>,
     /// Where it last ran.
     pub workspace: &'a str,
-    /// Whether any workspace it ran in is still there.
     pub any_workspace_exists: bool,
     pub recipe: Recipe,
 }
 
-/// Whether a kept home is still wanted, from its record.
-///
-/// A box with no record is left alone: a digest cannot be inverted to find
-/// out which workspace it served, and removing it on a guess would take an
-/// agent's whole history with it. A box nothing can start is dead: its
-/// workspaces are gone and its role resumes only where it ran, or its role
-/// is gone.
+/// `None`: the box has no record. Left alone: nothing can tell which workspace it served.
 pub fn home_verdict(evidence: Option<Evidence<'_>>) -> Verdict {
     let Some(evidence) = evidence else {
         return Verdict::Unproven(
@@ -258,18 +212,13 @@ pub fn home_verdict(evidence: Option<Evidence<'_>>) -> Verdict {
     }
 }
 
-/// What a sweep takes and what it leaves, decided once.
-///
-/// The report prints this and the caller deletes from it, so the set that
-/// was described and the set that was removed are the same set by
-/// construction — the alternative is a report that can say one thing while
-/// the loop does another.
+/// The report prints this and the caller deletes from it, so what is
+/// described is what is removed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Plan<'a> {
     pub take: Vec<&'a Item>,
     pub keep: Vec<&'a Item>,
-    /// What `--unreferenced` would add, when this sweep is not taking it.
-    /// Zero when it is, so the offer is made exactly when it is an offer.
+    /// Bytes `--unreferenced` would add. Zero when this sweep already takes them.
     pub offered: u64,
 }
 
@@ -291,11 +240,7 @@ pub fn plan(items: &[Item], sweep: Sweep) -> Plan<'_> {
     }
 }
 
-/// What `wormhole gc` prints: every item, with the total that would be
-/// given back. Sizes are shown for everything, including what is kept — a
-/// pile you cannot see is a pile you cannot decide about.
-/// What a sweep would give back and what it would keep, in bytes. One
-/// body, so the report and the screen cannot show two totals.
+/// `(taken, kept)` in bytes.
 #[must_use]
 pub fn weights(plan: &Plan<'_>) -> (u64, u64) {
     let weight = |of: &[&Item]| -> u64 { of.iter().map(|item| item.bytes).sum() };
@@ -313,8 +258,7 @@ pub fn report(items: &[Item], sweep: Sweep, plan: &Plan<'_>) -> String {
             Bytes(item.bytes).to_string(),
             item.path.display().to_string(),
         ]);
-        // The reason on its own row, so the columns stay a table and a
-        // long sentence never decides how wide the size column is.
+        // The reason on its own row, so a long sentence never widens the size column.
         rows.push(vec![
             String::new(),
             String::new(),
@@ -331,9 +275,6 @@ pub fn report(items: &[Item], sweep: Sweep, plan: &Plan<'_>) -> String {
     if !sweep.delete && !plan.take.is_empty() {
         text.push_str("nothing was removed; run `wormhole gc --delete` to give it back\n");
     }
-    // Said whenever there is unreferenced weight this run is not taking:
-    // the space is the whole reason to look, and a total that silently
-    // leaves out a gigabyte of images is the report failing at its job.
     if plan.offered > 0 {
         text.push_str(&format!(
             "{} more is referenced by no box here; \
@@ -344,7 +285,6 @@ pub fn report(items: &[Item], sweep: Sweep, plan: &Plan<'_>) -> String {
     text
 }
 
-/// A size a person reads, not a number of bytes.
 pub struct Bytes(pub u64);
 
 impl fmt::Display for Bytes {
@@ -371,8 +311,7 @@ impl fmt::Display for Bytes {
 mod tests {
     use super::*;
 
-    /// The two sweeps every verdict is judged against: a bare `--delete`,
-    /// and one widened by `--unreferenced`.
+    /// A bare `--delete`, and one widened by `--unreferenced`.
     const LOOK: Sweep = Sweep {
         delete: true,
         unreferenced: false,
@@ -382,8 +321,6 @@ mod tests {
         unreferenced: true,
     };
 
-    /// Whether a sweep takes a verdict, asked through the same partition
-    /// the report and the delete loop both read.
     fn taken(verdict: &Verdict, sweep: Sweep) -> bool {
         let items = [item("/d/x", 1, verdict.clone())];
         !plan(&items, sweep).take.is_empty()
@@ -402,8 +339,6 @@ mod tests {
         })
     }
 
-    /// The gap this closes: a kept home outlives the workspace it was kept
-    /// for, and nothing ever reclaims it.
     #[test]
     fn a_home_whose_workspace_is_gone_is_dead() {
         let verdict = home_verdict(kept(false, Recipe::Here));
@@ -418,16 +353,12 @@ mod tests {
         }
     }
 
-    /// Every project it ran in may be gone; the next one started with its
-    /// role still resumes it.
     #[test]
     fn a_box_any_workspace_may_resume_is_live_without_its_workspaces() {
         let verdict = home_verdict(kept(false, Recipe::Anywhere));
         assert!(!taken(&verdict, WIDE), "{verdict:?}");
     }
 
-    /// Nothing can start a box whose role is gone: every start resolves
-    /// the role it records, and a start from another role is refused.
     #[test]
     fn a_box_whose_role_is_gone_is_dead_wherever_it_ran() {
         let verdict = home_verdict(kept(true, Recipe::Gone("/roles/alphaca".to_owned())));
@@ -476,15 +407,12 @@ mod tests {
         assert_eq!(recipe(&older, None, all), Recipe::Here);
     }
 
-    /// Its role might let any workspace resume it; unread, nothing says.
     #[test]
     fn a_box_whose_role_cannot_be_read_and_whose_workspaces_are_gone_is_unproven() {
         let verdict = home_verdict(kept(false, Recipe::Unread));
         assert!(matches!(verdict, Verdict::Unproven(_)), "{verdict:?}");
     }
 
-    /// `rm` leaves the lock it was holding behind on purpose, so this is
-    /// what eventually takes it — and only once its box is provably gone.
     #[test]
     fn a_lock_outlives_its_box_and_then_becomes_reclaimable() {
         let kept = keys(&["proj-0123456789ab"]);
@@ -503,9 +431,6 @@ mod tests {
         names.iter().map(|name| (*name).to_owned()).collect()
     }
 
-    /// A build claim shares the directory and never has a home. Unlinked
-    /// while held, a second builder locks a fresh file and both write one
-    /// `.partial`.
     #[test]
     fn a_build_claim_is_never_judged_as_a_box_that_is_gone() {
         let build = format!("build-{}", "ab".repeat(32));
@@ -514,8 +439,6 @@ mod tests {
         assert!(taken(&lock_verdict("build-0123456789ab", &keys(&[])), LOOK));
     }
 
-    /// The report prints the plan and the caller deletes from it, so the
-    /// set described and the set removed are the same set.
     #[test]
     fn the_plan_is_what_the_report_describes_and_what_the_caller_removes() {
         let items = [
@@ -539,8 +462,6 @@ mod tests {
         digests.iter().map(|d| (*d).to_owned()).collect()
     }
 
-    /// The gap this closes: every pin bump leaves a gigabyte behind and
-    /// nothing could ever prove it was safe to take.
     #[test]
     fn a_built_thing_no_box_starts_from_is_unreferenced() {
         let verdict = built_verdict("def", &referenced(&["abc"]), true, "image");
@@ -548,9 +469,6 @@ mod tests {
         assert!(verdict.reason().contains("image"), "{verdict:?}");
     }
 
-    /// Unreferenced is not unwanted: a recipe nobody has started a box
-    /// from yet references nothing that can be counted. So a bare
-    /// `--delete` leaves it and `--unreferenced` is what asks for it.
     #[test]
     fn unreferenced_is_given_back_only_when_it_is_asked_for_by_name() {
         let verdict = built_verdict("def", &referenced(&["abc"]), true, "image");
@@ -565,9 +483,6 @@ mod tests {
         assert!(!taken(&verdict, WIDE), "{verdict:?}");
     }
 
-    /// One recipe that could not be read may be the very one that
-    /// references this. An incomplete answer proves nothing, and deleting
-    /// on a gap in the evidence is what this module exists to refuse.
     #[test]
     fn nothing_is_unreferenced_while_a_recipe_could_not_be_read() {
         let verdict = built_verdict("abc", &referenced(&[]), false, "base");
@@ -575,9 +490,6 @@ mod tests {
         assert!(!taken(&verdict, WIDE), "{verdict:?}");
     }
 
-    /// A home is where an agent's history, settings and logins live. One
-    /// kept by an older wormhole records no workspace, and a digest cannot
-    /// be inverted — so it is reported, never guessed at.
     #[test]
     fn a_home_that_records_no_workspace_is_never_removed_on_a_guess() {
         let verdict = home_verdict(None);
@@ -647,16 +559,12 @@ mod tests {
         assert!(text.contains("gc --delete"), "{text}");
     }
 
-    /// Listing is the default, so nothing is given back by a command that
-    /// was only meant to look.
     #[test]
     fn the_report_does_not_offer_the_delete_hint_when_it_is_deleting() {
         let items = [item("/d/x", 1, Verdict::Dead("gone".to_owned()))];
         assert!(!said(&items, LOOK).contains("gc --delete"));
     }
 
-    /// A total that leaves a gigabyte of images out of both columns
-    /// without saying so is the report failing at the one job it has.
     #[test]
     fn the_report_says_how_much_more_the_unreferenced_flag_would_give_back() {
         let items = [item(

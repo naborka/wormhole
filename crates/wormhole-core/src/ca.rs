@@ -10,7 +10,7 @@ pub const CA_BUNDLE_IN_BOX: &str = "/etc/ssl/certs/ca-certificates.crt";
 /// bind over it breaks the install. Not on the build scratch: an artifact's `into` could name it.
 pub const CA_BUNDLE_IN_BUILD: &str = "/run/wormhole-ca.crt";
 
-/// Defaults, not overrides: a manifest that declares one of these names wins.
+/// Set only where the manifest does not declare the name itself.
 pub const READERS: [&str; 6] = [
     // Node, so the agent itself: it ships its own roots and reads no OS store.
     // This appends; `--use-openssl-ca` would replace Node's roots.
