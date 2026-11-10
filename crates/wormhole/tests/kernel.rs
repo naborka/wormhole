@@ -1,87 +1,172 @@
 //! Integration tests that need a real kernel with unprivileged user
 //! namespaces. Run on the host: `cargo test -p wormhole --features kernel-tests`
+//!
+//! Every box here is a real `wormhole box`, started from an image built
+//! out of the host's own tools.
 #![cfg(feature = "kernel-tests")]
 
 use std::collections::BTreeSet;
-use std::process::{Command, Output};
+use std::io::{BufRead, BufReader};
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Output, Stdio};
 
 mod common;
-use common::{build_in, one_image, rootfs_with_a_shell};
-use std::os::unix::fs::PermissionsExt;
+use common::{build_in, one_image, rootfs_with};
 
-fn wormhole(args: &[&str]) -> Output {
-    common::binary()
-        .args(args)
-        .output()
-        .expect("wormhole binary should spawn")
+/// What the test image holds, under `/bin`.
+const TOOLS: &[&str] = &[
+    "sh", "true", "false", "sleep", "id", "ls", "cat", "touch", "head", "uname", "unshare", "grep",
+];
+
+/// Printed by a box's script before its own output, so a test reads what
+/// the command said and not what `wormhole box` said first.
+const MARK: &str = "--box--";
+
+/// A workspace, its built image and the host around them.
+struct RealBox {
+    temp: tempfile::TempDir,
+    data: PathBuf,
 }
 
-/// Spawns `wormhole __run` with piped stdout and waits for the box to say
-/// `ready` — its command must start with `echo ready`.
-fn spawn_until_ready(args: &[&str]) -> std::process::Child {
-    use std::io::{BufRead, BufReader};
+impl RealBox {
+    /// `manifest` is appended after `[image]`: more image keys, or tables
+    /// of its own.
+    fn new(manifest: &str) -> Self {
+        let temp = tempfile::tempdir().expect("temp dir");
+        let (_, data) = built_from(temp.path(), manifest);
+        std::fs::create_dir_all(temp.path().join("host/.claude")).expect("host home");
+        RealBox { temp, data }
+    }
 
-    let mut child = common::binary()
-        .args(args)
-        .stdout(std::process::Stdio::piped())
-        .spawn()
-        .expect("wormhole binary should spawn");
-    let mut stdout = BufReader::new(child.stdout.take().expect("piped stdout"));
-    let mut ready = String::new();
-    stdout.read_line(&mut ready).expect("box should say ready");
-    assert_eq!(ready.trim(), "ready");
-    child
+    fn workspace(&self) -> PathBuf {
+        self.temp.path().join("workspace")
+    }
+
+    fn wormhole(&self, args: &[&str]) -> Command {
+        let mut command = common::binary();
+        command
+            .args(args)
+            .current_dir(self.workspace())
+            .env("XDG_DATA_HOME", &self.data)
+            .env("XDG_CONFIG_HOME", self.temp.path().join("config"))
+            .env("HOME", self.temp.path().join("host"));
+        command
+    }
+
+    /// `wormhole box <args> -- <command>`.
+    fn exec(&self, args: &[&str], command: &[&str]) -> Output {
+        self.wormhole(&["box"])
+            .args(args)
+            .arg("--")
+            .args(command)
+            .output()
+            .expect("wormhole should spawn")
+    }
+
+    fn run(&self, args: &[&str], script: &str) -> Output {
+        self.exec(args, &["/bin/sh", "-c", script])
+    }
+
+    /// Everything a successful start printed, wormhole's own lines too.
+    fn said(&self, args: &[&str], script: &str) -> String {
+        let output = self.run(args, script);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    }
+
+    /// What the script itself printed, trimmed.
+    fn out(&self, script: &str) -> String {
+        after_mark(&self.said(&[], &format!("echo {MARK}; {script}")))
+    }
+
+    fn code(&self, command: &[&str]) -> Option<i32> {
+        self.exec(&[], command).status.code()
+    }
+
+    /// Starts a box whose script begins with `echo ready`, and returns
+    /// once it has said so.
+    fn spawn(&self, args: &[&str], script: &str) -> Child {
+        let mut child = self
+            .wormhole(&["box"])
+            .args(args)
+            .args(["--", "/bin/sh", "-c", script])
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("wormhole should spawn");
+        let stdout = BufReader::new(child.stdout.take().expect("piped stdout"));
+        let ready = stdout
+            .lines()
+            .map_while(Result::ok)
+            .any(|line| line.trim() == "ready");
+        assert!(ready, "the box never said ready");
+        child
+    }
+
+    fn attach(&self, name: &str, script: &str) -> Output {
+        self.wormhole(&["attach", name, "--", "sh", "-c", script])
+            .output()
+            .expect("attach should run")
+    }
+
+    /// What a script run in a session printed, trimmed.
+    fn attached(&self, name: &str, script: &str) -> String {
+        let output = self.attach(name, &format!("echo {MARK}; {script}"));
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        after_mark(&String::from_utf8_lossy(&output.stdout))
+    }
 }
 
-fn run_stdout(args: &[&str]) -> String {
-    let output = wormhole(args);
-    assert!(
-        output.status.success(),
-        "expected success, got {:?}: {}",
-        output.status.code(),
-        String::from_utf8_lossy(&output.stderr)
-    );
-    String::from_utf8_lossy(&output.stdout).trim().to_owned()
+fn after_mark(said: &str) -> String {
+    said.split_once(&format!("{MARK}\n"))
+        .unwrap_or_else(|| panic!("the script never ran:\n{said}"))
+        .1
+        .trim()
+        .to_owned()
 }
 
-/// What a start leaves beside the box's pid: the environment a session
-/// runs under. A box with none is refused a session.
-fn write_baked_env(box_dir: &std::path::Path) {
-    let baked = wormhole_core::boxenv::to_toml(&Default::default()).expect("toml");
-    std::fs::write(wormhole_core::paths::baked_env(box_dir), baked).expect("env written");
+/// The test image's tarball and digest, made once for every test.
+fn image_tarball() -> &'static (String, String) {
+    static TARBALL: std::sync::OnceLock<(String, String)> = std::sync::OnceLock::new();
+    TARBALL.get_or_init(|| {
+        let dir = tempfile::tempdir().expect("temp dir").keep();
+        rootfs_with(&dir, TOOLS)
+    })
+}
+
+fn signal(child: &Child, signal: nix::sys::signal::Signal) {
+    let pid = nix::unistd::Pid::from_raw(i32::try_from(child.id()).expect("pid fits"));
+    nix::sys::signal::kill(pid, signal).expect("the signal should be deliverable");
 }
 
 #[test]
-fn true_exits_zero() {
-    assert_eq!(
-        wormhole(&["__run", "--", "/bin/true"]).status.code(),
-        Some(0)
-    );
+fn the_commands_exit_code_is_wormholes() {
+    let real = RealBox::new("");
+    assert_eq!(real.code(&["/bin/true"]), Some(0));
+    assert_eq!(real.code(&["/bin/false"]), Some(1));
+    assert_eq!(real.code(&["sh", "-c", "exit 7"]), Some(7));
 }
 
 #[test]
-fn false_exits_one() {
-    assert_eq!(
-        wormhole(&["__run", "--", "/bin/false"]).status.code(),
-        Some(1)
-    );
-}
-
-#[test]
-fn child_exit_code_propagates() {
-    let output = wormhole(&["__run", "--", "sh", "-c", "exit 7"]);
-    assert_eq!(output.status.code(), Some(7));
+fn a_command_that_is_not_there_exits_127() {
+    assert_eq!(RealBox::new("").code(&["/no/such/binary"]), Some(127));
+    assert_eq!(RealBox::new("").code(&["no-such-binary"]), Some(127));
 }
 
 /// PID 1 with no handler for a signal ignores it when it comes from
-/// inside its own namespace — the same kernel rule that makes `kill -9 1`
-/// do nothing in a container. The 128+signal mapping itself is covered by
-/// the pure test `signal_death_becomes_128_plus_signal`.
+/// inside its own namespace: the kernel rule that makes `kill -9 1` do
+/// nothing in a container.
 #[test]
 fn pid_one_survives_a_sigkill_from_inside_the_box() {
-    let output = wormhole(&["__run", "--", "sh", "-c", "kill -9 $$; echo alive"]);
-    assert_eq!(output.status.code(), Some(0));
-    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "alive");
+    assert_eq!(RealBox::new("").out("kill -9 $$; echo alive"), "alive");
 }
 
 /// `Ctrl-C` goes to every process in the terminal's foreground group.
@@ -89,56 +174,102 @@ fn pid_one_survives_a_sigkill_from_inside_the_box() {
 /// take the prompt back while the box still held the terminal.
 #[test]
 fn an_interrupt_does_not_kill_wormhole_while_the_box_runs() {
-    let mut child = spawn_until_ready(&["__run", "--", "sh", "-c", "echo ready; sleep 1; exit 7"]);
+    let real = RealBox::new("");
+    let mut child = real.spawn(&[], "echo ready; sleep 1; exit 7");
 
-    nix::sys::signal::kill(
-        nix::unistd::Pid::from_raw(i32::try_from(child.id()).expect("pid fits")),
-        nix::sys::signal::Signal::SIGINT,
-    )
-    .expect("interrupt should be deliverable");
+    signal(&child, nix::sys::signal::Signal::SIGINT);
 
     let status = child.wait().expect("wormhole should exit on its own");
     assert_eq!(status.code(), Some(7));
 }
 
+/// A killed launcher must not leave the agent running detached over the
+/// live workspace: the claim dies with the launcher, and a second box
+/// would open the same home behind it.
 #[test]
-fn uid_inside_the_box_is_host_identical() {
-    let inside = run_stdout(&["__run", "--", "id", "-u"]);
-    let host = nix::unistd::getuid().as_raw().to_string();
-    assert_eq!(inside, host);
+fn the_box_dies_with_its_launcher() {
+    let real = RealBox::new("");
+    // A distinctive duration, so the test finds exactly its own box.
+    let mut launcher = real.spawn(&[], "echo ready; sleep 47");
+    let alive = || {
+        let out = Command::new("pgrep")
+            .args(["-f", "sleep 47"])
+            .output()
+            .expect("pgrep runs");
+        String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .count()
+    };
+    assert!(alive() > 0, "the box's sleep never started");
+
+    signal(&launcher, nix::sys::signal::Signal::SIGKILL);
+    let _ = launcher.wait();
+
+    let gone = (0..100).any(|_| {
+        if alive() == 0 {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        false
+    });
+    assert!(gone, "the box outlived the launcher that was killed");
 }
 
 #[test]
-fn missing_command_exits_127() {
-    let output = wormhole(&["__run", "--", "/no/such/binary"]);
-    assert_eq!(output.status.code(), Some(127));
-}
+fn the_box_is_you_at_home_on_a_host_called_wormhole() {
+    let real = RealBox::new("");
+    let user = nix::unistd::User::from_uid(nix::unistd::getuid())
+        .expect("passwd lookup")
+        .expect("passwd entry");
 
-#[test]
-fn run_without_separator_is_a_usage_error() {
-    let output = wormhole(&["__run", "/bin/true"]);
-    assert_eq!(output.status.code(), Some(2));
-}
+    let told = real.out("id -u; echo $HOME; uname -n; echo $PATH");
 
-#[test]
-fn root_shows_exactly_the_plan() {
-    let listing = run_stdout(&["__run", "--", "ls", "-a", "/"]);
-    let seen: BTreeSet<&str> = listing.split_whitespace().collect();
-    let mut expected: BTreeSet<&str> =
-        [".", "..", "dev", "etc", "home", "proc", "run", "tmp"].into();
-    // The program directories are the host's own, as the host has them.
-    expected.extend(
-        wormhole_core::mount_plan::HOST_ROOT_ENTRIES
-            .iter()
-            .filter(|path| std::fs::symlink_metadata(path).is_ok())
-            .map(|path| path.trim_start_matches('/')),
+    let lines: Vec<&str> = told.lines().collect();
+    assert_eq!(lines[0], nix::unistd::getuid().as_raw().to_string());
+    assert_eq!(lines[1], format!("/home/{}", user.name));
+    assert_eq!(lines[2], "wormhole");
+    // The box's own PATH: the host's names another filesystem.
+    assert_eq!(
+        lines[3],
+        wormhole_core::mount_plan::box_path(Path::new(lines[1]))
     );
+}
+
+#[test]
+fn the_root_holds_the_image_and_the_plan_and_nothing_else() {
+    let real = RealBox::new("");
+    let mut expected: BTreeSet<String> = [".", "..", "dev", "etc", "home", "proc", "run", "tmp"]
+        .map(str::to_owned)
+        .into();
+    expected.extend(
+        std::fs::read_dir(one_image(&real.data))
+            .expect("image")
+            .map(|entry| {
+                entry
+                    .expect("entry")
+                    .file_name()
+                    .into_string()
+                    .expect("utf-8")
+            }),
+    );
+    // The way to the workspace, which is at its host path.
+    expected.extend(
+        real.workspace()
+            .components()
+            .nth(1)
+            .map(|top| top.as_os_str().to_string_lossy().into_owned()),
+    );
+
+    let listing = real.out("ls -a /");
+
+    let seen: BTreeSet<String> = listing.split_whitespace().map(str::to_owned).collect();
     assert_eq!(seen, expected);
 }
 
 #[test]
 fn etc_holds_only_the_synthetic_files() {
-    let listing = run_stdout(&["__run", "--", "ls", "-a", "/etc"]);
+    let listing = RealBox::new("").out("ls -a /etc");
     let seen: BTreeSet<&str> = listing.split_whitespace().collect();
     let expected: BTreeSet<&str> = [
         ".",
@@ -153,95 +284,66 @@ fn etc_holds_only_the_synthetic_files() {
     assert_eq!(seen, expected);
 }
 
-/// The box is on the host's network, so with no resolver named it reads
-/// the host's own — the file behind `/etc/resolv.conf`, symlink followed.
 #[test]
 fn without_dns_the_box_reads_the_hosts_resolver() {
     let host = std::fs::read_to_string("/etc/resolv.conf").expect("the host has a resolver");
-    let seen = run_stdout(&["__run", "--", "cat", "/etc/resolv.conf"]);
-    assert_eq!(seen, host.trim());
+    assert_eq!(RealBox::new("").out("cat /etc/resolv.conf"), host.trim());
 }
 
 #[test]
 fn a_named_resolver_is_the_only_one_the_box_sees() {
-    let seen = run_stdout(&["__run", "--dns", "1.1.1.1", "--", "cat", "/etc/resolv.conf"]);
-    assert_eq!(seen, "nameserver 1.1.1.1");
+    let real = RealBox::new("[access]\ndns = \"1.1.1.1\"\n");
+    assert_eq!(real.out("cat /etc/resolv.conf"), "nameserver 1.1.1.1");
 }
 
 #[test]
-fn workspace_is_visible_at_the_host_identical_path() {
-    let cwd = std::env::current_dir().expect("test cwd");
-    let manifest = cwd.join("Cargo.toml");
-    let inside = run_stdout(&[
-        "__run",
-        "--",
-        "sh",
-        "-c",
-        &format!("test -f {} && pwd", manifest.display()),
-    ]);
-    assert_eq!(inside, cwd.display().to_string());
-}
+fn the_workspace_is_at_its_host_path_and_what_the_box_writes_there_is_yours() {
+    use std::os::unix::fs::MetadataExt;
+    let real = RealBox::new("");
 
-#[test]
-fn usr_is_read_only() {
-    let output = wormhole(&["__run", "--", "touch", "/usr/wormhole-probe"]);
-    assert!(!output.status.success());
-    assert!(!std::path::Path::new("/usr/wormhole-probe").exists());
-}
+    let inside = real.out("test -f wormhole.toml && echo boxed > probe && pwd");
 
-#[test]
-fn host_etc_is_not_visible() {
-    let output = wormhole(&["__run", "--", "test", "-e", "/etc/fstab"]);
-    assert_eq!(output.status.code(), Some(1));
-}
-
-#[test]
-fn proc_shows_only_this_box() {
-    let listing = run_stdout(&["__run", "--", "ls", "/proc"]);
-    let pids: BTreeSet<&str> = listing
-        .split_whitespace()
-        .filter(|entry| entry.chars().all(|c| c.is_ascii_digit()))
-        .collect();
-    assert_eq!(pids, ["1"].into(), "expected only PID 1, got {listing}");
-}
-
-#[test]
-fn the_command_is_pid_one() {
-    assert_eq!(run_stdout(&["__run", "--", "sh", "-c", "echo $$"]), "1");
-}
-
-#[test]
-fn host_processes_are_invisible() {
-    let host_pid = std::process::id().to_string();
-    let output = wormhole(&[
-        "__run",
-        "--",
-        "sh",
-        "-c",
-        &format!("test ! -e /proc/{host_pid}"),
-    ]);
-    assert!(output.status.success(), "host pid {host_pid} leaked");
-}
-
-#[test]
-fn the_fixed_device_nodes_are_usable() {
-    let output = wormhole(&[
-        "__run",
-        "--",
-        "sh",
-        "-c",
-        "echo x > /dev/null && head -c 4 /dev/urandom > /dev/null",
-    ]);
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
+    assert_eq!(inside, real.workspace().display().to_string());
+    let probe = real.workspace().join("probe");
+    assert_eq!(
+        std::fs::read_to_string(&probe).expect("readable"),
+        "boxed\n"
+    );
+    assert_eq!(
+        std::fs::metadata(&probe).expect("there").uid(),
+        nix::unistd::getuid().as_raw()
     );
 }
 
 #[test]
-fn dev_holds_only_the_planned_nodes() {
-    let listing = run_stdout(&["__run", "--", "ls", "-a", "/dev"]);
+fn the_box_sees_only_its_own_processes_and_its_command_is_pid_one() {
+    let real = RealBox::new("");
+    let host_pid = std::process::id();
+
+    let told = real.out(&format!(
+        "echo $$; test ! -e /proc/{host_pid} && echo hidden; ls /proc"
+    ));
+
+    let mut lines = told.lines();
+    assert_eq!(lines.next(), Some("1"));
+    assert_eq!(lines.next(), Some("hidden"), "host pid {host_pid} leaked");
+    let pids: BTreeSet<&str> = lines
+        .flat_map(str::split_whitespace)
+        .filter(|entry| entry.chars().all(|c| c.is_ascii_digit()))
+        .collect();
+    // PID 1 and the `ls` it forked.
+    assert!(pids.len() <= 2 && pids.contains("1"), "{told}");
+}
+
+#[test]
+fn dev_holds_only_the_planned_nodes_and_they_work() {
+    let real = RealBox::new("");
+
+    let listing = real.out(
+        "echo x > /dev/null && head -c 4 /dev/urandom > /dev/null && \
+         ls /dev/pts > /dev/null && test -c /dev/ptmx && ls -a /dev",
+    );
+
     let seen: BTreeSet<&str> = listing.split_whitespace().collect();
     let expected: BTreeSet<&str> = [
         ".", "..", "full", "null", "pts", "ptmx", "random", "shm", "tty", "urandom", "zero",
@@ -250,124 +352,49 @@ fn dev_holds_only_the_planned_nodes() {
     assert_eq!(seen, expected);
 }
 
-/// The box has its own `devpts`, so tools that open pseudo-terminals work
-/// and never see the host's.
 #[test]
-fn a_pseudo_terminal_can_be_opened_through_ptmx() {
-    let listing = run_stdout(&[
-        "__run",
-        "--",
-        "sh",
-        "-c",
-        "ls /dev/pts && test -c /dev/ptmx && echo ok",
-    ]);
-    assert!(listing.ends_with("ok"), "{listing}");
-}
+fn the_home_is_kept_between_starts_and_tmp_is_not() {
+    let real = RealBox::new("");
+    real.said(&[], "touch /tmp/probe \"$HOME/probe\"");
 
-#[test]
-fn a_file_written_in_the_box_lands_on_the_host_with_our_uid() {
-    use std::os::unix::fs::MetadataExt;
+    let told = real.out("test -e \"$HOME/probe\" && echo kept; test -e /tmp/probe || echo gone");
 
-    let workspace = std::env::current_dir().expect("test cwd");
-    let marker = workspace.join("wormhole-write-probe");
-    let _ = std::fs::remove_file(&marker);
-
-    let output = wormhole(&[
-        "__run",
-        "--",
-        "sh",
-        "-c",
-        "echo boxed > wormhole-write-probe",
-    ]);
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-
-    let metadata = std::fs::metadata(&marker).expect("host-side file at the identical path");
-    assert_eq!(metadata.uid(), nix::unistd::getuid().as_raw());
-    assert_eq!(
-        std::fs::read_to_string(&marker).expect("readable"),
-        "boxed\n"
-    );
-    std::fs::remove_file(&marker).expect("cleanup");
-}
-
-#[test]
-fn home_is_set_to_the_box_home() {
-    let user = nix::unistd::User::from_uid(nix::unistd::getuid())
-        .expect("passwd lookup")
-        .expect("passwd entry");
-    let inside = run_stdout(&["__run", "--", "sh", "-c", "echo $HOME"]);
-    assert_eq!(inside, format!("/home/{}", user.name));
-}
-
-/// The host's `PATH` describes the host's filesystem, not the box's. Arch
-/// has no `/bin`, Alpine keeps busybox there, so an inherited `PATH` finds
-/// neither `mkdir` nor `apk`.
-#[test]
-fn path_is_the_box_own_not_the_host() {
-    let inside = run_stdout(&["__run", "--", "sh", "-c", "echo $PATH"]);
-    assert!(
-        inside.ends_with(wormhole_core::mount_plan::BOX_PATH),
-        "{inside}"
-    );
-    assert!(inside.contains("/.local/bin:"), "{inside}");
-}
-
-#[test]
-fn hostname_is_wormhole() {
-    assert_eq!(run_stdout(&["__run", "--", "uname", "-n"]), "wormhole");
-}
-
-#[test]
-fn tmp_and_home_are_writable() {
-    let output = wormhole(&[
-        "__run",
-        "--",
-        "sh",
-        "-c",
-        "touch /tmp/probe && touch \"$HOME/probe\"",
-    ]);
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    assert_eq!(told, "kept\ngone");
 }
 
 #[test]
 fn a_granted_path_is_readable_and_writable_in_the_box() {
-    let dir = tempfile::tempdir().expect("temp dir");
-    let path = dir.path().to_str().expect("utf-8 temp path");
-    std::fs::write(dir.path().join("in"), "granted\n").expect("write");
+    let granted = tempfile::tempdir().expect("temp dir");
+    let path = granted.path().to_str().expect("utf-8 temp path");
+    std::fs::write(granted.path().join("in"), "granted\n").expect("write");
+    let real = RealBox::new(&format!("[access]\ngrants = [\"{path}\"]\n"));
 
-    let seen = run_stdout(&[
-        "__run",
-        "--grant",
-        path,
-        "--",
-        "sh",
-        "-c",
-        &format!("cat {path}/in && touch {path}/out"),
-    ]);
+    let seen = real.out(&format!("cat {path}/in && touch {path}/out"));
 
     assert_eq!(seen, "granted");
-    assert!(dir.path().join("out").exists(), "write did not reach host");
+    assert!(
+        granted.path().join("out").exists(),
+        "write did not reach host"
+    );
 }
 
 #[test]
 fn an_ungranted_host_path_stays_invisible() {
-    let dir = tempfile::tempdir().expect("temp dir");
-    let path = dir.path().to_str().expect("utf-8 temp path");
-    let output = wormhole(&["__run", "--", "test", "-e", path]);
-    assert_eq!(output.status.code(), Some(1));
+    let hidden = tempfile::tempdir().expect("temp dir");
+    let path = hidden.path().to_str().expect("utf-8 temp path");
+    std::fs::write(hidden.path().join("secret"), "x").expect("write");
+
+    let told = RealBox::new("").out(&format!("test -e {path}/secret || echo invisible"));
+
+    assert_eq!(told, "invisible");
 }
 
 #[test]
 fn a_relative_grant_is_refused() {
-    let output = wormhole(&["__run", "--grant", "relative/path", "--", "/bin/true"]);
+    let real = RealBox::new("[access]\ngrants = [\"relative/path\"]\n");
+
+    let output = real.exec(&[], &["/bin/true"]);
+
     assert!(!output.status.success());
     assert!(
         String::from_utf8_lossy(&output.stderr).contains("grant must be an absolute path"),
@@ -376,63 +403,11 @@ fn a_relative_grant_is_refused() {
     );
 }
 
-/// The box's PID 1 dies with the `wormhole` that launched it. Without
-/// this, killing the launcher — closing the terminal, an OOM kill —
-/// leaves the agent running detached over the live workspace, and the
-/// `flock` that says "one process per box" dies with the launcher too, so
-/// a second `wormhole box` would open the same home behind it.
-#[test]
-fn the_box_dies_with_its_launcher() {
-    let mut launcher = spawn_until_ready(&[
-        "__run",
-        "--",
-        "sh",
-        "-c",
-        // A distinctive marker so the test finds exactly its own box.
-        "echo ready; sleep 47",
-    ]);
-
-    let alive = || {
-        let out = Command::new("pgrep")
-            .args(["-f", "sleep 47"])
-            .output()
-            .expect("pgrep runs");
-        String::from_utf8_lossy(&out.stdout)
-            .lines()
-            .filter(|line| !line.trim().is_empty())
-            .count()
-    };
-    assert!(alive() > 0, "the box's sleep never started");
-
-    nix::sys::signal::kill(
-        nix::unistd::Pid::from_raw(i32::try_from(launcher.id()).expect("pid fits")),
-        nix::sys::signal::Signal::SIGKILL,
-    )
-    .expect("kill the launcher");
-    let _ = launcher.wait();
-
-    // The parent-death signal lands promptly, but not instantly.
-    let gone = (0..100).any(|_| {
-        if alive() == 0 {
-            return true;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(20));
-        false
-    });
-    assert!(gone, "the box outlived the launcher that was killed");
-}
-
-/// A nested user namespace resets the capability bounding set to full, so
-/// an agent that could make one would undo the empty set the box dropped
-/// to and reach the whole admin-only kernel surface. The seccomp filter
-/// denies the two syscalls that make one — this is the box's answer to the
-/// one row CONCEPT.md §1 admits it cannot otherwise fill.
+/// A nested user namespace starts with every capability again, so an
+/// agent that could make one would undo the empty set the box dropped to.
 #[test]
 fn a_box_cannot_open_a_nested_user_namespace() {
-    // `unshare(CLONE_NEWUSER)` from inside the box: `unshare -Ur true`
-    // succeeds on the host and must fail in here, because the filter
-    // returns ENOSYS for the syscall.
-    let output = wormhole(&["__run", "--", "unshare", "-Ur", "true"]);
+    let output = RealBox::new("").exec(&[], &["unshare", "-Ur", "true"]);
     assert!(
         !output.status.success(),
         "the box opened a nested user namespace: {}",
@@ -440,130 +415,49 @@ fn a_box_cannot_open_a_nested_user_namespace() {
     );
 }
 
-/// Ordinary process creation sets no namespace flag, so the clone filter
-/// must leave it alone — a box that could not fork could not run an agent.
 #[test]
 fn a_box_can_still_fork_and_run_ordinary_programs() {
-    let seen = run_stdout(&[
-        "__run",
-        "--",
-        "sh",
-        "-c",
-        "for i in 1 2 3; do echo line $i; done",
-    ]);
+    let seen = RealBox::new("").out("for i in 1 2 3; do echo line $i; done");
     assert_eq!(seen, "line 1\nline 2\nline 3");
 }
 
-/// The box `attach` is asked for. A box is named by its id everywhere in
-/// the CLI, so that is what the hand-laid entry carries.
-const BOX_ID: &str = "0123456789ab";
+#[test]
+fn a_box_holds_no_capability_and_cannot_regain_one() {
+    let told = RealBox::new("").out("grep -E 'CapBnd|NoNewPrivs' /proc/self/status");
+    assert!(told.contains("CapBnd:\t0000000000000000"), "{told}");
+    assert!(told.contains("NoNewPrivs:\t1"), "{told}");
+}
 
-/// `attach` joins a running box's namespaces by its box id and runs a
-/// command inside: same hostname, same isolated pid view. The registry
-/// entry is laid out by hand around a bare `__run --pidfile`, which is
-/// exactly what `wormhole box` writes for real.
 #[test]
 fn attach_joins_a_running_box() {
-    let temp = tempfile::tempdir().expect("temp dir");
-    let mut running = spawn_until_ready(&[
-        "__run",
-        "--pidfile",
-        &temp.path().join("init.pid").display().to_string(),
-        "--",
-        "sh",
-        "-c",
-        "echo ready; sleep 5",
-    ]);
+    let real = RealBox::new("");
+    let mut running = real.spawn(&["--as", "probe"], "echo ready; sleep 5");
 
-    let box_dir = temp
-        .path()
-        .join("wormhole/boxes")
-        .join(running.id().to_string());
-    std::fs::create_dir_all(&box_dir).expect("box dir");
-    std::fs::copy(temp.path().join("init.pid"), box_dir.join("init.pid")).expect("init.pid");
-    write_baked_env(&box_dir);
-    let entry = wormhole_core::registry::Entry {
-        box_id: BOX_ID.to_owned(),
-        key: None,
-        pid: running.id(),
-        workspace: std::env::current_dir().expect("cwd"),
-        image: "/i".to_owned(),
-        agent: None,
-        name: None,
-        alias: None,
-        started_unix: 1,
-    };
-    std::fs::write(
-        box_dir.join("box.toml"),
-        wormhole_core::registry::to_toml(&entry).expect("toml"),
-    )
-    .expect("entry written");
+    let told = real.attached("probe", "uname -n; echo $$");
 
-    let attached = common::binary()
-        .args(["attach", BOX_ID, "--", "sh", "-c", "uname -n"])
-        .env("XDG_DATA_HOME", temp.path())
-        .output()
-        .expect("attach should run");
+    let mut lines = told.lines();
+    assert_eq!(lines.next(), Some("wormhole"));
+    // Inside the box's pid namespace, where the host's pids mean nothing.
     assert!(
-        attached.status.success(),
-        "{}",
-        String::from_utf8_lossy(&attached.stderr)
+        lines
+            .next()
+            .expect("a pid")
+            .parse::<u32>()
+            .expect("a number")
+            < 100
     );
-    assert_eq!(String::from_utf8_lossy(&attached.stdout).trim(), "wormhole");
     running.wait().expect("box should exit");
 }
 
-/// An attach session is the ordinary way back to the agent, so it must be
-/// the same box the first session got: an empty capability bounding set,
-/// no-new-privs, and — proven by the same nested-namespace denial the
-/// first session has — the seccomp filter. Before this, an attached
-/// session ran with every capability and no filter.
+/// A session is the ordinary way back into a box, so it gets what the
+/// first one got: no capability, no-new-privs, the seccomp filter, and
+/// the box's own environment.
 #[test]
 fn an_attached_session_is_narrowed_like_the_box_itself() {
-    let temp = tempfile::tempdir().expect("temp dir");
-    let mut running = spawn_until_ready(&[
-        "__run",
-        "--pidfile",
-        &temp.path().join("init.pid").display().to_string(),
-        "--",
-        "sh",
-        "-c",
-        "echo ready; sleep 5",
-    ]);
+    let real = RealBox::new("");
+    let mut running = real.spawn(&["--as", "probe"], "echo ready; sleep 5");
 
-    let box_dir = temp
-        .path()
-        .join("wormhole/boxes")
-        .join(running.id().to_string());
-    std::fs::create_dir_all(&box_dir).expect("box dir");
-    std::fs::copy(temp.path().join("init.pid"), box_dir.join("init.pid")).expect("init.pid");
-    write_baked_env(&box_dir);
-    let entry = wormhole_core::registry::Entry {
-        box_id: BOX_ID.to_owned(),
-        key: None,
-        pid: running.id(),
-        workspace: std::env::current_dir().expect("cwd"),
-        image: "/i".to_owned(),
-        agent: None,
-        name: None,
-        alias: None,
-        started_unix: 1,
-    };
-    std::fs::write(
-        box_dir.join("box.toml"),
-        wormhole_core::registry::to_toml(&entry).expect("toml"),
-    )
-    .expect("entry written");
-
-    let attach = |command: &str| {
-        common::binary()
-            .args(["attach", BOX_ID, "--", "sh", "-c", command])
-            .env("XDG_DATA_HOME", temp.path())
-            .output()
-            .expect("attach should run")
-    };
-
-    let status = attach("grep -E 'CapBnd|NoNewPrivs' /proc/self/status");
+    let status = real.attach("probe", "grep -E 'CapBnd|NoNewPrivs' /proc/self/status");
     let text = String::from_utf8_lossy(&status.stdout);
     assert!(
         text.contains("CapBnd:\t0000000000000000"),
@@ -571,31 +465,35 @@ fn an_attached_session_is_narrowed_like_the_box_itself() {
     );
     assert!(text.contains("NoNewPrivs:\t1"), "{text}");
 
-    // The seccomp filter is on the session too: no nested user namespace.
-    let nested = attach("unshare -Ur true");
+    let nested = real.attach("probe", "unshare -Ur true");
     assert!(
         !nested.status.success(),
         "an attached session opened a nested user namespace"
     );
 
-    running.wait().expect("box should exit");
-}
+    let env = real
+        .wormhole(&[
+            "attach",
+            "probe",
+            "--",
+            "sh",
+            "-c",
+            "echo \"[$HOST_ONLY] $HOME\"",
+        ])
+        .env("HOST_ONLY", "secret")
+        .output()
+        .expect("attach should run");
+    let told = String::from_utf8_lossy(&env.stdout);
+    assert!(told.starts_with("[] /home/"), "{told}");
 
-/// Only `wormhole box` keeps a home per workspace (N5). Bare `__run` is the
-/// boundary on its own, and everything it makes stays throwaway.
-#[test]
-fn bare_run_home_is_throwaway() {
-    let first = wormhole(&["__run", "--", "sh", "-c", "touch \"$HOME/marker\""]);
-    assert!(first.status.success());
-    let second = wormhole(&["__run", "--", "sh", "-c", "test ! -e \"$HOME/marker\""]);
-    assert!(second.status.success());
+    running.wait().expect("box should exit");
 }
 
 /// Builds an image from a recipe body and returns what the build said and
 /// the data home it built into. The tests below differ only in that body
 /// and in what they assert about it.
 fn built_from(temp: &std::path::Path, image_body: &str) -> (String, std::path::PathBuf) {
-    let (url, digest) = rootfs_with_a_shell(temp);
+    let (url, digest) = image_tarball();
     let workspace = temp.join("workspace");
     let data_home = temp.join("data");
     std::fs::create_dir_all(&workspace).expect("workspace");
@@ -700,45 +598,6 @@ fn the_build_box_is_pointed_at_the_host_bundle_it_was_given() {
     );
 }
 
-/// A workspace, its built image and the host around them, for the tests
-/// that start a real `wormhole box`.
-struct RealBox {
-    temp: tempfile::TempDir,
-    data: std::path::PathBuf,
-}
-
-impl RealBox {
-    fn new(manifest: &str) -> Self {
-        let temp = tempfile::tempdir().expect("temp dir");
-        let (_, data) = built_from(temp.path(), manifest);
-        std::fs::create_dir_all(temp.path().join("host/.claude")).expect("host home");
-        RealBox { temp, data }
-    }
-
-    fn run(&self, args: &[&str], script: &str) -> Output {
-        common::binary()
-            .arg("box")
-            .args(args)
-            .args(["--", "/bin/sh", "-c", script])
-            .current_dir(self.temp.path().join("workspace"))
-            .env("XDG_DATA_HOME", &self.data)
-            .env("XDG_CONFIG_HOME", self.temp.path().join("config"))
-            .env("HOME", self.temp.path().join("host"))
-            .output()
-            .expect("wormhole should spawn")
-    }
-
-    fn said(&self, args: &[&str], script: &str) -> String {
-        let output = self.run(args, script);
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        String::from_utf8_lossy(&output.stdout).into_owned()
-    }
-}
-
 const WRITES_THE_ROOT: &str = "( : > /bin/mark ) 2>/dev/null && echo written || echo held";
 
 #[test]
@@ -814,12 +673,8 @@ fn a_shared_login_is_the_host_file_in_the_box() {
 fn a_box_holds_no_environment_but_the_declared() {
     let real = RealBox::new("");
 
-    let output = common::binary()
-        .args(["box", "--", "/bin/sh", "-c", "echo \"leak=[$HOST_ONLY]\""])
-        .current_dir(real.temp.path().join("workspace"))
-        .env("XDG_DATA_HOME", &real.data)
-        .env("XDG_CONFIG_HOME", real.temp.path().join("config"))
-        .env("HOME", real.temp.path().join("host"))
+    let output = real
+        .wormhole(&["box", "--", "/bin/sh", "-c", "echo \"leak=[$HOST_ONLY]\""])
         .env("HOST_ONLY", "secret")
         .output()
         .expect("wormhole should spawn");

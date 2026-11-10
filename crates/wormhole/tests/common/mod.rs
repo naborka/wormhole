@@ -251,18 +251,38 @@ pub fn rootfs_tarball(dir: &Path) -> (String, String) {
     tarball_of(dir, &content)
 }
 
-/// A rootfs holding a working `/bin/sh` and the libraries it needs, so a
-/// build box started from it can actually run a script.
+/// A rootfs holding the host's own copies of `tools` under `/bin`, with
+/// the libraries they need: enough for a box to run a script.
 ///
 /// The libraries come from `ldd`, not from a list: the host may be glibc
 /// or musl and the test must not care which.
-pub fn rootfs_with_a_shell(dir: &Path) -> (String, String) {
+pub fn rootfs_with(dir: &Path, tools: &[&str]) -> (String, String) {
     let content = dir.join("content");
     std::fs::create_dir_all(content.join("bin")).expect("rootfs layout");
-    std::fs::copy("/bin/sh", content.join("bin/sh")).expect("a shell to put in it");
+    for tool in tools {
+        let host = on_path(tool);
+        // Copied through any link, under the tool's own name: a
+        // multi-call binary answers to the name it is run as.
+        std::fs::copy(&host, content.join("bin").join(tool)).expect("a tool to put in it");
+        install_libraries(&host, &content);
+    }
+    tarball_of(dir, &content)
+}
 
+pub fn rootfs_with_a_shell(dir: &Path) -> (String, String) {
+    rootfs_with(dir, &["sh"])
+}
+
+fn on_path(tool: &str) -> std::path::PathBuf {
+    std::env::split_paths(&std::env::var_os("PATH").expect("a PATH"))
+        .map(|dir| dir.join(tool))
+        .find(|candidate| candidate.is_file())
+        .unwrap_or_else(|| panic!("the host has no {tool} for the test image"))
+}
+
+fn install_libraries(binary: &Path, content: &Path) {
     let ldd = Command::new("ldd")
-        .arg("/bin/sh")
+        .arg(binary)
         .output()
         .expect("ldd should run");
     for line in String::from_utf8_lossy(&ldd.stdout).lines() {
@@ -286,7 +306,6 @@ pub fn rootfs_with_a_shell(dir: &Path) -> (String, String) {
             std::fs::copy(library, &target).expect("library");
         }
     }
-    tarball_of(dir, &content)
 }
 
 /// `wormhole build` in `workspace`, against a data home of its own.

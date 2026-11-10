@@ -1,6 +1,5 @@
-//! Default-deny mount planning. Takes already-resolved paths (symlink
-//! resolution happens behind the `PathResolver` port) and never touches
-//! the filesystem.
+//! Default-deny mount planning. Takes already-resolved paths and never
+//! touches the filesystem.
 
 use core::fmt;
 use std::collections::BTreeSet;
@@ -66,10 +65,9 @@ impl Grant {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum MountOp {
-    /// An empty tmpfs as the root, for a bare `__run`, filled with the
-    /// host's program directories.
+    /// An empty tmpfs as the root: what a read-only image is lent into.
     TmpfsRoot,
     Tmpfs {
         target: PathBuf,
@@ -299,39 +297,6 @@ fn resolv_op(resolver: &Resolver) -> MountOp {
     }
 }
 
-/// The top-level directories of the host a bare `__run` borrows to have
-/// programs to run, when the host has them.
-pub const HOST_ROOT_ENTRIES: [&str; 7] = [
-    "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32", "/usr",
-];
-
-/// What one of [`HOST_ROOT_ENTRIES`] is on this host.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum HostEntry {
-    /// A real directory, lent read-only at the same path.
-    Dir(PathBuf),
-    /// A symlink, made again in the box with the same target.
-    Link { link: PathBuf, to: PathBuf },
-}
-
-/// The host's own layout, read-only: a usr-merged host lends `/usr` and
-/// its links, Alpine lends each real directory.
-fn borrowed_host_root(host: &[HostEntry]) -> Vec<MountOp> {
-    host.iter()
-        .map(|entry| match entry {
-            HostEntry::Dir(dir) => MountOp::Bind {
-                source: dir.clone(),
-                target: dir.clone(),
-                rw: false,
-            },
-            HostEntry::Link { link, to } => MountOp::Symlink {
-                link: link.clone(),
-                to: to.clone(),
-            },
-        })
-        .collect()
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PlanError {
     WorkspaceNotAbsolute(PathBuf),
@@ -395,9 +360,6 @@ pub enum Root<'a> {
     /// Because nothing is copied, the image is shared by every box using
     /// it, and read-only is what makes that safe rather than merely fast.
     ImageReadOnly(&'a Path),
-    /// The root for a bare `__run`: the host's program directories,
-    /// read-only, over a tmpfs root. What the kernel tests run behind.
-    Host(&'a [HostEntry]),
 }
 
 /// Where the box's home lands, decided beside the passwd entry and the
@@ -438,10 +400,6 @@ pub fn compute(
                     mode: 0o755,
                 });
             }
-        }
-        Root::Host(host) => {
-            ops.push(MountOp::TmpfsRoot);
-            ops.extend(borrowed_host_root(host));
         }
     }
     ops.extend(device_ops());
@@ -653,6 +611,8 @@ mod tests {
         Resolver::Host(PathBuf::from("/run/systemd/resolve/stub-resolv.conf"))
     }
 
+    const IMAGE: &str = "/data/images/abc";
+
     fn plan(grants: &[Grant]) -> Result<Vec<MountOp>, PlanError> {
         plan_with(grants, &host_resolver())
     }
@@ -661,7 +621,7 @@ mod tests {
         compute(
             Path::new("/home/nabor/proj"),
             Path::new("/home/nabor/.local/share/wormhole/workspaces/abc/home"),
-            Root::Host(&[]),
+            Root::Image(Path::new(IMAGE)),
             &user(),
             grants,
             resolver,
@@ -1075,7 +1035,7 @@ mod tests {
             Grant::direct("/opt/data", false),
         ];
         let ops = plan(&grants).unwrap();
-        assert!(matches!(ops[0], MountOp::TmpfsRoot));
+        assert_eq!(binds(&ops)[0], (Path::new(IMAGE), Path::new("/"), true));
         let targets: Vec<&Path> = binds(&ops).into_iter().map(|(_, t, _)| t).collect();
         let parent = targets
             .iter()
@@ -1246,63 +1206,6 @@ mod tests {
             })
             .collect();
         assert_eq!(proc, vec![Path::new("/proc")]);
-    }
-
-    /// A usr-merged host — Arch, Fedora, Debian 12 — keeps everything under
-    /// `/usr` and links the rest into it. The box gets the same links.
-    #[test]
-    fn a_merged_host_lends_its_usr_and_the_links_into_it() {
-        let host = [
-            HostEntry::Link {
-                link: PathBuf::from("/bin"),
-                to: PathBuf::from("usr/bin"),
-            },
-            HostEntry::Link {
-                link: PathBuf::from("/lib64"),
-                to: PathBuf::from("usr/lib"),
-            },
-            HostEntry::Dir(PathBuf::from("/usr")),
-        ];
-        assert_eq!(
-            borrowed_host_root(&host),
-            vec![
-                MountOp::Symlink {
-                    link: PathBuf::from("/bin"),
-                    to: PathBuf::from("usr/bin"),
-                },
-                MountOp::Symlink {
-                    link: PathBuf::from("/lib64"),
-                    to: PathBuf::from("usr/lib"),
-                },
-                MountOp::Bind {
-                    source: PathBuf::from("/usr"),
-                    target: PathBuf::from("/usr"),
-                    rw: false,
-                },
-            ]
-        );
-    }
-
-    /// Alpine, and any host not merged into `/usr`, keeps real directories
-    /// at the top. Linking `/bin` into `/usr` there leaves no shell at all,
-    /// which is how the whole kernel suite failed on such a host.
-    #[test]
-    fn a_host_with_real_top_level_directories_lends_each_read_only() {
-        let host = [
-            HostEntry::Dir(PathBuf::from("/bin")),
-            HostEntry::Dir(PathBuf::from("/lib")),
-            HostEntry::Dir(PathBuf::from("/usr")),
-        ];
-        let ops = borrowed_host_root(&host);
-        assert_eq!(
-            binds(&ops),
-            vec![
-                (Path::new("/bin"), Path::new("/bin"), false),
-                (Path::new("/lib"), Path::new("/lib"), false),
-                (Path::new("/usr"), Path::new("/usr"), false),
-            ]
-        );
-        assert!(!ops.iter().any(|op| matches!(op, MountOp::Symlink { .. })));
     }
 
     #[test]
@@ -1478,7 +1381,7 @@ mod tests {
         let err = compute(
             Path::new("proj"),
             Path::new("/data/home"),
-            Root::Host(&[]),
+            Root::Image(Path::new(IMAGE)),
             &user(),
             &[],
             &host_resolver(),
@@ -1492,7 +1395,7 @@ mod tests {
         let err = compute(
             Path::new("/proj"),
             Path::new("home"),
-            Root::Host(&[]),
+            Root::Image(Path::new(IMAGE)),
             &user(),
             &[],
             &host_resolver(),

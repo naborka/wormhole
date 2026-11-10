@@ -16,10 +16,14 @@ use nix::fcntl::Flock;
 
 use crate::confined::Confined;
 use wormhole_core::{
-    boxenv, doctor, gc, help, home, launch, limits_cgroup, manifest, paths, registry, run, tui,
+    boxenv, doctor, gc, help, home, launch, manifest, paths, registry, run, spec, tui,
 };
 
 const MANIFEST: &str = "wormhole.toml";
+
+/// What `env` and `docker run` exit with when the tool failed, not the
+/// command.
+const TOOL_FAILED: i32 = 125;
 
 /// The instructions every box hands its agent, whatever the role. Baked
 /// into the binary so every workspace gets them without carrying a copy.
@@ -59,19 +63,7 @@ fn main() {
         Some("attach") => attach(&args[1..]),
         Some("secret") => secret_cmd(&args[1..]),
         None => tui(),
-        // The boundary on its own, with no manifest: what the kernel tests
-        // drive. Its flags are the `__boxed` round trip's, not anybody's.
-        Some("__run") => match run::parse_args(&args[1..]) {
-            Ok(run_args) => std::process::exit(boundary::run(
-                &run_args,
-                None,
-                None,
-                &limits_cgroup::Limits::default(),
-            )),
-            Err(e) => usage(&e.to_string()),
-        },
         Some("__boxed") => boundary::boxed_child(&args[1..]),
-        Some("__build") => boundary::boxed_build(&args[1..]),
         Some("__probe") => probes::child_probe(),
         _ => usage("unknown command"),
     }
@@ -175,7 +167,7 @@ fn ensure_image(manifest: &manifest::Manifest, data_home: &Path) -> PathBuf {
             .inspect(|bundle| {
                 println!("the build trusts host CA bundle {bundle}");
             });
-        if let Err(e) = boundary::build_in(&partial, &script, manifest.access.dns, &artifacts, ca) {
+        if let Err(e) = boundary::build(&partial, &script, manifest.access.dns, &artifacts, ca) {
             image::discard(&partial);
             fail(&e);
         }
@@ -454,23 +446,17 @@ fn run_box(args: &[String]) -> ! {
         },
     )
     .unwrap_or_else(|e| fail(&e));
-    if manifest.access.dns.is_none() && !Path::new("/etc/resolv.conf").exists() {
-        fail("the host has no /etc/resolv.conf; set [access] dns");
-    }
-
-    // A read-only root needs no copy at all — that is the whole of what it
-    // buys. The image is shared by every box using it, and read-only is
-    // what makes sharing safe rather than merely fast.
+    // A read-only root is the image itself, shared by every box using it;
+    // read-only is what makes that safe.
     let root = match manifest.runtime.rootfs {
         run::RootMode::Readonly => image.clone(),
-        run::RootMode::Copy => {
-            let copy = box_dir.join("root");
-            image::copy(&image, &copy).unwrap_or_else(|e| fail(&e));
-            copy
-        }
+        run::RootMode::Copy => box_dir.join("root"),
     };
-
-    let run_args = run::RunArgs {
+    let start = spec::Start {
+        image: root.clone(),
+        root: manifest.runtime.rootfs,
+        home,
+        workspace,
         grants: manifest
             .access
             .grants
@@ -479,28 +465,30 @@ fn run_box(args: &[String]) -> ! {
             .collect::<Result<_, _>>()
             .unwrap_or_else(|e| fail(&e)),
         shared_credentials,
-        dns: manifest.access.dns,
-        image: Some(root.display().to_string()),
-        pidfile: Some(box_dir.join("init.pid").display().to_string()),
         ca: seed::host_ca(&manifest)
             .unwrap_or_else(|e| fail(&e))
             .inspect(|bundle| println!("trusting host CA bundle {bundle}")),
-        artifacts: Vec::new(),
-        root: manifest.runtime.rootfs,
+        dns: manifest.access.dns,
+        env: boxenv::to_env(&baked),
         command,
+        pidfile: box_dir.join("init.pid"),
     };
+    // Planned before the root is copied: a start the plan refuses has
+    // cost nothing yet.
+    let planned = boundary::plan(&start).unwrap_or_else(|e| fail(&e));
+    if manifest.runtime.rootfs == run::RootMode::Copy {
+        image::copy(&image, &root).unwrap_or_else(|e| fail(&e));
+    }
     // What the box was handed beyond the baseline, as the last line before
     // the agent takes the terminal.
-    if let Some(banner) = launch::banner(&run_args) {
+    if let Some(banner) = launch::banner(&start) {
         println!("{banner}");
     }
     write_baked_env(&box_dir, &baked);
-    let code = boundary::run(
-        &run_args,
-        Some(&boxenv::to_env(&baked)),
-        Some(&home),
-        &manifest.limits,
-    );
+    let code = boundary::run(&planned, &manifest.limits).unwrap_or_else(|e| {
+        eprintln!("wormhole: {e}");
+        TOOL_FAILED
+    });
     image::discard(&box_dir);
     std::process::exit(code);
 }
@@ -1740,7 +1728,7 @@ fn attach_box(id: &str, command: Vec<String>, env_args: &[run::EnvArg]) -> ! {
         terminfo::carry(&host, &kept);
     }
     let init = init_pid(&data_home, entry.pid).unwrap_or_else(|e| fail(&e));
-    boundary::attach(init, &entry.workspace, &command, &env)
+    boundary::attach(init, &entry.workspace, &command, env)
 }
 
 /// Secrets live in this file, so it is born owner-only.

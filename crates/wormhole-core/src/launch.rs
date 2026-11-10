@@ -150,15 +150,16 @@ fn retained_capabilities(status: &str) -> Option<Vec<String>> {
 /// or nothing when that is everything, so a line always means something.
 /// Every host path bound in is counted: a grant, the CA bundle, a shared
 /// login.
-pub fn banner(args: &crate::run::RunArgs) -> Option<String> {
+pub fn banner(start: &crate::spec::Start) -> Option<String> {
     let mut parts = Vec::new();
-    if let Some(dns) = args.dns {
+    if let Some(dns) = start.dns {
         parts.push(format!("dns: {dns}"));
     }
-    if args.root == crate::run::RootMode::Readonly {
+    if start.root == crate::run::RootMode::Readonly {
         parts.push("root: readonly".to_owned());
     }
-    let grants = args.grants.len() + usize::from(args.ca.is_some()) + args.shared_credentials.len();
+    let grants =
+        start.grants.len() + usize::from(start.ca.is_some()) + start.shared_credentials.len();
     if grants > 0 {
         parts.push(format!("grants: {grants}"));
     }
@@ -276,17 +277,19 @@ mod tests {
         );
     }
 
-    fn run_args() -> crate::run::RunArgs {
-        crate::run::RunArgs {
-            grants: Vec::new(),
-            dns: None,
-            image: None,
-            pidfile: None,
-            ca: None,
-            artifacts: Vec::new(),
-            shared_credentials: Vec::new(),
+    fn run_args() -> crate::spec::Start {
+        crate::spec::Start {
+            image: PathBuf::from("/data/boxes/1/root"),
             root: crate::run::RootMode::default(),
+            home: PathBuf::from("/data/homes/proj-0123456789ab"),
+            workspace: PathBuf::from("/home/n/proj"),
+            grants: Vec::new(),
+            shared_credentials: Vec::new(),
+            ca: None,
+            dns: None,
+            env: std::collections::BTreeMap::new(),
             command: vec!["sh".to_owned()],
+            pidfile: PathBuf::from("/data/boxes/1/init.pid"),
         }
     }
 

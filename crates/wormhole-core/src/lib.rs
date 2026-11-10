@@ -16,6 +16,7 @@ pub mod run;
 pub mod secrets;
 pub mod seed;
 pub mod source;
+pub mod spec;
 pub mod table;
 pub mod terminfo;
 pub mod tui;
