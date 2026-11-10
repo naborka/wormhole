@@ -91,10 +91,23 @@ pub fn finish(partial: &Path, final_dir: &Path) -> Result<PathBuf, String> {
     Ok(final_dir.to_owned())
 }
 
-/// Makes a path not exist, for the callers with nowhere to put a failure:
-/// a throwaway root copy nobody waits on, and the detached reap behind it.
+/// Makes a path not exist, for the callers with nowhere to put a failure.
 pub fn discard(path: &Path) {
     let _ = remove(path);
+}
+
+/// The same without waiting, in a process of its own. Never a thread:
+/// wormhole forks into namespaces, which needs a process with one thread,
+/// and a thread would end with the command before the tree was gone.
+pub fn discard_detached(path: &Path) {
+    use std::process::Stdio;
+    let _ = Command::new("sh")
+        .args(["-c", "rm -rf -- \"$1\" &", "sh"])
+        .arg(path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
 }
 
 fn fetch(url: &str, target: &Path) -> Result<(), String> {

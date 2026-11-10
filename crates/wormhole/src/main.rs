@@ -944,7 +944,7 @@ fn ps(args: &[String]) -> ! {
                 home::served_block(&home::served(&listing.record, &|path: &Path| path.is_dir()))
             );
             if let Some(pid) = listing.running
-                && let Some(baked) = read_baked_env(&paths::box_dir(&data_home, pid))
+                && let Ok(baked) = read_baked_env(&paths::box_dir(&data_home, pid))
             {
                 print!("\n{}", boxenv::table(&baked));
             }
@@ -1001,7 +1001,7 @@ fn live_boxes(data_home: &Path) -> Result<(Vec<registry::Entry>, Vec<String>), S
             // it may have exited first. Any later scan picks it back up,
             // so a whole root copy cannot be orphaned on the disk.
             if path.extension().is_some_and(|ext| ext == DEAD) {
-                std::thread::spawn(move || image::discard(&path));
+                image::discard_detached(&path);
             }
             continue;
         };
@@ -1049,7 +1049,7 @@ fn reap(box_dir: &Path) {
         // Another scan got there first, or it is already gone.
         return;
     }
-    std::thread::spawn(move || image::discard(&trash));
+    image::discard_detached(&trash);
 }
 
 /// The control surface: bare `wormhole`. Every box this host keeps, not
@@ -1689,25 +1689,19 @@ fn attach_box(id: &str, command: Vec<String>, env_args: &[run::EnvArg]) -> ! {
     let data_home = data_home();
     let entry = running_box(&data_home, id);
     // The baked env, refreshed: the attacher's host wins where it is set,
-    // the baked value survives where it is not, fixed never moves. A box
-    // started by an older wormhole left none; its attach keeps the old
-    // behavior, the attacher's own environment.
+    // the baked value survives where it is not, fixed never moves.
     let host = host_env();
     let box_dir = paths::box_dir(&data_home, entry.pid);
-    let env = read_baked_env(&box_dir).map(|baked| {
-        let (refreshed, changes) = boxenv::refresh(&baked, env_args, &host);
-        refuse_unfilled(env_args, &refreshed);
-        if let Some(line) = boxenv::diff_line(&changes) {
-            println!("{line}");
-        }
-        if !changes.is_empty() {
-            write_baked_env(&box_dir, &refreshed);
-        }
-        boxenv::to_env(&refreshed)
-    });
-    if env.is_none() && !env_args.is_empty() {
-        fail("this box predates env tracking; stop it and start it again to use --env");
+    let baked = read_baked_env(&box_dir).unwrap_or_else(|e| fail(&e));
+    let (refreshed, changes) = boxenv::refresh(&baked, env_args, &host);
+    refuse_unfilled(env_args, &refreshed);
+    if let Some(line) = boxenv::diff_line(&changes) {
+        println!("{line}");
     }
+    if !changes.is_empty() {
+        write_baked_env(&box_dir, &refreshed);
+    }
+    let env = boxenv::to_env(&refreshed);
     // Attaching brings a second terminal, and it is rarely the one the box
     // was started in. Its description is carried in before the join, or
     // this terminal would be named to the box without being resolvable in
@@ -1717,7 +1711,7 @@ fn attach_box(id: &str, command: Vec<String>, env_args: &[run::EnvArg]) -> ! {
         terminfo::carry(&host, &kept);
     }
     let init = init_pid(&data_home, entry.pid).unwrap_or_else(|e| fail(&e));
-    boundary::attach(init, &entry.workspace, &command, env.as_ref())
+    boundary::attach(init, &entry.workspace, &command, &env)
 }
 
 /// Secrets live in this file, so it is born owner-only.
@@ -1736,10 +1730,17 @@ fn write_baked_env(box_dir: &Path, baked: &boxenv::BakedEnv) {
         .unwrap_or_else(|e| fail(&format!("cannot write {}: {e}", file.display())));
 }
 
-/// `None` when the box never wrote one — started by an older wormhole.
-fn read_baked_env(box_dir: &Path) -> Option<boxenv::BakedEnv> {
-    let text = std::fs::read_to_string(paths::baked_env(box_dir)).ok()?;
-    Some(boxenv::parse(&text).unwrap_or_else(|e| fail(&e)))
+/// A box whose environment cannot be read gets no session: the
+/// attacher's own would carry the whole host environment in.
+fn read_baked_env(box_dir: &Path) -> Result<boxenv::BakedEnv, String> {
+    let file = paths::baked_env(box_dir);
+    let text = std::fs::read_to_string(&file).map_err(|e| {
+        format!(
+            "cannot read the box's environment {}: {e}; stop the box and start it again",
+            file.display()
+        )
+    })?;
+    boxenv::parse(&text)
 }
 
 /// `wormhole secret list|set|remove`: the host-side store of values a

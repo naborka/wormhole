@@ -170,6 +170,29 @@ fn a_dead_box_that_never_wrote_an_entry_is_still_reaped() {
     assert!(!dir.exists(), "an entryless dead box survived");
 }
 
+#[test]
+fn a_dead_box_root_is_deleted_after_the_listing_has_exited() {
+    let temp = tempfile::tempdir().expect("temp dir");
+    let boxes = temp.path().join("wormhole/boxes");
+    let root = boxes.join("4000000/root");
+    for dir in 0..200 {
+        let dir = root.join(dir.to_string());
+        std::fs::create_dir_all(&dir).expect("root copy");
+        for file in 0..50 {
+            std::fs::write(dir.join(file.to_string()), "x").expect("file");
+        }
+    }
+
+    assert!(ps(temp.path()).status.success());
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let left = || std::fs::read_dir(&boxes).expect("boxes").count();
+    while left() > 0 && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert_eq!(left(), 0, "a dead box's root copy was left on the disk");
+}
+
 /// A box that died without cleanup must not haunt the listing: its entry
 /// is removed, not just skipped.
 #[test]

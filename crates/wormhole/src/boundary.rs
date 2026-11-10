@@ -73,23 +73,25 @@ pub fn run(
         child.env_clear().envs(env);
     }
     die_with_launcher(&mut child);
+    // The box goes in the cgroup, this process does not: an OOM kill must
+    // take the box and leave the thing that reports how it died.
+    let cgroup = match limited_cgroup(limits) {
+        Ok(cgroup) => cgroup,
+        Err(e) => fail(&e),
+    };
+    if let Some(cgroup) = &cgroup {
+        start_inside(&mut child, cgroup);
+    }
     let mut child = match child.spawn() {
         Ok(child) => child,
         Err(e) => fail(&format!("cannot spawn boxed child: {e}")),
     };
-    // The box goes in the cgroup, this process does not: an OOM kill must
-    // take the box and leave the thing that reports how it died.
-    //
-    // A refusal here is loud and kills the box. A manifest that asked for a
-    // memory ceiling and silently got none is the exact failure §10's claim
-    // would otherwise be papering over.
-    if let Err(e) = apply_limits(limits, child.id()) {
-        let _ = child.kill();
-        let _ = child.wait();
-        fail(&e);
-    }
     let _quiet = ignore_terminal_signals();
-    match child.wait() {
+    let ended = child.wait();
+    if let Some(cgroup) = &cgroup {
+        let _ = fs::remove_dir(cgroup);
+    }
+    match ended {
         Ok(status) => exit_code(wait_outcome(status)),
         Err(e) => fail(&format!("cannot wait for boxed child: {e}")),
     }
@@ -129,6 +131,9 @@ pub fn build_in(
     let mut child = Command::new(exe);
     child.arg("__build").args([scratch.path(), image]);
     child.args(run::to_argv(&args));
+    // Terminal signals stay on: Ctrl-C ends this process, and the build
+    // box with it.
+    die_with_launcher(&mut child);
     let status = child
         .status()
         .map_err(|e| format!("cannot start the build box: {e}"))?;
@@ -143,14 +148,13 @@ pub fn build_in(
 }
 
 /// Joins a running box through its PID 1's namespaces and runs a command
-/// inside — a second terminal into the same box. `env` replaces the
-/// session's environment entirely, the same discipline a start applies;
-/// `None` (a box with no baked env on disk) inherits the attacher's own.
+/// inside: a second terminal into the same box. `env` is the session's
+/// whole environment, the same discipline a start applies.
 pub fn attach(
     init: u32,
     workspace: &Path,
     command: &[String],
-    env: Option<&BTreeMap<String, String>>,
+    env: &BTreeMap<String, String>,
 ) -> ! {
     let user = match current_user() {
         Ok(user) => user,
@@ -199,13 +203,11 @@ pub fn attach(
             if let Err(e) = std::env::set_current_dir(workspace) {
                 fail(&format!("cannot enter {}: {e}", workspace.display()));
             }
-            if let Some(env) = env {
-                clear_host_environment();
-                for (name, value) in env {
-                    #[expect(unsafe_code, reason = "single-threaded, and the next call is execvp")]
-                    unsafe {
-                        std::env::set_var(name, value);
-                    }
+            clear_host_environment();
+            for (name, value) in env {
+                #[expect(unsafe_code, reason = "single-threaded, and the next call is execvp")]
+                unsafe {
+                    std::env::set_var(name, value);
                 }
             }
             // The same narrowing the box's PID 1 went through. Attaching is
@@ -578,24 +580,22 @@ fn enter_namespaces(map: fn(u32) -> String) -> Result<(), String> {
     nix::unistd::sethostname(BOX_HOSTNAME).map_err(|e| format!("cannot set hostname: {e}"))
 }
 
-/// Puts this process — and so the whole box, because everything in it
-/// descends from here — under a cgroup carrying the manifest's limits.
+/// Makes the box's cgroup, with the manifest's limits already in it.
+/// `None` when the manifest asks for none.
 ///
-/// Refuses rather than warns when the limits cannot be applied. A box that
-/// was told to cap its memory and silently did not is the failure this
-/// exists to prevent, and CONCEPT.md §10 already claims the protection.
+/// Refuses rather than warns: a box told to cap its memory that silently
+/// did not is the failure this exists to prevent.
 ///
-/// The cgroup is a child of our own, which is the only place an
-/// unprivileged process may make one. Its parent must delegate the
-/// controllers first, or the child's limit files are simply absent —
-/// another way for a limit to do nothing quietly.
-fn apply_limits(limits: &limits_cgroup::Limits, pid: u32) -> Result<(), String> {
+/// The cgroup is a child of our own, the only place an unprivileged
+/// process may make one. Its parent must delegate the controllers first,
+/// or the child's limit files are simply absent.
+fn limited_cgroup(limits: &limits_cgroup::Limits) -> Result<Option<PathBuf>, String> {
     let files = limits.files().map_err(|e| e.to_string())?;
     if files.is_empty() {
-        return Ok(());
+        return Ok(None);
     }
-    // `0::/user.slice/...` — the v2 line, and on a v2-only host the only
-    // line. Anything else means no unified hierarchy to hang this on.
+    // `0::/user.slice/...` is the v2 line, and on a v2-only host the only
+    // line.
     let own = fs::read_to_string("/proc/self/cgroup")
         .map_err(|e| format!("cannot read this process's cgroup: {e}"))?
         .lines()
@@ -606,9 +606,8 @@ fn apply_limits(limits: &limits_cgroup::Limits, pid: u32) -> Result<(), String> 
         })?;
     let parent = PathBuf::from("/sys/fs/cgroup").join(own.trim_start_matches('/'));
 
-    // Enabling a controller in the parent is what makes its file exist in
-    // the child. Written before the directory, because after it the parent
-    // has a child and the kernel refuses the change.
+    // Before the directory: once the parent has a child the kernel
+    // refuses the change.
     let wanted = limits.controllers();
     let enable: String = wanted.iter().map(|c| format!("+{c} ")).collect();
     fs::write(parent.join("cgroup.subtree_control"), enable.trim_end()).map_err(|e| {
@@ -619,16 +618,38 @@ fn apply_limits(limits: &limits_cgroup::Limits, pid: u32) -> Result<(), String> 
         )
     })?;
 
-    let group = parent.join(format!("wormhole-{pid}"));
+    let group = parent.join(format!("wormhole-{}", std::process::id()));
     fs::create_dir_all(&group).map_err(|e| format!("cannot create {}: {e}", group.display()))?;
     for (file, content) in files {
         fs::write(group.join(file), &content)
             .map_err(|e| format!("cannot write {file} = {content}: {e}"))?;
     }
-    // Last: the limits are already in place when the box arrives, and
-    // everything the box forks after this inherits the cgroup.
-    fs::write(group.join("cgroup.procs"), pid.to_string())
-        .map_err(|e| format!("cannot put the box into {}: {e}", group.display()))
+    Ok(Some(group))
+}
+
+/// Puts the child in the cgroup before it runs anything, so nothing it
+/// forks can start outside the limits.
+fn start_inside(child: &mut Command, cgroup: &Path) {
+    use std::os::unix::ffi::OsStrExt as _;
+    use std::os::unix::process::CommandExt as _;
+    let procs = match CString::new(cgroup.join("cgroup.procs").as_os_str().as_bytes()) {
+        Ok(procs) => procs,
+        Err(e) => fail(&format!("cannot name the box's cgroup: {e}")),
+    };
+    #[expect(
+        unsafe_code,
+        reason = "pre_exec runs in the forked child; open and write are async-signal-safe"
+    )]
+    unsafe {
+        child.pre_exec(move || {
+            use nix::fcntl::{OFlag, open};
+            use nix::sys::stat::Mode;
+            // `0` is "the process writing this".
+            let file = open(procs.as_c_str(), OFlag::O_WRONLY, Mode::empty())?;
+            nix::unistd::write(&file, b"0")?;
+            Ok(())
+        });
+    }
 }
 
 /// Applies the plan into `scratch` and pivots into it.
