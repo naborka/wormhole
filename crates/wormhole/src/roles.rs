@@ -4,7 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
-use wormhole_core::{manifest, paths, source};
+use wormhole_core::{manifest, paths, recipe, source};
 
 use crate::{MANIFEST, config_home, data_home, fail, image, panel, replace_file, usage};
 
@@ -197,7 +197,7 @@ pub(crate) fn preview_of(dir: &Path, source_line: &str) -> Result<String, String
     let text = std::fs::read_to_string(&path)
         .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
     let manifest = manifest::parse(&text).map_err(|e| e.to_string())?;
-    let image = paths::image_dir(&data_home(), &manifest::recipe_digest(&manifest));
+    let image = paths::image_dir(&data_home(), &recipe::digest(&manifest.image));
     Ok(wormhole_core::tui::preview(
         &manifest,
         source_line,

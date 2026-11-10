@@ -12,6 +12,7 @@ pub mod manifest;
 pub mod mount_plan;
 pub mod paths;
 pub mod product;
+pub mod recipe;
 pub mod registry;
 pub mod run;
 pub mod secrets;

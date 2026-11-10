@@ -123,7 +123,7 @@ fn a_second_build_waits_for_the_one_already_running() {
 
     let text = std::fs::read_to_string(workspace.join("wormhole.toml")).expect("manifest");
     let recipe =
-        wormhole_core::manifest::recipe_digest(&wormhole_core::manifest::parse(&text).expect("m"));
+        wormhole_core::recipe::digest(&wormhole_core::manifest::parse(&text).expect("m").image);
     let lock = wormhole_core::paths::build_lock(&data_home, &recipe);
     std::fs::create_dir_all(lock.parent().expect("locks dir")).expect("locks dir");
     let held = nix::fcntl::Flock::lock(

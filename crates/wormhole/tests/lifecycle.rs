@@ -4,7 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
-use wormhole_core::{manifest, paths, registry};
+use wormhole_core::{manifest, paths, recipe, registry};
 
 mod common;
 use common::{a_record as record, keep_box as keep, said, wormhole};
@@ -224,7 +224,7 @@ fn recipe(workspace: &Path) -> String {
         "a".repeat(64)
     );
     std::fs::write(workspace.join("wormhole.toml"), &text).expect("manifest");
-    manifest::recipe_digest(&manifest::parse(&text).expect("valid"))
+    recipe::digest(&manifest::parse(&text).expect("valid").image)
 }
 
 fn put_image(data_home: &Path, digest: &str) -> PathBuf {

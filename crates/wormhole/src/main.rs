@@ -16,7 +16,7 @@ use nix::fcntl::Flock;
 
 use crate::confined::Confined;
 use wormhole_core::{
-    boxenv, doctor, gc, help, home, launch, manifest, paths, registry, run, spec, tui,
+    boxenv, doctor, gc, help, home, launch, manifest, paths, recipe, registry, run, spec, tui,
 };
 
 const MANIFEST: &str = "wormhole.toml";
@@ -153,7 +153,7 @@ fn init_cmd(args: &[String]) -> ! {
 /// work, and the box that came second would start from an image half made
 /// of somebody else's.
 fn ensure_image(manifest: &manifest::Manifest, data_home: &Path) -> PathBuf {
-    let recipe = manifest::recipe_digest(manifest);
+    let recipe = recipe::digest(&manifest.image);
     let image = paths::image_dir(data_home, &recipe);
     if image.is_dir() {
         return image;
@@ -178,7 +178,7 @@ fn ensure_image(manifest: &manifest::Manifest, data_home: &Path) -> PathBuf {
     let partial = paths::partial(&image);
     image::copy(&base, &partial).unwrap_or_else(|e| fail(&e));
 
-    if let Some(script) = manifest::build_script(manifest) {
+    if let Some(script) = recipe::build_script(&manifest.image) {
         println!("installing into {}", partial.display());
         let ca = seed::host_ca(manifest)
             .unwrap_or_else(|e| fail(&e))
@@ -763,7 +763,7 @@ fn store_items(data_home: &Path) -> Vec<gc::Item> {
         // evidence.
         match read {
             _ if matches!(verdict, gc::Verdict::Dead(_)) => {}
-            Some(manifest) => referenced.extend(manifest::referenced_digests(manifest)),
+            Some(manifest) => referenced.extend(recipe::referenced_digests(&manifest.image)),
             None => complete = false,
         }
         items.push(gc::Item {
@@ -1322,7 +1322,7 @@ fn widening(data_home: &Path, record: &home::Record, here: &Path) -> bool {
             return false;
         }
     };
-    let image = paths::image_dir(data_home, &manifest::recipe_digest(&shown));
+    let image = paths::image_dir(data_home, &recipe::digest(&shown.image));
     let text = tui::widening(&record.id, here)
         + "\n"
         + &tui::preview(
@@ -1392,7 +1392,7 @@ fn new_box_from_panel(data_home: &Path) {
         };
         let shown = manifest::bound(resolved.manifest, run.as_deref())
             .unwrap_or_else(|e| fail(&e.to_string()));
-        let digest = manifest::recipe_digest(&shown);
+        let digest = recipe::digest(&shown.image);
         let image = paths::image_dir(data_home, &digest);
         // Everything a start can be told, before the screen that shows
         // what the box will see. `--new`, because the key is `n` for new:

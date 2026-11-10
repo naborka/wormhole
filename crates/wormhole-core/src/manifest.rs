@@ -567,46 +567,6 @@ pub fn launch_command(
     Ok(product.launch_command(manifest.agent.preflight.is_some()))
 }
 
-/// One line from the build to whoever started it, in wormhole's voice.
-///
-/// The build box has no other narrator: a shell under `set -eu` dies
-/// silently, and an exit code alone was what made a broken fetch take a
-/// day to find. Every step is said before it runs, so the last line
-/// printed is the step that failed.
-fn step(line: &str) -> String {
-    format!("{}{line}\n", say(line))
-}
-
-fn say(message: &str) -> String {
-    format!(
-        "echo {} >&2\n",
-        crate::shell_quote(&format!("wormhole: {message}"))
-    )
-}
-
-/// Refuses an image whose trust store `apk` left unusable.
-///
-/// Alpine's `ca-certificates` trigger is `update-ca-certificates` with
-/// its output discarded and `exit 0` after it, so a bundle it failed to
-/// write is still reported as a successful install. Every https fetch in
-/// the build then fails with a verify error that names no cause. The
-/// store the packages left behind is the build's own business, so the
-/// build is where it is checked.
-///
-/// A bundle that is absent is not judged: nothing claimed there would be
-/// one. Only one that exists and holds no certificate is a failure.
-fn assert_trust_store() -> String {
-    let bundle = crate::ca::CA_BUNDLE_IN_BOX;
-    let refusal = say("the packages left an empty CA store; \
-         nothing in this image can verify a certificate");
-    format!(
-        "if [ -e {bundle} ] && ! grep -q 'BEGIN CERTIFICATE' {bundle}; then\n\
-         \x20 {refusal}\
-         \x20 exit 1\n\
-         fi\n"
-    )
-}
-
 /// The box's environment: every variable the manifest declares, taking the
 /// host's value when it has one and the default when it does not. Anything
 /// the manifest does not name never reaches the box.
@@ -656,92 +616,6 @@ pub fn declarations(manifest: &Manifest, product: Option<&Product>) -> BTreeMap<
     declared
 }
 
-/// Everything that changes what a built image contains, and nothing that
-/// does not — which is exactly `[image]`. The caller hashes this to name
-/// the image, so every other table is absent on purpose: changing where
-/// the box looks for your keys must not force a reinstall.
-///
-/// The labels are this function's own and deliberately do not track the
-/// manifest's key names. The digest answers "what is in this image", and
-/// renaming a key changes nothing about that — spelling the labels after
-/// the keys would throw away every cached image on a rename that installs
-/// exactly the same bytes.
-pub fn recipe_text(manifest: &Manifest) -> String {
-    let image = &manifest.image;
-    let mut text = format!("rootfs {}\nsha256 {}\n", image.base, image.base_sha256);
-    for source in &image.package_sources {
-        text.push_str(&format!("repository {source}\n"));
-    }
-    for package in &image.packages {
-        text.push_str(&format!("package {package}\n"));
-    }
-    for artifact in &image.artifacts {
-        text.push_str(&format!(
-            "artifact {} {} {}\n",
-            artifact.url, artifact.sha256, artifact.into
-        ));
-    }
-    for line in &image.build {
-        text.push_str(&format!("setup {line}\n"));
-    }
-    text
-}
-
-/// The recipe digest is the image's whole identity: same digest, same
-/// image, reused; changed digest, new build. One function owns the
-/// recipe-to-key step so no caller can compose it differently.
-pub fn recipe_digest(manifest: &Manifest) -> String {
-    crate::sha256_hex(recipe_text(manifest).as_bytes())
-}
-
-/// Every digest the store keeps on this recipe's behalf: the image it
-/// builds to, the base rootfs it starts from, and every artifact it pins.
-///
-/// This is what makes a built thing provably referenced. The store names
-/// all three by digest — `images/<recipe>`, `bases/<sha256>`,
-/// `artifacts/<sha256>` — so one list of digests decides which of them a
-/// recipe is still keeping alive, without anything having to record a
-/// back-pointer it would then have to maintain.
-pub fn referenced_digests(manifest: &Manifest) -> Vec<String> {
-    let mut digests = vec![recipe_digest(manifest), manifest.image.base_sha256.clone()];
-    digests.extend(
-        manifest
-            .image
-            .artifacts
-            .iter()
-            .map(|artifact| artifact.sha256.clone()),
-    );
-    digests
-}
-
-/// The shell script that turns a base into the image: package sources
-/// first, then packages, then the manifest's own build lines, stopping at
-/// the first failure. Nothing when there is nothing to install.
-pub fn build_script(manifest: &Manifest) -> Option<String> {
-    let image = &manifest.image;
-    if image.packages.is_empty() && image.build.is_empty() {
-        return None;
-    }
-    let mut script = String::from("set -eu\n");
-    if !image.package_sources.is_empty() {
-        script.push_str("mkdir -p /etc/apk\n: > /etc/apk/repositories\n");
-        for source in &image.package_sources {
-            script.push_str(&format!("echo {source} >> /etc/apk/repositories\n"));
-        }
-    }
-    if !image.packages.is_empty() {
-        script.push_str(&step(&format!(
-            "apk add --no-cache {}",
-            image.packages.join(" ")
-        )));
-        script.push_str(&assert_trust_store());
-    }
-    for line in &image.build {
-        script.push_str(&step(line));
-    }
-    Some(script)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -758,23 +632,6 @@ mod tests {
 
     fn minimal() -> String {
         text("")
-    }
-
-    /// What `wormhole gc` needs to prove a built thing is still wanted:
-    /// one recipe names the image it builds to, the base it starts from,
-    /// and every artifact it pins — the three things the store keeps.
-    #[test]
-    fn a_recipe_names_every_digest_the_store_keeps_for_it() {
-        const PINNED: &str = "1111111111111111111111111111111111111111111111111111111111111111";
-        let manifest = parse(&format!(
-            "{}build = [\"true\"]\n[[image.artifact]]\nurl = \"https://example.test/tool.tgz\"\nsha256 = \"{PINNED}\"\ninto = \"/tmp/tool.tgz\"\n",
-            minimal()
-        ))
-        .expect("valid");
-        let digests = referenced_digests(&manifest);
-        assert_eq!(digests[0], recipe_digest(&manifest));
-        assert!(digests.contains(&DIGEST.to_owned()), "{digests:?}");
-        assert!(digests.contains(&PINNED.to_owned()), "{digests:?}");
     }
 
     fn full(extra: &str) -> Manifest {
@@ -1002,69 +859,6 @@ mod tests {
         assert!(!env.contains_key("AWS_SECRET_ACCESS_KEY"), "{env:?}");
     }
 
-    #[test]
-    fn nothing_to_install_means_no_script() {
-        assert_eq!(build_script(&full("")), None);
-    }
-
-    #[test]
-    fn the_script_writes_package_sources_then_installs_then_builds() {
-        let manifest = parse(&format!(
-            "version = {VERSION}\n[image]\nbase = \"https://x.test/r.tar.gz\"\nbase_sha256 = \"{DIGEST}\"\npackage_sources = [\"http://cdn.test/main\"]\npackages = [\"nodejs\", \"npm\"]\nbuild = [\"npm i -g claude\"]\n"
-        ))
-        .expect("valid");
-        let script = build_script(&manifest).expect("script");
-        let sources = script.find("/etc/apk/repositories").expect("sources");
-        let install = script.find("apk add").expect("install");
-        let build = script.find("npm i -g claude").expect("build");
-        assert!(script.starts_with("set -eu\n"), "{script}");
-        assert!(sources < install && install < build, "{script}");
-        assert!(script.contains("apk add --no-cache nodejs npm"), "{script}");
-    }
-
-    /// The bug this pins: a build died on `exit 1` and named no command,
-    /// because nothing said which line was running. Diagnosing it meant
-    /// rebuilding the box by hand. Every step announces itself first, so
-    /// the last thing printed is the thing that failed.
-    #[test]
-    fn every_step_says_itself_before_it_runs() {
-        let manifest = parse(&image(
-            "packages = [\"git\"]\nbuild = [\"npm i -g claude\"]\n",
-        ))
-        .expect("valid");
-        let script = build_script(&manifest).expect("script");
-        let said = script.find("wormhole: npm i -g claude").expect("announced");
-        let ran = script.find("\nnpm i -g claude\n").expect("ran");
-        assert!(said < ran, "{script}");
-        assert!(script.contains("wormhole: apk add"), "{script}");
-    }
-
-    /// The bug this pins: Alpine's `ca-certificates` trigger runs
-    /// `update-ca-certificates > /dev/null 2>&1` and then `exit 0`, so a
-    /// half-written bundle is reported as a successful install and every
-    /// later https fetch fails with a verify error naming no cause.
-    #[test]
-    fn an_empty_trust_store_stops_the_build_where_apk_would_not() {
-        let manifest = parse(&image(
-            "packages = [\"ca-certificates\"]\nbuild = [\"wget https://x.test/f\"]\n",
-        ))
-        .expect("valid");
-        let script = build_script(&manifest).expect("script");
-        let checked = script.find(crate::ca::CA_BUNDLE_IN_BOX).expect("checked");
-        let fetched = script.find("wget https://x.test/f\n").expect("fetch");
-        assert!(checked < fetched, "{script}");
-        assert!(script.contains("BEGIN CERTIFICATE"), "{script}");
-    }
-
-    /// A recipe that installs nothing has no store to judge, and must not
-    /// grow a check that can only fail.
-    #[test]
-    fn a_recipe_that_installs_no_package_checks_no_store() {
-        let manifest = parse(&image("build = [\"true\"]\n")).expect("valid");
-        let script = build_script(&manifest).expect("script");
-        assert!(!script.contains("BEGIN CERTIFICATE"), "{script}");
-    }
-
     /// An artifact is the base rule applied to every other file a build
     /// needs: named by URL, proved by digest. The box never opens the
     /// connection, so no trust store of its own can be wrong about it.
@@ -1110,31 +904,6 @@ mod tests {
         }
     }
 
-    /// An artifact is installed bytes, so it belongs to the image's
-    /// identity exactly as a package does. Its digest is in the recipe,
-    /// not just its URL: two files at one address are two images.
-    #[test]
-    fn the_recipe_carries_every_artifact_and_its_digest() {
-        let other = DIGEST.replace('0', "f");
-        let recipe = |sha| {
-            parse(&image(&format!(
-                "build = [\"true\"]\n[[image.artifact]]\nurl = \"u\"\n\
-                 sha256 = \"{sha}\"\ninto = \"/tmp/f\"\n"
-            )))
-            .expect("valid")
-        };
-        let one = recipe(DIGEST);
-        let two = recipe(&other);
-        assert_eq!(
-            recipe_text(&one),
-            format!(
-                "rootfs https://example.test/rootfs.tar.gz\nsha256 {DIGEST}\n\
-                 artifact u {DIGEST} /tmp/f\nsetup true\n"
-            )
-        );
-        assert_ne!(recipe_digest(&one), recipe_digest(&two));
-    }
-
     /// The digest answers "what is in this image". An artifact no build
     /// line can reach changes nothing about that, so two byte-identical
     /// images would sit under two digests — the digest would be saying
@@ -1164,49 +933,6 @@ mod tests {
             parse(&image(&both)),
             Err(ManifestError::ArtifactPath(_))
         ));
-    }
-
-    /// The recipe is `[image]` and nothing else, which is what makes the
-    /// rebuild rule readable off the file's shape.
-    #[test]
-    fn the_recipe_ignores_every_table_but_image() {
-        let bare = full("");
-        let decorated = full(concat!(
-            "name = \"decorated\"\n",
-            "[agent]\nrun = \"claude\"\n",
-            "[access]\ngrants = [\"~/.ssh\"]\ndns = \"9.9.9.9\"\nhost_ca = true\n",
-            "[runtime]\nrootfs = \"readonly\"\n",
-            "[limits]\ncpu = \"1\"\n",
-            "[env.X]\ndefault = \"1\"\n",
-        ));
-        assert_eq!(recipe_text(&bare), recipe_text(&decorated));
-    }
-
-    /// The digest names what is in the image, so a manifest that installs
-    /// the same bytes must keep the same digest however its keys are
-    /// spelled. This pins the wire format against exactly that: a rename
-    /// that moves it would silently orphan every image on every host.
-    #[test]
-    fn the_recipe_text_does_not_move_when_a_key_is_renamed() {
-        let manifest = parse(&format!(
-            "version = {VERSION}\n[image]\nbase = \"u\"\nbase_sha256 = \"{DIGEST}\"\npackage_sources = [\"s\"]\npackages = [\"p\"]\nbuild = [\"b\"]\n"
-        ))
-        .expect("valid");
-        assert_eq!(
-            recipe_text(&manifest),
-            format!("rootfs u\nsha256 {DIGEST}\nrepository s\npackage p\nsetup b\n")
-        );
-    }
-
-    #[test]
-    fn the_recipe_changes_when_an_installed_thing_changes() {
-        let one = parse(&minimal().replace("\n[image]", "\n[image]\npackages = [\"git\"]"));
-        let two =
-            parse(&minimal().replace("\n[image]", "\n[image]\npackages = [\"git\", \"curl\"]"));
-        assert_ne!(
-            recipe_text(&one.expect("valid")),
-            recipe_text(&two.expect("valid"))
-        );
     }
 
     /// The union is the point, and it is deliberate: `SSL_CERT_DIR`
