@@ -70,6 +70,11 @@ const BOXES: &[Line] = &[
         blurb: "its login this once: none, copy or share",
     },
     Line {
+        name: "box",
+        args: "--env N[=V]",
+        blurb: "declare a variable; bare N is the host's",
+    },
+    Line {
         name: "ps",
         args: "[--all | ID|NAME]",
         blurb: "what runs; --all every box; one box, in full",
@@ -78,6 +83,11 @@ const BOXES: &[Line] = &[
         name: "attach",
         args: "ID|NAME [-- CMD...]",
         blurb: "a shell in a running box, or CMD",
+    },
+    Line {
+        name: "attach",
+        args: "ID|NAME --env N[=V]",
+        blurb: "the same, with a variable set",
     },
     Line {
         name: "stop",
@@ -157,13 +167,39 @@ const REST: &[Line] = &[
     },
 ];
 
-/// Every command wormhole answers to. The drift test compares this
-/// against the binary's own dispatch.
-pub fn commands() -> impl Iterator<Item = &'static str> {
-    [START, BOXES, ROLES, REST]
-        .into_iter()
-        .flatten()
-        .map(|line| line.name)
+fn lines() -> impl Iterator<Item = &'static Line> {
+    [START, BOXES, ROLES, REST].into_iter().flatten()
+}
+
+/// The first word of every command on the page: what the binary's
+/// dispatch must answer to, no more and no less.
+pub fn verbs() -> std::collections::BTreeSet<&'static str> {
+    lines()
+        .filter_map(|line| line.name.split(' ').next())
+        .collect()
+}
+
+/// How `command` is typed, off the table the page is rendered from, so a
+/// refusal and the page cannot disagree.
+pub fn usage(command: &str) -> String {
+    let spelled: Vec<String> = lines()
+        .filter(|line| {
+            line.name == command
+                || line
+                    .name
+                    .strip_prefix(command)
+                    .is_some_and(|rest| rest.starts_with(' '))
+        })
+        .map(|line| {
+            format!("wormhole {} {}", line.name, line.args)
+                .trim_end()
+                .to_owned()
+        })
+        .collect();
+    if spelled.is_empty() {
+        return USAGE.to_owned();
+    }
+    format!("usage: {}", spelled.join("\n       "))
 }
 
 /// The shape of a command line, for a refusal that had no more specific
@@ -198,8 +234,7 @@ A BOX
 "#;
 
 const AFTER_BOXES: &str = r#"
-  A variable reaches a box only when declared: [env] in the manifest, or
-  --env NAME[=VALUE] on box or attach; bare NAME carries the host's value.
+  A variable reaches a box only when declared: [env], or --env N[=V].
   Attach refreshes declared ones — your export wins, fixed never moves.
   ask = true prompts once, masked, and keeps the answer for every box.
   The box is on the host's network and reaches what the host reaches.
@@ -382,9 +417,34 @@ mod tests {
     #[test]
     fn the_page_names_every_command_it_lists() {
         let page = page();
-        for command in commands() {
-            assert!(page.contains(command), "{command} is not on the page");
+        for line in lines() {
+            assert!(page.contains(line.name), "{} is not on the page", line.name);
         }
+    }
+
+    #[test]
+    fn a_usage_is_every_way_the_page_spells_the_command() {
+        assert_eq!(usage("init"), "usage: wormhole init");
+        let boxes = usage("box");
+        for spelled in [
+            "usage: wormhole box\n",
+            "       wormhole box --id ID|NAME\n",
+            "wormhole box --env N[=V]",
+            "wormhole box --credentials MODE",
+        ] {
+            assert!(
+                boxes.contains(spelled),
+                "{spelled:?} missing from:\n{boxes}"
+            );
+        }
+        assert!(!boxes.contains("attach"), "{boxes}");
+        assert_eq!(usage("role").lines().count(), 5);
+        assert_eq!(usage("attach").lines().count(), 2);
+    }
+
+    #[test]
+    fn a_command_nobody_listed_gets_the_general_shape() {
+        assert_eq!(usage("frobnicate"), USAGE);
     }
 
     /// The things somebody comes to this page to find out. Named here so

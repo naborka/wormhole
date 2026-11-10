@@ -35,7 +35,6 @@ impl fmt::Display for RootMode {
 pub enum ParseError {
     CredentialsWithoutMode,
     CredentialsNotAMode(String),
-    AttachUsage,
     RoleWithoutName,
     RunWithoutName,
     IdWithoutValue,
@@ -44,12 +43,9 @@ pub enum ParseError {
     UnusableAlias(String),
     EnvWithoutName,
     UnusableEnvName(String),
-    BoxUsage,
-    PsUsage,
-    RemoveUsage,
-    ResetUsage,
-    RenameUsage,
-    GcUsage,
+    /// The command was typed wrong: answered with how it is typed.
+    Usage(&'static str),
+    UnreferencedAlone,
 }
 
 impl fmt::Display for ParseError {
@@ -60,12 +56,6 @@ impl fmt::Display for ParseError {
             }
             ParseError::CredentialsNotAMode(value) => {
                 write!(f, "--credentials wants none, copy or share, not {value}")
-            }
-            ParseError::AttachUsage => {
-                write!(
-                    f,
-                    "usage: wormhole attach <id|name> [-- <command> [args...]]"
-                )
             }
             ParseError::RoleWithoutName => write!(f, "--role needs a name"),
             ParseError::RunWithoutName => {
@@ -89,22 +79,10 @@ impl fmt::Display for ParseError {
                 f,
                 "--new starts another box and --id names an existing one; pick one"
             ),
-            ParseError::BoxUsage => {
-                let products: Vec<_> = crate::manifest::products().collect();
-                write!(
-                    f,
-                    "usage: wormhole box [--role <name|dir|ref>] [--run {}] [--new | --id <id|name>] [--as <name>] [-- <command> [args...]]",
-                    products.join("|")
-                )
-            }
-            ParseError::PsUsage => write!(f, "usage: wormhole ps [--all | <id|name>]"),
-            ParseError::RemoveUsage => write!(f, "usage: wormhole remove <id|name> [<id|name>...]"),
-            ParseError::ResetUsage => write!(f, "usage: wormhole reset <id|name>"),
-            ParseError::RenameUsage => write!(f, "usage: wormhole rename <id|name> <new name>"),
-            ParseError::GcUsage => write!(
+            ParseError::Usage(command) => write!(f, "{}", crate::help::usage(command)),
+            ParseError::UnreferencedAlone => write!(
                 f,
-                "usage: wormhole gc [--delete [--unreferenced]] — \
-                 `--unreferenced` widens what `--delete` takes and means nothing on its own"
+                "--unreferenced widens what --delete takes and means nothing on its own"
             ),
         }
     }
@@ -170,7 +148,7 @@ pub fn parse_box_args(args: &[String]) -> Result<BoxArgs, ParseError> {
     let before = parts.next().unwrap_or_default();
     let command = match parts.next() {
         None => None,
-        Some([]) => return Err(ParseError::BoxUsage),
+        Some([]) => return Err(ParseError::Usage("box")),
         Some(command) => Some(command.to_vec()),
     };
     let mut role = None;
@@ -211,7 +189,7 @@ pub fn parse_box_args(args: &[String]) -> Result<BoxArgs, ParseError> {
                 id = Some(flags.next().ok_or(ParseError::IdWithoutValue)?.clone());
             }
             "--new" => new = true,
-            _ => return Err(ParseError::BoxUsage),
+            _ => return Err(ParseError::Usage("box")),
         }
     }
     // Naming a box and asking for another one are opposite instructions;
@@ -249,14 +227,14 @@ pub fn parse_attach_args(args: &[String]) -> Result<AttachArgs, ParseError> {
     let before = parts.next().unwrap_or_default();
     let command = match parts.next() {
         None => vec!["/bin/sh".to_owned()],
-        Some([]) => return Err(ParseError::AttachUsage),
+        Some([]) => return Err(ParseError::Usage("attach")),
         Some(command) => command.to_vec(),
     };
     let [id, rest @ ..] = before else {
-        return Err(ParseError::AttachUsage);
+        return Err(ParseError::Usage("attach"));
     };
     if id.starts_with('-') {
-        return Err(ParseError::AttachUsage);
+        return Err(ParseError::Usage("attach"));
     }
     let mut env = Vec::new();
     let mut flags = rest.iter();
@@ -265,7 +243,7 @@ pub fn parse_attach_args(args: &[String]) -> Result<AttachArgs, ParseError> {
             "--env" => env.push(parse_env_arg(
                 flags.next().ok_or(ParseError::EnvWithoutName)?,
             )?),
-            _ => return Err(ParseError::AttachUsage),
+            _ => return Err(ParseError::Usage("attach")),
         }
     }
     Ok(AttachArgs {
@@ -291,7 +269,7 @@ pub fn parse_ps_args(args: &[String]) -> Result<PsArgs, ParseError> {
         [] => Ok(PsArgs::Running),
         [flag] if flag == "--all" || flag == "-a" => Ok(PsArgs::All),
         [wanted] if !is_flag(wanted) => Ok(PsArgs::One(wanted.clone())),
-        _ => Err(ParseError::PsUsage),
+        _ => Err(ParseError::Usage("ps")),
     }
 }
 
@@ -314,7 +292,7 @@ fn is_flag(arg: &str) -> bool {
 
 pub fn parse_remove_args(args: &[String]) -> Result<RemoveArgs, ParseError> {
     if args.is_empty() || args.iter().any(|arg| is_flag(arg)) {
-        return Err(ParseError::RemoveUsage);
+        return Err(ParseError::Usage("remove"));
     }
     Ok(RemoveArgs { ids: args.to_vec() })
 }
@@ -328,7 +306,7 @@ pub struct ResetArgs {
 pub fn parse_reset_args(args: &[String]) -> Result<ResetArgs, ParseError> {
     match args {
         [id] if !is_flag(id) => Ok(ResetArgs { id: id.clone() }),
-        _ => Err(ParseError::ResetUsage),
+        _ => Err(ParseError::Usage("reset")),
     }
 }
 
@@ -341,10 +319,10 @@ pub struct RenameArgs {
 
 pub fn parse_rename_args(args: &[String]) -> Result<RenameArgs, ParseError> {
     let [id, alias] = args else {
-        return Err(ParseError::RenameUsage);
+        return Err(ParseError::Usage("rename"));
     };
     if is_flag(id) {
-        return Err(ParseError::RenameUsage);
+        return Err(ParseError::Usage("rename"));
     }
     // The same rule `--as` is held to, asked in the same place: what may
     // name a box is one decision, and two spellings of it would drift.
@@ -368,13 +346,13 @@ pub fn parse_gc_args(args: &[String]) -> Result<crate::gc::Sweep, ParseError> {
         match flag.as_str() {
             "--delete" => parsed.delete = true,
             "--unreferenced" => parsed.unreferenced = true,
-            _ => return Err(ParseError::GcUsage),
+            _ => return Err(ParseError::Usage("gc")),
         }
     }
     // On its own it widens nothing, so it is a half-typed
     // `--delete --unreferenced` and is answered as one.
     if parsed.unreferenced && !parsed.delete {
-        return Err(ParseError::GcUsage);
+        return Err(ParseError::UnreferencedAlone);
     }
     Ok(parsed)
 }
@@ -407,10 +385,8 @@ mod tests {
     /// wherever `--run` is explained.
     #[test]
     fn every_product_is_named_where_run_is_explained() {
-        let usage = ParseError::BoxUsage.to_string();
         let bare = ParseError::RunWithoutName.to_string();
         for product in crate::manifest::products() {
-            assert!(usage.contains(product), "{usage}");
             assert!(bare.contains(product), "{bare}");
         }
     }
@@ -468,8 +444,14 @@ mod tests {
             parse_box_args(&strings(&["--role"])),
             Err(ParseError::RoleWithoutName)
         );
-        assert_eq!(parse_box_args(&strings(&["--"])), Err(ParseError::BoxUsage));
-        assert_eq!(parse_box_args(&strings(&["sh"])), Err(ParseError::BoxUsage));
+        assert_eq!(
+            parse_box_args(&strings(&["--"])),
+            Err(ParseError::Usage("box"))
+        );
+        assert_eq!(
+            parse_box_args(&strings(&["sh"])),
+            Err(ParseError::Usage("box"))
+        );
     }
 
     /// A workspace holds as many boxes as you make. `--new` is how you
@@ -637,7 +619,7 @@ mod tests {
             Ok(PsArgs::One("api".to_owned()))
         );
         for wrong in [&["--every"][..], &["api", "web"], &["--all", "api"]] {
-            assert_eq!(parse_ps_args(&strings(wrong)), Err(ParseError::PsUsage));
+            assert_eq!(parse_ps_args(&strings(wrong)), Err(ParseError::Usage("ps")));
         }
     }
 
@@ -675,9 +657,9 @@ mod tests {
         );
         assert_eq!(
             parse_attach_args(&strings(&["0123456789ab", "--"])),
-            Err(ParseError::AttachUsage)
+            Err(ParseError::Usage("attach"))
         );
-        assert_eq!(parse_attach_args(&[]), Err(ParseError::AttachUsage));
+        assert_eq!(parse_attach_args(&[]), Err(ParseError::Usage("attach")));
     }
 
     /// `rm` takes several, because clearing up after a day's work is the
@@ -692,7 +674,7 @@ mod tests {
             parse_remove_args(&strings(&["api", "web"])).map(|args| args.ids),
             Ok(vec!["api".to_owned(), "web".to_owned()])
         );
-        assert_eq!(parse_remove_args(&[]), Err(ParseError::RemoveUsage));
+        assert_eq!(parse_remove_args(&[]), Err(ParseError::Usage("remove")));
     }
 
     /// Resetting is per box on purpose: it throws away one agent's whole
@@ -704,10 +686,10 @@ mod tests {
             parse_reset_args(&strings(&["api"])).map(|args| args.id),
             Ok("api".to_owned())
         );
-        assert_eq!(parse_reset_args(&[]), Err(ParseError::ResetUsage));
+        assert_eq!(parse_reset_args(&[]), Err(ParseError::Usage("reset")));
         assert_eq!(
             parse_reset_args(&strings(&["api", "web"])),
-            Err(ParseError::ResetUsage)
+            Err(ParseError::Usage("reset"))
         );
     }
 
@@ -718,7 +700,7 @@ mod tests {
         assert_eq!(parsed.alias, "api");
         assert_eq!(
             parse_rename_args(&strings(&["api"])),
-            Err(ParseError::RenameUsage)
+            Err(ParseError::Usage("rename"))
         );
     }
 
@@ -764,7 +746,11 @@ mod tests {
     fn gc_refuses_unreferenced_without_delete() {
         assert_eq!(
             parse_gc_args(&strings(&["--unreferenced"])),
-            Err(ParseError::GcUsage)
+            Err(ParseError::UnreferencedAlone)
+        );
+        assert_eq!(
+            parse_gc_args(&strings(&["--force"])),
+            Err(ParseError::Usage("gc"))
         );
     }
 

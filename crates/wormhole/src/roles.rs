@@ -22,16 +22,13 @@ pub(crate) fn role_cmd(args: &[String]) -> ! {
         [verb, name] if verb == "remove" => {
             uninstall(name).map(|()| println!("role {name} removed"))
         }
-        _ => usage(ROLE_USAGE),
+        _ => usage(&wormhole_core::help::usage("role")),
     };
     match done {
         Ok(()) => std::process::exit(0),
         Err(e) => fail(&e),
     }
 }
-
-const ROLE_USAGE: &str = "usage: wormhole role add <dir|<url|github:owner/repo>@<sha>> [--as <name>] \
-     | wormhole role list | wormhole role show <name|dir> | wormhole role remove <name>";
 
 /// Only two kinds of source, unlike `--role`: an installed name is what
 /// `add` produces, never what it takes, so a bare word here is a

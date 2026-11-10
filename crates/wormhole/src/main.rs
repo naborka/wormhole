@@ -29,55 +29,73 @@ const TOOL_FAILED: i32 = 125;
 /// into the binary so every workspace gets them without carrying a copy.
 const DEFAULT_INSTRUCTIONS: &str = include_str!("../../../AGENT.md");
 
+type Command = fn(&[String]) -> !;
+
+/// Every command a person types. The help page lists exactly these.
+const COMMANDS: &[(&str, Command)] = &[
+    ("help", help_cmd),
+    ("version", version_cmd),
+    ("doctor", doctor_cmd),
+    ("init", init_cmd),
+    ("build", build),
+    ("box", run_box),
+    ("ps", ps),
+    ("attach", attach),
+    ("stop", stop_cmd),
+    ("rename", rename_cmd),
+    ("reset", reset_cmd),
+    ("remove", remove_cmd),
+    ("role", roles::role_cmd),
+    ("gc", gc_cmd),
+    ("secret", secret_cmd),
+];
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    match args.first().map(String::as_str) {
-        // Asked for, so it goes to stdout and exits 0 — a page you have to
-        // redirect stderr to read is a page nobody pipes anywhere.
-        Some("help" | "--help" | "-h") => {
-            print!("{}", help::page());
-            std::process::exit(0);
-        }
-        // Asked for, so it prints to stdout and exits 0. A person checking
-        // which wormhole they have, or a bug report quoting it, wants a
-        // plain line and a zero exit, not a refusal's usage wall.
-        Some("version" | "--version" | "-V") => {
-            println!("wormhole {}", wormhole_core::VERSION);
-            std::process::exit(0);
-        }
-        Some("doctor") => {
-            let verdict = doctor::evaluate(probes::run_all());
-            print!("{verdict}");
-            std::process::exit(verdict.status.exit_code());
-        }
-        Some("build") => build(&args[1..]),
-        Some("box") => run_box(&args[1..]),
-        Some("role") => roles::role_cmd(&args[1..]),
-        Some("init") => init_cmd(&args[1..]),
-        Some("stop") => stop_cmd(&args[1..]),
-        Some("remove") => remove_cmd(&args[1..]),
-        Some("reset") => reset_cmd(&args[1..]),
-        Some("rename") => rename_cmd(&args[1..]),
-        Some("gc") => gc_cmd(&args[1..]),
-        Some("ps") => ps(&args[1..]),
-        Some("attach") => attach(&args[1..]),
-        Some("secret") => secret_cmd(&args[1..]),
-        None => tui(),
-        Some("__boxed") => boundary::boxed_child(&args[1..]),
-        Some("__probe") => probes::child_probe(),
-        _ => usage("unknown command"),
+    let Some(name) = args.first().map(String::as_str) else {
+        tui();
+    };
+    let rest = &args[1..];
+    match name {
+        "--help" | "-h" => help_cmd(rest),
+        "--version" | "-V" => version_cmd(rest),
+        // wormhole's own re-entries, not for anybody to type.
+        "__boxed" => boundary::boxed_child(rest),
+        "__probe" => probes::child_probe(),
+        _ => match COMMANDS.iter().find(|(known, _)| *known == name) {
+            Some((_, run)) => run(rest),
+            None => usage("unknown command"),
+        },
     }
+}
+
+/// Asked for, so it goes to stdout and exits 0.
+fn help_cmd(_: &[String]) -> ! {
+    print!("{}", help::page());
+    std::process::exit(0);
+}
+
+fn version_cmd(_: &[String]) -> ! {
+    println!("wormhole {}", wormhole_core::VERSION);
+    std::process::exit(0);
+}
+
+fn doctor_cmd(_: &[String]) -> ! {
+    let verdict = doctor::evaluate(probes::run_all());
+    print!("{verdict}");
+    std::process::exit(verdict.status.exit_code());
 }
 
 /// Builds the image this workspace's manifest describes, or reports that
 /// it is already built. Two caches: the fetched rootfs under its tarball
 /// digest, the installed image under its recipe digest.
 fn build(args: &[String]) -> ! {
-    let parsed = run::parse_box_args(args).unwrap_or_else(|e| usage(&e.to_string()));
-    if parsed.command.is_some() || !parsed.env.is_empty() {
-        usage("usage: wormhole build [--role <name|dir|ref>]");
-    }
-    let resolved = roles::resolve_manifest(parsed.role.as_deref());
+    let role = match args {
+        [] => None,
+        [flag, role] if flag == "--role" => Some(role.as_str()),
+        _ => usage(&help::usage("build")),
+    };
+    let resolved = roles::resolve_manifest(role);
     let image = ensure_image(&resolved.manifest, &data_home());
     println!("image ready: {}", image.display());
     std::process::exit(0);
@@ -100,7 +118,7 @@ const STARTER: &str = include_str!("../../../templates/wormhole.toml");
 /// anything at all would run.
 fn init_cmd(args: &[String]) -> ! {
     if !args.is_empty() {
-        usage("usage: wormhole init");
+        usage(&help::usage("init"));
     }
     let path = PathBuf::from(MANIFEST);
     // Never over an existing one. It is somebody's recipe and there is no
@@ -1420,7 +1438,7 @@ fn stop_box(data_home: &Path, id: u32) -> Result<(), String> {
 /// the same id `ps` prints and `attach` accepts.
 fn stop_cmd(args: &[String]) -> ! {
     let [id] = args else {
-        usage("usage: wormhole stop <id>");
+        usage(&help::usage("stop"));
     };
     let data_home = data_home();
     let entry = running_box(&data_home, id);
@@ -1803,7 +1821,7 @@ fn secret_cmd(args: &[String]) -> ! {
             write_secrets(&store);
             println!("{name} removed; the next box that asks for it asks you");
         }
-        _ => usage("usage: wormhole secret list | set NAME | remove NAME"),
+        _ => usage(&help::usage("secret")),
     }
     std::process::exit(0)
 }
@@ -1967,38 +1985,20 @@ fn usage(error: &str) -> ! {
 
 #[cfg(test)]
 mod tests {
-    /// The one thing a help page must never do: leave a command out.
-    ///
-    /// Read off the dispatch itself rather than a second list somebody has
-    /// to remember to update — that second list is exactly what drifts.
-    /// Internal commands (`__boxed` and friends) are not for anybody to
-    /// type, so they are not on the page and are skipped here.
+    use super::COMMANDS;
+
     #[test]
-    fn every_command_the_dispatch_answers_is_on_the_help_page() {
-        let source = include_str!("main.rs");
-        let page = wormhole_core::help::page();
-        let mut found = 0;
-        for arm in source.split("Some(\"").skip(1) {
-            let names = arm.split('"').next().expect("a quoted name");
-            for name in names.split("\" | \"") {
-                if name.starts_with("__") || name.starts_with('-') {
-                    continue;
-                }
-                found += 1;
-                assert!(
-                    page.contains(name),
-                    "`wormhole {name}` is dispatched and is not on the help page"
-                );
-            }
-        }
-        // A parser that matched nothing would pass every assertion above.
-        assert!(found > 10, "only found {found} commands to check");
+    fn the_help_page_lists_exactly_the_commands_the_dispatch_answers() {
+        let dispatched: std::collections::BTreeSet<&str> =
+            COMMANDS.iter().map(|(name, _)| *name).collect();
+        assert_eq!(dispatched, wormhole_core::help::verbs());
+        assert_eq!(
+            dispatched.len(),
+            COMMANDS.len(),
+            "a command is listed twice"
+        );
     }
 
-    /// The gap this closes: a panel with one key per verb can only have
-    /// as many verbs as there are letters, and the rest of the tool stays
-    /// on the command line. Read off the dispatch itself, like the help
-    /// page is, because a second list is exactly what drifts.
     #[test]
     fn every_command_the_dispatch_answers_is_in_the_palette() {
         use wormhole_core::home;
@@ -2036,32 +2036,10 @@ mod tests {
             panel.update(Press::Typed('j'), Viewport::FALLBACK);
         }
 
-        let source = include_str!("main.rs");
-        for arm in source.split("Some(\"").skip(1) {
-            let names = arm.split('"').next().expect("a quoted name");
-            for name in names.split("\" | \"") {
-                if name.starts_with("__") || name.starts_with('-') {
-                    continue;
-                }
-                assert!(
-                    offered.contains(&format!("wormhole {name}")),
-                    "`wormhole {name}` is dispatched and is in no palette entry:\n{offered}"
-                );
-            }
-        }
-    }
-    /// And the other way: a page that lists a command the tool does not
-    /// answer to sends the reader somewhere that does not exist.
-    #[test]
-    fn every_command_the_help_page_lists_is_one_the_dispatch_answers() {
-        let source = include_str!("main.rs");
-        for command in wormhole_core::help::commands() {
-            // `role add` and friends are dispatched by their first word,
-            // then by their verb inside `role_cmd`.
-            let word = command.split_whitespace().next().expect("a word");
+        for (name, _) in COMMANDS {
             assert!(
-                source.contains(&format!("Some(\"{word}\"")),
-                "the help page lists `wormhole {command}`, which nothing dispatches"
+                offered.contains(&format!("wormhole {name}")),
+                "`wormhole {name}` is dispatched and is in no palette entry:\n{offered}"
             );
         }
     }
