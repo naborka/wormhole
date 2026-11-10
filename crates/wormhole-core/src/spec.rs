@@ -73,9 +73,18 @@ pub struct BoxSpec {
     pub pidfile: Option<PathBuf>,
 }
 
+/// The names that describe the box itself. Wormhole sets them, so
+/// declaring one is refused rather than accepted and then ignored.
+pub const BOX_OWN_ENV: [&str; 3] = ["HOME", "HOSTNAME", "PATH"];
+
+/// `NAME is the box's own ...`: one sentence for a manifest and a flag.
+#[must_use]
+pub fn box_own_refusal(name: &str) -> String {
+    format!("{name} is the box's own: wormhole sets it, so it cannot be declared")
+}
+
 /// The environment a command in a box runs under: what was declared, and
-/// the three names that describe the box itself, which nothing declared
-/// may change.
+/// the names that describe the box itself.
 #[must_use]
 pub fn box_env(mut declared: BTreeMap<String, String>, home: &Path) -> BTreeMap<String, String> {
     declared.insert("HOME".to_owned(), home.display().to_string());

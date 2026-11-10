@@ -261,7 +261,8 @@ exists to prevent. Applying them needs a systemd user session;
 The box's environment is exactly the variables declared: here, or by
 `--env` on a start or an attach (see
 [the environment](boxes.md#the-environment)). An undeclared host variable
-never reaches the box.
+never reaches the box. `HOME`, `HOSTNAME` and `PATH` are the box's own:
+wormhole sets them, and declaring one is refused.
 
 ```toml
 [env.ANTHROPIC_API_KEY]

@@ -43,6 +43,7 @@ pub enum ParseError {
     UnusableAlias(String),
     EnvWithoutName,
     UnusableEnvName(String),
+    EnvBoxOwn(String),
     /// The command was typed wrong: answered with how it is typed.
     Usage(&'static str),
     UnreferencedAlone,
@@ -64,6 +65,9 @@ impl fmt::Display for ParseError {
             }
             ParseError::AliasWithoutName => write!(f, "--as needs a name"),
             ParseError::EnvWithoutName => write!(f, "--env needs NAME or NAME=VALUE"),
+            ParseError::EnvBoxOwn(name) => {
+                write!(f, "--env {name}: {}", crate::spec::box_own_refusal(name))
+            }
             ParseError::UnusableEnvName(name) => write!(
                 f,
                 "{name:?} cannot name a variable; letters, digits and _ only, \
@@ -136,6 +140,9 @@ fn parse_env_arg(text: &str) -> Result<EnvArg, ParseError> {
         && chars.all(|c| c.is_ascii_alphanumeric() || c == '_');
     if !named_like_one {
         return Err(ParseError::UnusableEnvName(name.to_owned()));
+    }
+    if crate::spec::BOX_OWN_ENV.contains(&name) {
+        return Err(ParseError::EnvBoxOwn(name.to_owned()));
     }
     Ok(EnvArg {
         name: name.to_owned(),
@@ -604,6 +611,18 @@ mod tests {
                 Err(ParseError::UnusableEnvName(
                     wrong.split('=').next().unwrap_or_default().to_owned()
                 )),
+                "{wrong}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_name_the_box_sets_for_itself_cannot_be_given_on_the_command_line() {
+        for wrong in ["PATH=/tmp", "HOME", "HOSTNAME=x"] {
+            let name = wrong.split('=').next().unwrap_or_default().to_owned();
+            assert_eq!(
+                parse_box_args(&strings(&["--env", wrong])),
+                Err(ParseError::EnvBoxOwn(name)),
                 "{wrong}"
             );
         }

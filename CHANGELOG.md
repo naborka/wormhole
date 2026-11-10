@@ -47,6 +47,12 @@ true.
 
 ### Other fixes
 
+- Declaring `HOME`, `HOSTNAME` or `PATH` is refused. Wormhole sets these
+  for every box; a declared one was accepted, shown by `ps`, and ignored.
+- A recipe that names only `package_sources` now writes them into the
+  image, as its digest always claimed.
+- `wormhole build` takes `--role` and nothing else. It took every `box`
+  flag and ignored them.
 - A start that fails leaves a box the next start resumes, not a home
   nothing can name. Each retry no longer makes another.
 - A host path bound inside a granted folder is mounted after the folder,

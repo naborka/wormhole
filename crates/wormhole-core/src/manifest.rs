@@ -294,6 +294,8 @@ pub enum ManifestError {
     EnvFixedConflict(String),
     /// `ask` beside a value that is never missing.
     EnvAskConflict(String),
+    /// A variable wormhole sets for every box.
+    EnvBoxOwn(String),
     NoProduct,
     /// A manifest that both names a role and carries a recipe.
     RoleAndImage,
@@ -364,6 +366,9 @@ impl fmt::Display for ManifestError {
                 "[env.{name}] has a value already, so `ask` could never \
                  act; drop it or drop `fixed`/`default`"
             ),
+            ManifestError::EnvBoxOwn(name) => {
+                write!(f, "[env.{name}]: {}", crate::spec::box_own_refusal(name))
+            }
             ManifestError::EnvFixedConflict(name) => write!(
                 f,
                 "[env.{name}] is fixed, so `default` could never act; \
@@ -474,6 +479,9 @@ pub fn parse(text: &str) -> Result<Manifest, ManifestError> {
     for (name, var) in &manifest.env {
         if var.fixed.is_some() && !var.default.is_empty() {
             return Err(ManifestError::EnvFixedConflict(name.clone()));
+        }
+        if crate::spec::BOX_OWN_ENV.contains(&name.as_str()) {
+            return Err(ManifestError::EnvBoxOwn(name.clone()));
         }
         if var.ask && (var.fixed.is_some() || !var.default.is_empty()) {
             return Err(ManifestError::EnvAskConflict(name.clone()));
@@ -694,6 +702,16 @@ mod tests {
                 .map(String::as_str),
             Some("vt100")
         );
+    }
+
+    #[test]
+    fn a_name_the_box_sets_for_itself_cannot_be_declared() {
+        for name in crate::spec::BOX_OWN_ENV {
+            assert_eq!(
+                parse(&text(&format!("[env.{name}]\nfixed = \"x\"\n"))),
+                Err(ManifestError::EnvBoxOwn(name.to_owned())),
+            );
+        }
     }
 
     /// A fixed value already answers the question `default` asks, so a
