@@ -3923,6 +3923,7 @@ mod tests {
             path: std::path::PathBuf::from("/data/images/abc"),
             bytes: 2_000_000,
             verdict: crate::gc::Verdict::Unreferenced("no box names it".to_owned()),
+            guard: None,
         }];
         let sweep = crate::gc::Sweep {
             delete: false,

@@ -145,6 +145,18 @@ pub(crate) fn try_lock(file: &Path) -> Result<Option<Flock<std::fs::File>>, Stri
     }
 }
 
+/// Whether somebody holds this claim now, for a report. A shared probe,
+/// dropped at once; a claim nobody ever made is held by nobody.
+pub(crate) fn held(file: &Path) -> bool {
+    let Ok(file) = std::fs::File::open(file) else {
+        return false;
+    };
+    matches!(
+        Flock::lock(file, FlockArg::LockSharedNonblock),
+        Err((_, nix::errno::Errno::EWOULDBLOCK))
+    )
+}
+
 /// The same claim, waited for instead of refused — and saying so, because
 /// a wait nobody explains looks like a hang.
 ///

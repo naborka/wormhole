@@ -684,6 +684,7 @@ fn store_items(data_home: &Path) -> Vec<gc::Item> {
     // go: the digests running boxes are using, and the recipes kept ones
     // start from.
     let mut referenced = BTreeSet::new();
+    let mut running = BTreeMap::new();
 
     // A dead box's directory holds a whole root copy. Walked once and
     // never reaped here: `ps` and the panel reap, and a reap in the middle
@@ -695,7 +696,10 @@ fn store_items(data_home: &Path) -> Vec<gc::Item> {
                 // A running box was copied from its image, and under
                 // `rootfs = "readonly"` it *is* the image. Its entry says
                 // which, so nothing can delete a box's root in flight.
-                referenced.extend(running_image(&path));
+                if let Some(entry) = running_entry(&path) {
+                    referenced.extend(image_digest(&entry));
+                    running.insert(entry.key(), pid);
+                }
                 gc::Verdict::Live(format!("pid {pid} is running"))
             }
             Some(pid) => gc::Verdict::Dead(format!("pid {pid} is gone")),
@@ -705,6 +709,7 @@ fn store_items(data_home: &Path) -> Vec<gc::Item> {
             bytes: tree_bytes(&path),
             path,
             verdict,
+            guard: None,
         });
     }
 
@@ -727,6 +732,8 @@ fn store_items(data_home: &Path) -> Vec<gc::Item> {
             continue;
         };
         let record = read_record(data_home, &key).ok();
+        let guard = Some(paths::lock_file(data_home, &key));
+        let process = running.get(&key).copied();
         keys.insert(key);
         // A home that could not be read is a recipe that could not be
         // asked, so it counts against completeness like an unreadable one.
@@ -736,12 +743,14 @@ fn store_items(data_home: &Path) -> Vec<gc::Item> {
                 bytes: tree_bytes(&path),
                 verdict: gc::home_verdict(None),
                 path,
+                guard,
             });
             continue;
         };
         let read = read_recipe(&record, &mut recipes);
         let workspace = record.workspace.display().to_string();
         let verdict = gc::home_verdict(Some(gc::Evidence {
+            running: process,
             workspace: &workspace,
             any_workspace_exists: record.workspaces().any(Path::is_dir),
             recipe: gc::recipe(&record, read, Path::is_dir),
@@ -759,6 +768,7 @@ fn store_items(data_home: &Path) -> Vec<gc::Item> {
             bytes: tree_bytes(&path),
             verdict,
             path,
+            guard,
         });
     }
 
@@ -780,6 +790,7 @@ fn store_items(data_home: &Path) -> Vec<gc::Item> {
                 bytes: tree_bytes(&path),
                 verdict: verdict(key, &keys),
                 path,
+                guard: None,
             });
         }
     }
@@ -791,15 +802,24 @@ fn store_items(data_home: &Path) -> Vec<gc::Item> {
     ] {
         for entry in read_dir(&dir) {
             let path = entry.path();
-            let digest = path
+            let name = path
                 .file_name()
                 .and_then(|name| name.to_str())
-                .unwrap_or_default()
-                .to_owned();
+                .unwrap_or_default();
+            // A tree still being assembled is its builder's, not a digest
+            // nobody references.
+            let (verdict, guard) = match name.strip_suffix(paths::PARTIAL) {
+                Some(digest) => {
+                    let claim = paths::build_lock(data_home, digest);
+                    (gc::partial_verdict(lock::held(&claim), what), Some(claim))
+                }
+                None => (gc::built_verdict(name, &referenced, complete, what), None),
+            };
             items.push(gc::Item {
                 bytes: tree_bytes(&path),
-                verdict: gc::built_verdict(&digest, &referenced, complete, what),
+                verdict,
                 path,
+                guard,
             });
         }
     }
@@ -817,7 +837,16 @@ fn store_items(data_home: &Path) -> Vec<gc::Item> {
 fn give_back(plan: &gc::Plan<'_>, loud: bool) -> usize {
     let mut refused = 0usize;
     for item in &plan.take {
-        match image::remove(&item.path) {
+        // Removed only under the claim that guards it: the scan read the
+        // store a moment ago, and a box may have started since.
+        let removed = match &item.guard {
+            None => image::remove(&item.path),
+            Some(guard) => lock::try_lock(guard).and_then(|claim| match claim {
+                Some(_held) => image::remove(&item.path),
+                None => Err(format!("{} is in use; left alone", item.path.display())),
+            }),
+        };
+        match removed {
             Ok(()) if loud => println!("removed {}", item.path.display()),
             Ok(()) => {}
             Err(why) => {
@@ -848,12 +877,14 @@ fn sweep_store(data_home: &Path, unreferenced: bool) -> Result<(), String> {
     }
 }
 
-/// The image a running box is using, from the entry it wrote at start.
-/// `None` when the entry cannot be read — a box mid-start has not written
-/// one yet, and a scan must not decide anything from that.
-fn running_image(box_dir: &Path) -> Option<String> {
+/// A running box's entry, as it wrote it at start. `None` when it cannot
+/// be read: a box mid-start has not written one yet.
+fn running_entry(box_dir: &Path) -> Option<registry::Entry> {
     let text = std::fs::read_to_string(box_dir.join("box.toml")).ok()?;
-    let entry = registry::parse(&text).ok()?;
+    registry::parse(&text).ok()
+}
+
+fn image_digest(entry: &registry::Entry) -> Option<String> {
     Path::new(&entry.image)
         .file_name()
         .and_then(|name| name.to_str())

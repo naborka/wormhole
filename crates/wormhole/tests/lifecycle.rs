@@ -392,3 +392,96 @@ fn gc_never_takes_a_build_claim() {
     assert!(output.status.success(), "{}", said(&output));
     assert!(lock.exists(), "a held build claim was removed");
 }
+
+/// A home whose workspace is gone, which a bare `--delete` would take.
+fn a_home_gc_would_take(data: &Path) -> (PathBuf, String) {
+    let ws = common::a_dir(data, "gone");
+    let id = first_id(&ws);
+    let home = keep(data, &record(&ws, &id, None));
+    std::fs::remove_dir_all(&ws).expect("workspace gone");
+    (home, paths::box_key(&ws, &id))
+}
+
+fn hold(lock: &Path) -> nix::fcntl::Flock<std::fs::File> {
+    std::fs::create_dir_all(lock.parent().expect("locks dir")).expect("locks dir");
+    let file = std::fs::File::create(lock).expect("lock file");
+    nix::fcntl::Flock::lock(file, nix::fcntl::FlockArg::LockExclusiveNonblock)
+        .map_err(|(_, e)| e)
+        .expect("the claim")
+}
+
+#[test]
+fn gc_takes_a_home_nothing_can_start_again() {
+    let temp = tempfile::tempdir().expect("temp dir");
+    let data = temp.path();
+    let (home, _) = a_home_gc_would_take(data);
+
+    let output = wormhole(data, data, &["gc", "--delete"]);
+
+    assert!(output.status.success(), "{}", said(&output));
+    assert!(!home.exists());
+}
+
+#[test]
+fn gc_calls_the_home_of_a_running_box_live() {
+    let temp = tempfile::tempdir().expect("temp dir");
+    let data = temp.path();
+    let (home, key) = a_home_gc_would_take(data);
+    let pid = std::process::id();
+    let dir = paths::box_dir(data, pid);
+    std::fs::create_dir_all(&dir).expect("box dir");
+    let entry = registry::Entry {
+        pid,
+        box_id: paths::key_id(&key).expect("an id").to_owned(),
+        key: Some(key),
+        workspace: data.join("gone"),
+        image: "/i".to_owned(),
+        agent: None,
+        name: None,
+        alias: None,
+        started_unix: 1,
+    };
+    std::fs::write(
+        dir.join("box.toml"),
+        registry::to_toml(&entry).expect("toml"),
+    )
+    .expect("entry");
+
+    let output = wormhole(data, data, &["gc", "--delete"]);
+
+    assert!(output.status.success(), "{}", said(&output));
+    assert!(said(&output).contains("is running"), "{}", said(&output));
+    assert!(home.exists(), "gc took the home of a running box");
+}
+
+#[test]
+fn gc_does_not_take_a_home_whose_claim_is_held() {
+    let temp = tempfile::tempdir().expect("temp dir");
+    let data = temp.path();
+    let (home, key) = a_home_gc_would_take(data);
+    let _claim = hold(&paths::lock_file(data, &key));
+
+    let output = wormhole(data, data, &["gc", "--delete"]);
+
+    assert!(!output.status.success(), "{}", said(&output));
+    assert!(home.exists(), "gc took a home somebody holds");
+}
+
+#[test]
+fn gc_leaves_a_build_in_progress_and_takes_one_that_died() {
+    let temp = tempfile::tempdir().expect("temp dir");
+    let data = temp.path();
+    let building = "c".repeat(64);
+    let died = "d".repeat(64);
+    let in_progress = paths::partial(&put_image(data, &building));
+    std::fs::rename(paths::image_dir(data, &building), &in_progress).expect("partial");
+    let left_over = paths::partial(&put_image(data, &died));
+    std::fs::rename(paths::image_dir(data, &died), &left_over).expect("partial");
+    let _claim = hold(&paths::build_lock(data, &building));
+
+    let output = wormhole(data, data, &["gc", "--delete", "--unreferenced"]);
+
+    assert!(output.status.success(), "{}", said(&output));
+    assert!(in_progress.exists(), "gc took a build in progress");
+    assert!(!left_over.exists(), "gc left a build that died");
+}

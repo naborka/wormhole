@@ -17,6 +17,10 @@ pub struct Item {
     pub path: PathBuf,
     pub bytes: u64,
     pub verdict: Verdict,
+    /// The claim that must be held while this is removed: a box's for its
+    /// home, a build's for a half-built tree. A verdict is a reading; the
+    /// claim is what makes acting on it safe.
+    pub guard: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -106,6 +110,16 @@ pub fn built_verdict(
     }
 }
 
+/// A tree a build was still assembling. `building` is whether that
+/// build's claim is held now; with nobody holding it the build died.
+pub fn partial_verdict(building: bool, what: &str) -> Verdict {
+    if building {
+        Verdict::Live(format!("this {what} is being built now"))
+    } else {
+        Verdict::Dead(format!("a build of this {what} that never finished"))
+    }
+}
+
 /// Whether a lock file is still a claim on anything, from its file stem
 /// and the key of every kept home. A box's lock whose home is gone belongs
 /// to a box that no longer exists.
@@ -179,6 +193,8 @@ pub fn recipe(
 /// What `gc` knows about one kept box.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Evidence<'a> {
+    /// The process running in it now.
+    pub running: Option<u32>,
     /// Where it last ran.
     pub workspace: &'a str,
     /// Whether any workspace it ran in is still there.
@@ -200,6 +216,9 @@ pub fn home_verdict(evidence: Option<Evidence<'_>>) -> Verdict {
                 .to_owned(),
         );
     };
+    if let Some(pid) = evidence.running {
+        return Verdict::Live(format!("pid {pid} is running in it"));
+    }
     let workspace = evidence.workspace;
     match evidence.recipe {
         Recipe::Gone(role) => Verdict::Dead(format!(
@@ -356,6 +375,7 @@ mod tests {
 
     fn kept(any_workspace_exists: bool, recipe: Recipe) -> Option<Evidence<'static>> {
         Some(Evidence {
+            running: None,
             workspace: "/home/me/proj",
             any_workspace_exists,
             recipe,
@@ -550,7 +570,25 @@ mod tests {
             path: PathBuf::from(path),
             bytes,
             verdict,
+            guard: None,
         }
+    }
+
+    #[test]
+    fn a_home_with_a_process_in_it_is_live_whatever_else_is_gone() {
+        let verdict = home_verdict(Some(Evidence {
+            running: Some(42),
+            workspace: "/home/me/proj",
+            any_workspace_exists: false,
+            recipe: Recipe::Gone("/roles/x".to_owned()),
+        }));
+        assert_eq!(verdict, Verdict::Live("pid 42 is running in it".to_owned()));
+    }
+
+    #[test]
+    fn a_half_built_tree_is_live_while_built_and_dead_after() {
+        assert!(!taken(&partial_verdict(true, "image"), WIDE));
+        assert!(taken(&partial_verdict(false, "image"), LOOK));
     }
 
     #[test]

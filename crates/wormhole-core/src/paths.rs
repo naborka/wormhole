@@ -238,9 +238,11 @@ pub fn is_build_lock(stem: &str) -> bool {
 /// half-written one must never be mistaken for a finished one.
 pub fn partial(dir: &Path) -> PathBuf {
     let mut partial = dir.to_owned().into_os_string();
-    partial.push(".partial");
+    partial.push(PARTIAL);
     PathBuf::from(partial)
 }
+
+pub const PARTIAL: &str = ".partial";
 
 #[cfg(test)]
 mod tests {
