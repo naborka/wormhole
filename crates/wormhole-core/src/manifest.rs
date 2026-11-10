@@ -1,5 +1,5 @@
 //! The box recipe, as written in `wormhole.toml`: which base to start
-//! from, what to install into it, which agent runs, and what it may see.
+//! from, what to install into it, which product runs, and what it may see.
 //! Parsing, validation and the decisions that follow from it — fetching,
 //! installing and launching live in the `wormhole` binary.
 //!
@@ -103,13 +103,13 @@ pub struct Artifact {
 #[serde(deny_unknown_fields)]
 pub struct Agent {
     /// Products this role may run. A string or a list of known names.
-    /// Empty means a box with no agent. A list is a choice at start:
+    /// Empty means a box that runs none. A list is a choice at start:
     /// `--run` names one, a terminal picks, a kept box keeps its own.
     /// Not `name`: the box has one of those, and two keys spelled alike in
     /// adjacent tables is how a misplaced line becomes a valid one.
     #[serde(default, deserialize_with = "deserialize_run")]
     pub run: Vec<String>,
-    /// Passed to the agent as its model, when it takes one.
+    /// Passed to the product as its model, when it takes one.
     #[serde(default)]
     pub model: Option<String>,
     /// A file beside the manifest with extra instructions, appended after
@@ -280,9 +280,9 @@ pub enum ManifestError {
     ArtifactPath(String),
     /// An artifact in a recipe with no build line at all.
     ArtifactWithNoBuild(String),
-    UnknownAgent(String),
+    UnknownProduct(String),
     /// `run` names the same product twice.
-    DuplicateAgent(String),
+    DuplicateProduct(String),
     /// `model` with more than one `run` name: no one product to give it to.
     ModelOnManyRuns,
     /// `--run` named a known product this role does not offer.
@@ -294,7 +294,7 @@ pub enum ManifestError {
     EnvFixedConflict(String),
     /// `ask` beside a value that is never missing.
     EnvAskConflict(String),
-    NoAgent,
+    NoProduct,
     /// A manifest that both names a role and carries a recipe.
     RoleAndImage,
     /// A recipe was wanted and this manifest hands its box to a role.
@@ -336,12 +336,12 @@ impl fmt::Display for ManifestError {
                 "[[image.artifact]] {url} is fetched for a recipe with no `build` line \
                  at all, so nothing could read it and the image would be the same without it"
             ),
-            ManifestError::UnknownAgent(name) => write!(
+            ManifestError::UnknownProduct(name) => write!(
                 f,
                 "unknown agent {name}; wormhole knows {}",
                 product::names().collect::<Vec<_>>().join(", ")
             ),
-            ManifestError::DuplicateAgent(name) => {
+            ManifestError::DuplicateProduct(name) => {
                 write!(f, "run names {name} twice")
             }
             ManifestError::ModelOnManyRuns => write!(
@@ -369,7 +369,7 @@ impl fmt::Display for ManifestError {
                 "[env.{name}] is fixed, so `default` could never act; \
                  drop one of them"
             ),
-            ManifestError::NoAgent => write!(f, "no agent named, so there is nothing to run"),
+            ManifestError::NoProduct => write!(f, "no agent named, so there is nothing to run"),
         }
     }
 }
@@ -465,7 +465,7 @@ pub fn parse(text: &str) -> Result<Manifest, ManifestError> {
     for name in &manifest.agent.run {
         product::known(name)?;
         if !seen.insert(name) {
-            return Err(ManifestError::DuplicateAgent(name.clone()));
+            return Err(ManifestError::DuplicateProduct(name.clone()));
         }
     }
     if manifest.agent.run.len() > 1 && manifest.agent.model.is_some() {
@@ -519,7 +519,7 @@ pub fn declarations(manifest: &Manifest, product: Option<&Product>) -> BTreeMap<
     }
     // Mounting the host's bundle is not enough on its own: the clients in
     // the box mostly do not read that path unless they are told to, and
-    // the agent's own runtime never reads the filesystem at all. Named as
+    // the product's own runtime never reads the filesystem at all. Named as
     // defaults, so a manifest that declares one of these means it and wins.
     if manifest.access.host_ca {
         for (name, bundle) in crate::ca::readers_pointing_at(crate::ca::CA_BUNDLE_IN_BOX) {
@@ -653,11 +653,11 @@ mod tests {
     }
 
     #[test]
-    fn an_agent_wormhole_cannot_launch_is_refused_at_parse_time() {
+    fn a_product_wormhole_cannot_launch_is_refused_at_parse_time() {
         let text = format!("{}[agent]\nrun = \"telepathy\"\n", minimal());
         assert_eq!(
             parse(&text),
-            Err(ManifestError::UnknownAgent("telepathy".to_owned()))
+            Err(ManifestError::UnknownProduct("telepathy".to_owned()))
         );
     }
 
@@ -910,7 +910,7 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_run_list_is_refused_rather_than_read_as_no_agent() {
+    fn an_empty_run_list_is_refused_rather_than_read_as_no_product() {
         let err = parse(&text("[agent]\nrun = []\n")).unwrap_err();
         assert!(
             matches!(err, ManifestError::Syntax(ref d) if d.contains("at least one")),
@@ -922,7 +922,7 @@ mod tests {
     fn a_run_list_with_a_duplicate_is_refused() {
         assert_eq!(
             parse(&text("[agent]\nrun = [\"claude\", \"claude\"]\n")),
-            Err(ManifestError::DuplicateAgent("claude".to_owned()))
+            Err(ManifestError::DuplicateProduct("claude".to_owned()))
         );
     }
 

@@ -423,7 +423,7 @@ pub fn need_run(offered: &[String]) -> String {
 }
 
 pub(crate) fn known(name: &str) -> Result<&'static Product, ManifestError> {
-    named(name).ok_or_else(|| ManifestError::UnknownAgent(name.to_owned()))
+    named(name).ok_or_else(|| ManifestError::UnknownProduct(name.to_owned()))
 }
 
 /// The product this start runs. `requested` is `--run`; omitted, the
@@ -488,7 +488,7 @@ pub fn launch_command(
     manifest: &Manifest,
     product: Option<&Product>,
 ) -> Result<Vec<String>, ManifestError> {
-    let product = product.ok_or(ManifestError::NoAgent)?;
+    let product = product.ok_or(ManifestError::NoProduct)?;
     Ok(product.launch_command(manifest.agent.preflight.is_some()))
 }
 
@@ -735,12 +735,12 @@ mod tests {
 
     /// A manifest whose role offers `names`, in that order.
     fn offering(names: &[&str]) -> Manifest {
-        let agent = match names {
+        let table = match names {
             [] => String::new(),
             names => format!("[agent]\nrun = [\"{}\"]\n", names.join("\", \"")),
         };
         crate::manifest::parse(&format!(
-            "version = {}\n{agent}[image]\nbase = \"https://example.test/rootfs.tar.gz\"\n\
+            "version = {}\n{table}[image]\nbase = \"https://example.test/rootfs.tar.gz\"\n\
              base_sha256 = \"{}\"\n",
             crate::manifest::VERSION,
             "0".repeat(64)
@@ -749,10 +749,10 @@ mod tests {
     }
 
     #[test]
-    fn no_agent_means_nothing_to_run() {
+    fn no_product_means_nothing_to_run() {
         assert_eq!(
             launch_command(&offering(&[]), None),
-            Err(ManifestError::NoAgent)
+            Err(ManifestError::NoProduct)
         );
     }
 
@@ -804,7 +804,7 @@ mod tests {
         let manifest = offering(&["claude", "grok"]);
         assert_eq!(
             bound_name(&manifest, Some("telepathy")),
-            Err(ManifestError::UnknownAgent("telepathy".to_owned()))
+            Err(ManifestError::UnknownProduct("telepathy".to_owned()))
         );
     }
 

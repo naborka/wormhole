@@ -1,5 +1,5 @@
 //! What a start writes into the box home before the agent runs: the
-//! instructions, the preflight hook, the rules, the agent's first-run
+//! instructions, the preflight hook, the rules, the product's first-run
 //! answers and its login.
 //!
 //! Both sides are confined. The home is the agent's, and a workspace's
@@ -34,7 +34,7 @@ pub(crate) fn home(home: &Confined, seeds: &Seeds<'_>) -> Result<Vec<(String, St
     instructions(home, seeds)?;
     preflight(home, seeds)?;
     rules(home, seeds)?;
-    agent_config(home, seeds)?;
+    product_config(home, seeds)?;
     for (target, content) in seeds.product.map_or(&[][..], |product| product.owned_files) {
         home.write(target, content.as_bytes(), PUBLIC)?;
     }
@@ -42,8 +42,8 @@ pub(crate) fn home(home: &Confined, seeds: &Seeds<'_>) -> Result<Vec<(String, St
 }
 
 /// The text lands once, in `AGENTS.md` at the home root. The path the
-/// agent reads holds a pointer to it: an import line, or a symlink for an
-/// agent with no import syntax.
+/// product reads holds a pointer to it: an import line, or a symlink for
+/// a product with no import syntax.
 fn instructions(home: &Confined, seeds: &Seeds<'_>) -> Result<(), String> {
     let Some(product) = seeds.product else {
         return Ok(());
@@ -98,10 +98,10 @@ fn named(source: &Confined, what: &str, path: &str) -> Result<String, String> {
         .ok_or_else(|| format!("cannot read {what} {path}: no such file"))
 }
 
-/// Merged, never overwritten, so logins and the agent's own choices in
+/// Merged, never overwritten, so logins and the product's own choices in
 /// the kept home survive. A login handed over carries the host's account
 /// fields along, where the box has none of its own.
-fn agent_config(home: &Confined, seeds: &Seeds<'_>) -> Result<(), String> {
+fn product_config(home: &Confined, seeds: &Seeds<'_>) -> Result<(), String> {
     let Some(product) = seeds.product else {
         return Ok(());
     };

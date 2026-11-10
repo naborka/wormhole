@@ -1,22 +1,22 @@
-//! What wormhole writes into a box home before the agent starts, beyond
+//! What wormhole writes into a box home before the product starts, beyond
 //! the instructions file: the answers to questions the box's existence
-//! already settles, merged into the agent's own config files.
+//! already settles, merged into the product's own config files.
 
 use serde_json::{Map, Value};
 
 use crate::product::{ConfigWrite, Entry, Format, Rule};
 
-/// One of the agent's config files as a start leaves it: what the box home
+/// One of a product's config files as a start leaves it: what the box home
 /// held, `existing`, with every entry of `write` applied. For a start that
 /// hands over a login, the login fields of the host's own copy, `host`,
 /// are carried in where the box has none of its own, so a `/login` the box
-/// did is never undone. Everything else in the file is the agent's own and
+/// did is never undone. Everything else in the file is the product's own and
 /// survives.
 ///
 /// # Errors
 ///
 /// A file that does not parse, or a key an entry passes through that holds
-/// something other than a table: the agent's data is refused, never
+/// something other than a table: the product's data is refused, never
 /// overwritten.
 pub fn config_file(
     write: &ConfigWrite,
@@ -187,8 +187,8 @@ mod tests {
         .expect("valid manifest")
     }
 
-    /// Every file a start writes for `agent`, merged into what `home`
-    /// already held there, by file.
+    /// Every file a start writes when `[agent]` holds `agent`, merged into
+    /// what `home` already held there, by file.
     fn start(
         agent: &str,
         home: &[(&str, &str)],
@@ -311,9 +311,9 @@ mod tests {
 
     /// What the box settles it settles on every start: a past session
     /// cannot talk it out of it. Everything else in the file is the
-    /// agent's own and survives.
+    /// product's own and survives.
     #[test]
-    fn a_settled_answer_replaces_what_the_agent_wrote_and_nothing_else() {
+    fn a_settled_answer_replaces_what_the_product_wrote_and_nothing_else() {
         let own = r#"{"permissions":{"defaultMode":"default","allow":["Bash"]},"hooks":{"PreToolUse":[]}}"#;
         let settings = json_in(
             CLAUDE,
@@ -346,7 +346,7 @@ mod tests {
         assert_eq!(settings["switchModelsOnFlag"], json!(true));
     }
 
-    /// The kept home accumulates the agent's own state — logins,
+    /// The kept home accumulates the product's own state: logins,
     /// counters. Seeding must never destroy it.
     #[test]
     fn everything_claude_wrote_survives_the_merge() {
@@ -424,10 +424,10 @@ mod tests {
     }
 
     /// Order is meaning in some of these files: kilo takes the last
-    /// permission rule that matches, so a start that sorted the agent's
+    /// permission rule that matches, so a start that sorted the product's
     /// keys would change what it allows.
     #[test]
-    fn a_merge_keeps_the_agents_keys_in_the_agents_order() {
+    fn a_merge_keeps_the_products_keys_in_the_products_order() {
         let before = |text: &str, first: &str, second: &str| {
             let at = |key: &str| text.find(key).unwrap_or_else(|| panic!("{key} in {text}"));
             at(first) < at(second)
@@ -499,7 +499,7 @@ mod tests {
         assert!(err.contains("config.toml is not valid TOML"), "{err}");
     }
 
-    /// A key an answer has to pass through holds the agent's own data,
+    /// A key an answer has to pass through holds the product's own data,
     /// so the file is refused rather than that data overwritten.
     #[test]
     fn a_value_where_a_table_belongs_is_refused_not_replaced() {

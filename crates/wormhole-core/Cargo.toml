@@ -9,7 +9,7 @@ license.workspace = true
 # in src/lib.rs.
 [dependencies]
 serde = { version = "1", features = ["derive"] }
-# `preserve_order` here and on toml: a merge keeps an agent's keys where it
+# `preserve_order` here and on toml: a merge keeps a product's keys where it
 # put them, and kilo reads its permission rules in that order.
 serde_json = { version = "1", features = ["preserve_order"] }
 sha2 = "0.10"
