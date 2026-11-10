@@ -1,9 +1,5 @@
 //! Resource limits on a box, as cgroup v2 files.
 //!
-//! CONCEPT.md §10 claims runaway resource use is enforced. Until these are
-//! applied that claim is false, and a document asserting a protection the
-//! code does not implement is worse than no claim at all.
-//!
 //! Everything here is the translation from what a person writes in a
 //! manifest to what the kernel reads in a cgroup file. Creating the cgroup
 //! and moving the box into it is the binary's.

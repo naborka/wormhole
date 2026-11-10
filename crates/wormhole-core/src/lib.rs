@@ -46,8 +46,8 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
 
 #[cfg(test)]
 mod purity {
-    /// The purity rule from PLAN.md: this crate makes decisions only —
-    /// no OS, no I/O, no async. Enforced against the manifest itself.
+    /// This crate makes decisions only: no OS, no I/O, no async. Enforced
+    /// against its own manifest.
     #[test]
     fn core_has_no_os_or_io_dependencies() {
         let manifest = include_str!("../Cargo.toml");

@@ -52,7 +52,6 @@ The security gaps are in `CONCEPT.md`, section 7. These are the rest.
 | An image built and never started from reads `unreferenced` | by design: that is why `--unreferenced` is its own flag |
 | The root copy is `cp --reflink=auto`: free on Btrfs and XFS, a full copy on ext4 | use `rootfs = "readonly"` there |
 | A reused pid can make a dead box look alive until its directory is removed | if it bites |
-| `__run`, the internal command the kernel tests drive, inherits the host's environment and uses the host's `/usr` when given no image | when nothing needs it |
 
 ## Tests
 
