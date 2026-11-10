@@ -10,6 +10,9 @@ use wormhole_core::{home, manifest, paths, recipe, registry, source};
 
 use super::{a_dir, a_record, binary, keep_box, kept_record, rootfs_tarball};
 
+/// What a box says when it has got past its claim and reached the image.
+pub const REACHED_THE_IMAGE: &str = "no image for this manifest yet";
+
 /// `[agent]` for a box that runs claude and names nothing else.
 pub const RUNS_CLAUDE: &str = "[agent]\nrun = \"claude\"\n";
 

@@ -4,7 +4,7 @@
 use std::path::Path;
 
 mod common;
-use common::sandbox::{Sandbox, an_entry, stderr, stdout};
+use common::sandbox::{Sandbox, an_entry, stderr, stdout, write_manifest};
 
 fn write_home(sandbox: &Sandbox, key: &str, id: &str) {
     let mut record = common::a_record(Path::new("/home/me/proj"), id, Some("api"));
@@ -242,6 +242,23 @@ fn ps_names_every_workspace_one_box_has_served() {
         line_of(&said, &gone.display().to_string()).ends_with("(gone)"),
         "{said}"
     );
+}
+
+/// A `wormhole ps --all` that could not see an idle box would make it
+/// unreachable however well it was kept.
+#[test]
+fn an_idle_box_is_listed_so_it_can_be_resumed() {
+    let sandbox = Sandbox::new();
+    write_manifest(sandbox.workspace(), &sandbox.rootfs(), "");
+    assert!(sandbox.build().status.success());
+    sandbox.start(&[]);
+
+    let all = stdout(&sandbox.wormhole(&["ps", "--all"]));
+    assert!(all.contains(&sandbox.box_id(0)), "{all}");
+    assert!(all.contains("idle"), "{all}");
+    // Running boxes only, by default: nothing is running here.
+    let running = stdout(&sandbox.wormhole(&["ps"]));
+    assert!(running.contains("no boxes running"), "{running}");
 }
 
 /// The one line of `said` that names `what`, trimmed. The table pads to

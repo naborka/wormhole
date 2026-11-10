@@ -1,9 +1,6 @@
-//! `wormhole role add` end to end, against a git repository on this disk.
-//!
-//! The remote is a real repository built here, so these tests need `git`
-//! and no network at all — and they exercise the same code path a
-//! `https://` URL would, because `git fetch` does not care which it is
-//! handed.
+//! Roles: reaching one by directory, installed name or pinned commit, the
+//! `wormhole role` verbs, and what a box made from a role keeps. A fetched
+//! role comes from a git repository built on this disk: `git` and no network.
 
 use std::path::PathBuf;
 use std::process::Command;
@@ -12,7 +9,7 @@ use wormhole_core::{paths, source};
 
 mod common;
 use common::on_a_terminal;
-use common::sandbox::{Base, Sandbox, a_manifest, stderr, stdout};
+use common::sandbox::{Base, RUNS_CLAUDE, Sandbox, a_manifest, stderr, stdout, write_manifest};
 
 /// A git repository holding the given files, and the commit that is its
 /// pin.
@@ -684,5 +681,158 @@ fn a_workspace_naming_an_unfetched_pin_refuses_and_names_the_command() {
         stderr(&refused).contains("wormhole role add"),
         "{}",
         stderr(&refused)
+    );
+}
+
+/// A role is a manifest plus instructions kept in the user's config; it
+/// serves workspaces that carry no `wormhole.toml` of their own.
+#[test]
+fn a_role_serves_a_workspace_without_a_manifest() {
+    let sandbox = Sandbox::new();
+    let role = write_manifest(
+        &sandbox.config().join("wormhole/roles/tester"),
+        &sandbox.rootfs(),
+        "[agent]\nrun = \"claude\"\ninstructions = \"ROLE.md\"\n",
+    );
+    std::fs::write(role.join("ROLE.md"), "You test things.\n").expect("role instructions");
+
+    let build = sandbox.wormhole(&["build", "--role", "tester"]);
+    assert!(build.status.success(), "{}", stderr(&build));
+
+    sandbox.start(&["--role", "tester"]);
+    let text = std::fs::read_to_string(sandbox.kept_home().join("AGENTS.md"))
+        .expect("instructions seeded");
+    assert!(text.contains("You test things."), "{text}");
+}
+
+/// `--role` is the user speaking; the workspace file is a default. The
+/// explicit word wins, or a workspace with its own manifest could never
+/// try another role.
+#[test]
+fn an_explicit_role_beats_the_workspace_manifest() {
+    let sandbox = Sandbox::new();
+    let base = sandbox.rootfs();
+    write_manifest(
+        sandbox.workspace(),
+        &base,
+        "[agent]\nrun = \"claude\"\ninstructions = \"WS.md\"\n",
+    );
+    std::fs::write(sandbox.workspace().join("WS.md"), "From the workspace.\n")
+        .expect("ws instructions");
+    let role = write_manifest(
+        &sandbox.config().join("wormhole/roles/tester"),
+        &base,
+        "[agent]\nrun = \"claude\"\ninstructions = \"ROLE.md\"\n",
+    );
+    std::fs::write(role.join("ROLE.md"), "From the role.\n").expect("role instructions");
+    assert!(sandbox.build().status.success());
+
+    let output = sandbox.start(&["--role", "tester"]);
+    assert!(
+        stdout(&output).contains("manifest: role tester"),
+        "the box must say which manifest it uses:\n{}",
+        stdout(&output)
+    );
+    let text = std::fs::read_to_string(sandbox.kept_home().join("AGENTS.md"))
+        .expect("instructions seeded");
+    assert!(text.contains("From the role."), "{text}");
+    assert!(!text.contains("From the workspace."), "{text}");
+}
+
+/// A role argument with a path separator is the role's directory itself —
+/// no install into the config dir needed to try one out.
+#[test]
+fn a_role_can_be_named_by_its_path() {
+    let sandbox = Sandbox::new();
+    let role = write_manifest(
+        &sandbox.path().join("elsewhere/tester"),
+        &sandbox.rootfs(),
+        "",
+    );
+
+    for named_as in [role.display().to_string(), "../elsewhere/tester".to_owned()] {
+        let output = sandbox.wormhole(&["build", "--role", &named_as]);
+        assert!(
+            output.status.success(),
+            "--role {named_as}: {}",
+            stderr(&output)
+        );
+    }
+}
+
+/// The whole want: one home, its login and its setup, for every project a
+/// role is started in.
+#[test]
+fn a_role_that_resumes_anywhere_resumes_its_box_in_a_new_workspace() {
+    let sandbox = Sandbox::new();
+    let role = role_dir(
+        &sandbox,
+        "role",
+        &format!("{RUNS_CLAUDE}resume = \"anywhere\"\n"),
+    );
+    let first = sandbox.dir("a");
+    let (id, _) = sandbox.a_role_box(&first, &role);
+
+    let output = sandbox.wormhole(&["box", "--role", role.to_str().expect("utf-8")]);
+    let stdout = stdout(&output);
+    assert!(
+        stdout.contains(&format!(
+            "box: {id} (resumed; last used in {})",
+            first.display()
+        )),
+        "{output:?}"
+    );
+}
+
+/// Not saying keeps every existing role's answer: a box per workspace.
+#[test]
+fn a_role_that_resumes_here_makes_a_new_box_in_a_new_workspace() {
+    let sandbox = Sandbox::new();
+    let role = role_dir(&sandbox, "role", RUNS_CLAUDE);
+    let first = sandbox.dir("a");
+    let (id, _) = sandbox.a_role_box(&first, &role);
+
+    let output = sandbox.wormhole(&["box", "--role", role.to_str().expect("utf-8")]);
+    let stdout = stdout(&output);
+    assert!(stdout.contains("(new)"), "{output:?}");
+    assert!(!stdout.contains(&id), "{output:?}");
+}
+
+/// The bug this pins: `--id` read the recipe of the directory it was typed
+/// in and wrote that over the record, so a role box forgot its role.
+#[test]
+fn naming_a_role_box_from_another_workspace_starts_it_with_its_own_role() {
+    let sandbox = Sandbox::new();
+    write_manifest(sandbox.workspace(), &Base::nowhere("here"), RUNS_CLAUDE);
+    let role = write_manifest(
+        &sandbox.path().join("role"),
+        &Base::nowhere("role-recipe"),
+        RUNS_CLAUDE,
+    );
+    let first = sandbox.dir("a");
+    let (id, _) = sandbox.a_role_box(&first, &role);
+
+    let output = sandbox.wormhole(&["box", "--id", &id]);
+    let said = common::said(&output);
+    assert!(said.contains("role-recipe"), "{said}");
+    assert!(!said.contains("nothing/here"), "{said}");
+    assert!(!said.contains("belongs to"), "{said}");
+}
+
+/// A box is made from one role for its whole life; naming it with another
+/// is a refusal, never a quiet change of what its home holds.
+#[test]
+fn naming_a_box_with_another_role_is_refused() {
+    let sandbox = Sandbox::new();
+    let alphaca = role_dir(&sandbox, "alphaca", RUNS_CLAUDE);
+    let java = role_dir(&sandbox, "java", RUNS_CLAUDE);
+    let (id, _) = sandbox.a_role_box(sandbox.workspace(), &alphaca);
+
+    let output = sandbox.wormhole(&["box", "--id", &id, "--role", java.to_str().expect("utf-8")]);
+    assert!(!output.status.success(), "{output:?}");
+    let refusal = stderr(&output);
+    assert!(
+        refusal.contains(&wormhole_core::source::dir_source(&alphaca)),
+        "{refusal}"
     );
 }

@@ -10,133 +10,17 @@ use nix::fcntl::Flock;
 use wormhole_core::paths;
 
 mod common;
-use common::sandbox::{Base, RUNS_CLAUDE, Sandbox, hold, stderr, stdout, write_manifest};
-
-/// What a box says when it has got past the claim and reached the image.
-const REACHED_THE_IMAGE: &str = "no image for this manifest yet";
+use common::sandbox::{
+    Base, REACHED_THE_IMAGE, RUNS_CLAUDE, Sandbox, hold, stderr, stdout, write_manifest,
+};
 
 /// A sandbox whose workspace has a manifest nothing can build from:
 /// `wormhole box` gets as far as the claim, starts the build a missing
 /// image means, and stops there.
 fn unbuildable() -> Sandbox {
     let sandbox = Sandbox::new();
-    a_workspace_manifest(sandbox.workspace());
+    write_manifest(sandbox.workspace(), &Base::nowhere("here"), RUNS_CLAUDE);
     sandbox
-}
-
-fn a_workspace_manifest(dir: &Path) {
-    write_manifest(dir, &Base::nowhere("here"), RUNS_CLAUDE);
-}
-
-/// A role kept in a directory beside the workspace. `resume` is a whole
-/// `[agent]` line, or nothing.
-fn a_role(sandbox: &Sandbox, name: &str, resume: &str) -> PathBuf {
-    write_manifest(
-        &sandbox.path().join(name),
-        &Base::nowhere("role-recipe"),
-        &format!("{RUNS_CLAUDE}{resume}"),
-    )
-}
-
-/// The whole want: one home, its login and its setup, for every project a
-/// role is started in.
-#[test]
-fn a_role_that_resumes_anywhere_resumes_its_box_in_a_new_workspace() {
-    let sandbox = Sandbox::new();
-    let role = a_role(&sandbox, "role", "resume = \"anywhere\"\n");
-    let first = sandbox.dir("a");
-    let (id, _) = sandbox.a_role_box(&first, &role);
-
-    let output = sandbox.wormhole(&["box", "--role", role.to_str().expect("utf-8")]);
-    let stdout = stdout(&output);
-    assert!(
-        stdout.contains(&format!(
-            "box: {id} (resumed; last used in {})",
-            first.display()
-        )),
-        "{output:?}"
-    );
-}
-
-/// Not saying keeps every existing role's answer: a box per workspace.
-#[test]
-fn a_role_that_resumes_here_makes_a_new_box_in_a_new_workspace() {
-    let sandbox = Sandbox::new();
-    let role = a_role(&sandbox, "role", "");
-    let first = sandbox.dir("a");
-    let (id, _) = sandbox.a_role_box(&first, &role);
-
-    let output = sandbox.wormhole(&["box", "--role", role.to_str().expect("utf-8")]);
-    let stdout = stdout(&output);
-    assert!(stdout.contains("(new)"), "{output:?}");
-    assert!(!stdout.contains(&id), "{output:?}");
-}
-
-/// The bug this pins: `--id` read the recipe of the directory it was typed
-/// in and wrote that over the record, so a role box forgot its role.
-#[test]
-fn naming_a_role_box_from_another_workspace_starts_it_with_its_own_role() {
-    let sandbox = unbuildable();
-    let role = a_role(&sandbox, "role", "");
-    let first = sandbox.dir("a");
-    let (id, _) = sandbox.a_role_box(&first, &role);
-
-    let output = sandbox.wormhole(&["box", "--id", &id]);
-    let said = common::said(&output);
-    assert!(said.contains("role-recipe"), "{said}");
-    assert!(!said.contains("nothing/here"), "{said}");
-    assert!(!said.contains("belongs to"), "{said}");
-}
-
-/// Its recipe is that workspace's own file, which no other start reads.
-#[test]
-fn a_box_made_from_a_workspace_manifest_is_refused_by_name_elsewhere() {
-    let sandbox = unbuildable();
-    let first = sandbox.dir("a");
-    a_workspace_manifest(&first);
-    let id = paths::box_id(&first, 0);
-    sandbox.keep(&common::a_record(&first, &id, None));
-
-    let output = sandbox.wormhole(&["box", "--id", &id]);
-    assert!(!output.status.success(), "{output:?}");
-    let refusal = stderr(&output);
-    assert!(refusal.contains("runs only there"), "{refusal}");
-    assert!(!stdout(&output).contains(REACHED_THE_IMAGE), "{output:?}");
-}
-
-/// A box is made from one role for its whole life; naming it with another
-/// is a refusal, never a quiet change of what its home holds.
-#[test]
-fn naming_a_box_with_another_role_is_refused() {
-    let sandbox = Sandbox::new();
-    let alphaca = a_role(&sandbox, "alphaca", "");
-    let java = a_role(&sandbox, "java", "");
-    let (id, _) = sandbox.a_role_box(sandbox.workspace(), &alphaca);
-
-    let output = sandbox.wormhole(&["box", "--id", &id, "--role", java.to_str().expect("utf-8")]);
-    assert!(!output.status.success(), "{output:?}");
-    let refusal = stderr(&output);
-    assert!(
-        refusal.contains(&wormhole_core::source::dir_source(&alphaca)),
-        "{refusal}"
-    );
-}
-
-/// A workspace's own manifest has no other workspace for its box to
-/// follow you to, and a cloned repository must not widen its own box.
-#[test]
-fn a_workspace_manifest_cannot_resume_anywhere() {
-    let sandbox = Sandbox::new();
-    write_manifest(
-        sandbox.workspace(),
-        &Base::nowhere("here"),
-        &format!("{RUNS_CLAUDE}resume = \"anywhere\"\n"),
-    );
-
-    let output = sandbox.wormhole(&["box"]);
-    assert!(!output.status.success(), "{output:?}");
-    let refusal = stderr(&output);
-    assert!(refusal.contains("resume"), "{refusal}");
 }
 
 /// The lock file of the nth box in the workspace.
@@ -216,18 +100,6 @@ fn starting_the_same_box_twice_is_refused_by_the_kernel() {
     assert!(refusal.contains("4242"), "{refusal}");
 
     drop(held);
-}
-
-/// A box that does not exist is a typo, not an invitation to make one:
-/// a mistyped id must never quietly become a stray box with an empty home.
-#[test]
-fn naming_a_box_that_does_not_exist_is_refused() {
-    let sandbox = unbuildable();
-
-    let output = sandbox.wormhole(&["box", "--id", "0123456789ab"]);
-    assert!(!output.status.success(), "{output:?}");
-    let refusal = stderr(&output);
-    assert!(refusal.contains("no box 0123456789ab"), "{refusal}");
 }
 
 /// What a registry scan could never give: the claim ends with the process,

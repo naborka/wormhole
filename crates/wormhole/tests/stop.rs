@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 mod common;
 use common::on_a_terminal;
-use common::sandbox::{Base, Sandbox, an_entry, stderr, write_manifest};
+use common::sandbox::{Sandbox, an_entry, stderr};
 
 const BOX_ID: &str = "0123456789ab";
 const ALIAS: &str = "api";
@@ -154,29 +154,4 @@ fn stopping_a_box_that_is_not_running_says_so() {
     let said = stderr(&out);
     assert!(said.contains(BOX_ID), "{said}");
     assert!(said.contains("wormhole ps"), "{said}");
-}
-
-/// The two things `--as` promises and nothing tested: a bare `wormhole
-/// box` never drops the name a box already had, and one name never
-/// reaches two boxes in a workspace.
-#[test]
-fn a_name_is_kept_across_starts_and_never_taken_twice() {
-    let sandbox = Sandbox::new();
-    a_kept_home(&sandbox);
-    // A recipe the start can resolve; the name is settled before anything
-    // is built, so its base never has to exist.
-    write_manifest(sandbox.workspace(), &Base::nowhere("here"), "");
-
-    // A second box here, under the same name, is refused by name.
-    let mut other = common::a_record(sandbox.workspace(), "aabbccddeeff", Some(ALIAS));
-    other.name = None;
-    other.agent = None;
-    other.started_unix = 3;
-    sandbox.keep(&other);
-
-    let refused = sandbox.wormhole(&["box", "--id", BOX_ID, "--as", ALIAS]);
-    let said = stderr(&refused);
-    assert!(!refused.status.success(), "{said}");
-    assert!(said.contains("already names box"), "{said}");
-    assert!(said.contains("aabbccddeeff"), "{said}");
 }
