@@ -35,7 +35,7 @@ impl Host {
 
     /// wormhole outside tmux, finding the recording `tmux` first.
     fn wormhole(&self) -> Command {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_wormhole"));
+        let mut command = common::binary();
         let path = std::env::var("PATH").unwrap_or_default();
         command
             .env("XDG_DATA_HOME", &self.data)

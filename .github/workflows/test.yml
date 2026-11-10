@@ -1,0 +1,24 @@
+name: test
+
+on:
+  push:
+    branches: [dev]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      # The toolchain the workspace names, so a lint that is new in a
+      # later one cannot fail a commit that passed where it was written.
+      - run: |
+          rustup toolchain install 1.97 --profile minimal --component clippy,rustfmt
+          rustup default 1.97
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets --features kernel-tests -- -D warnings
+      - run: cargo test --workspace

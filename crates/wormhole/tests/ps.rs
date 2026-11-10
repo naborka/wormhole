@@ -17,7 +17,7 @@ fn ps_all(data_home: &Path) -> Output {
 }
 
 fn run_ps(data_home: &Path, args: &[&str]) -> Output {
-    std::process::Command::new(env!("CARGO_BIN_EXE_wormhole"))
+    common::binary()
         .args(args)
         .env("XDG_DATA_HOME", data_home)
         .output()

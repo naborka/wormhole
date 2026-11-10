@@ -163,7 +163,7 @@ fn a_workspace_manifest_cannot_resume_anywhere() {
 }
 
 fn run_box(workspace: &Path, data_home: &Path, args: &[&str]) -> std::process::Output {
-    std::process::Command::new(env!("CARGO_BIN_EXE_wormhole"))
+    common::binary()
         .arg("box")
         .args(args)
         .current_dir(workspace)

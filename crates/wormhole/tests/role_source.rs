@@ -41,7 +41,7 @@ impl Sandbox {
     }
 
     fn command(&self, args: &[&str]) -> Command {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_wormhole"));
+        let mut command = common::binary();
         command
             .args(args)
             .current_dir(&self.workspace)

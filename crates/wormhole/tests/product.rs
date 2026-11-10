@@ -36,7 +36,7 @@ fn write_role(dir: &Path, run: &str) {
 }
 
 fn box_cmd(data: &Path, cwd: &Path, args: &[&str]) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_wormhole"));
+    let mut command = common::binary();
     command
         .args(args)
         .current_dir(cwd)

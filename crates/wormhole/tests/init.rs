@@ -3,11 +3,13 @@
 //! smallest one it printed carried a rootfs URL and its sixty-four hex
 //! characters for a person to source by hand.
 
+mod common;
+
 use std::path::Path;
-use std::process::{Command, Output};
+use std::process::Output;
 
 fn wormhole(workspace: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_wormhole"))
+    common::binary()
         .args(args)
         .current_dir(workspace)
         .env("XDG_DATA_HOME", workspace.join("data"))

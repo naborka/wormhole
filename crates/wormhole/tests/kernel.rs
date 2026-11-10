@@ -10,7 +10,7 @@ use common::{build_in, one_image, rootfs_with_a_shell};
 use std::os::unix::fs::PermissionsExt;
 
 fn wormhole(args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_wormhole"))
+    common::binary()
         .args(args)
         .output()
         .expect("wormhole binary should spawn")
@@ -21,7 +21,7 @@ fn wormhole(args: &[&str]) -> Output {
 fn spawn_until_ready(args: &[&str]) -> std::process::Child {
     use std::io::{BufRead, BufReader};
 
-    let mut child = Command::new(env!("CARGO_BIN_EXE_wormhole"))
+    let mut child = common::binary()
         .args(args)
         .stdout(std::process::Stdio::piped())
         .spawn()
@@ -499,7 +499,7 @@ fn attach_joins_a_running_box() {
     )
     .expect("entry written");
 
-    let attached = Command::new(env!("CARGO_BIN_EXE_wormhole"))
+    let attached = common::binary()
         .args(["attach", BOX_ID, "--", "sh", "-c", "uname -n"])
         .env("XDG_DATA_HOME", temp.path())
         .output()
@@ -556,7 +556,7 @@ fn an_attached_session_is_narrowed_like_the_box_itself() {
     .expect("entry written");
 
     let attach = |command: &str| {
-        Command::new(env!("CARGO_BIN_EXE_wormhole"))
+        common::binary()
             .args(["attach", BOX_ID, "--", "sh", "-c", command])
             .env("XDG_DATA_HOME", temp.path())
             .output()
@@ -716,7 +716,7 @@ impl RealBox {
     }
 
     fn run(&self, args: &[&str], script: &str) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_wormhole"))
+        common::binary()
             .arg("box")
             .args(args)
             .args(["--", "/bin/sh", "-c", script])
@@ -814,7 +814,7 @@ fn a_shared_login_is_the_host_file_in_the_box() {
 fn a_box_holds_no_environment_but_the_declared() {
     let real = RealBox::new("");
 
-    let output = Command::new(env!("CARGO_BIN_EXE_wormhole"))
+    let output = common::binary()
         .args(["box", "--", "/bin/sh", "-c", "echo \"leak=[$HOST_ONLY]\""])
         .current_dir(real.temp.path().join("workspace"))
         .env("XDG_DATA_HOME", &real.data)

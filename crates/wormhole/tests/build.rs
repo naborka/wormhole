@@ -2,7 +2,6 @@
 //! network and no namespaces.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 mod common;
 use common::{build_in, one_image, rootfs_tarball};
@@ -91,7 +90,7 @@ fn a_box_with_no_image_builds_one_instead_of_refusing() {
     std::fs::create_dir_all(&workspace).expect("workspace");
     write_manifest(&workspace, &url, &digest, "");
 
-    let output = Command::new(env!("CARGO_BIN_EXE_wormhole"))
+    let output = common::binary()
         .args(["box", "--", "/bin/true"])
         .current_dir(&workspace)
         .env("XDG_DATA_HOME", &data_home)
@@ -139,7 +138,7 @@ fn a_second_build_waits_for_the_one_already_running() {
     )
     .expect("this test holds the build");
 
-    let mut child = Command::new(env!("CARGO_BIN_EXE_wormhole"))
+    let mut child = common::binary()
         .arg("build")
         .current_dir(&workspace)
         .env("XDG_DATA_HOME", &data_home)
@@ -228,7 +227,7 @@ fn gc_names_a_cached_artifact_it_cannot_prove_unwanted() {
     std::fs::create_dir_all(cached.parent().expect("a directory")).expect("cache dir");
     std::fs::write(&cached, "some fetched bytes").expect("cached artifact");
 
-    let output = Command::new(env!("CARGO_BIN_EXE_wormhole"))
+    let output = common::binary()
         .arg("gc")
         .env("XDG_DATA_HOME", &data_home)
         .output()
@@ -287,7 +286,7 @@ fn box_seeds_the_kept_home_with_the_instructions() {
     std::fs::write(workspace.join("ROLE.md"), "Be the architect.\n").expect("role written");
     assert!(build_in(&workspace, &data_home).status.success());
 
-    let _ = Command::new(env!("CARGO_BIN_EXE_wormhole"))
+    let _ = common::binary()
         .args(["box", "--", "/bin/true"])
         .current_dir(&workspace)
         .env("XDG_DATA_HOME", &data_home)
@@ -353,7 +352,7 @@ fn a_workspace_holds_as_many_boxes_as_you_make() {
     assert!(build_in(&workspace, &data_home).status.success());
 
     let box_here = |args: &[&str]| {
-        let output = Command::new(env!("CARGO_BIN_EXE_wormhole"))
+        let output = common::binary()
             .arg("box")
             .args(args)
             .args(["--", "/bin/true"])
@@ -413,7 +412,7 @@ fn a_start_records_its_name_and_its_role_where_each_belongs() {
     let role_arg = role.display().to_string();
 
     let run = |args: &[&str]| {
-        let output = Command::new(env!("CARGO_BIN_EXE_wormhole"))
+        let output = common::binary()
             .args(args)
             .current_dir(&workspace)
             .env("XDG_DATA_HOME", &data_home)
@@ -480,7 +479,7 @@ fn a_home_from_before_box_ids_is_resumed_not_orphaned() {
     .expect("legacy stamp");
     std::fs::write(legacy.join("history"), "what the agent remembers").expect("kept state");
 
-    let output = Command::new(env!("CARGO_BIN_EXE_wormhole"))
+    let output = common::binary()
         .args(["box", "--", "/bin/true"])
         .current_dir(&workspace)
         .env("XDG_DATA_HOME", &data_home)
@@ -530,7 +529,7 @@ fn a_record_left_in_the_home_moves_host_side_at_the_next_start() {
     )
     .expect("legacy record");
 
-    let output = Command::new(env!("CARGO_BIN_EXE_wormhole"))
+    let output = common::binary()
         .args(["box", "--id", "api", "--", "/bin/true"])
         .current_dir(&workspace)
         .env("XDG_DATA_HOME", &data_home)
@@ -559,7 +558,7 @@ fn an_idle_box_is_listed_so_it_can_be_resumed() {
     std::fs::create_dir_all(&workspace).expect("workspace");
     write_manifest(&workspace, &url, &digest, "");
     assert!(build_in(&workspace, &data_home).status.success());
-    let _ = Command::new(env!("CARGO_BIN_EXE_wormhole"))
+    let _ = common::binary()
         .args(["box", "--", "/bin/true"])
         .current_dir(&workspace)
         .env("XDG_DATA_HOME", &data_home)
@@ -567,7 +566,7 @@ fn an_idle_box_is_listed_so_it_can_be_resumed() {
         .expect("wormhole binary should spawn");
 
     let listed = |args: &[&str]| {
-        let output = Command::new(env!("CARGO_BIN_EXE_wormhole"))
+        let output = common::binary()
             .arg("ps")
             .args(args)
             .env("XDG_DATA_HOME", &data_home)
@@ -604,7 +603,7 @@ fn a_role_serves_a_workspace_without_a_manifest() {
     );
     std::fs::write(role.join("ROLE.md"), "You test things.\n").expect("role instructions");
 
-    let build = Command::new(env!("CARGO_BIN_EXE_wormhole"))
+    let build = common::binary()
         .args(["build", "--role", "tester"])
         .current_dir(&workspace)
         .env("XDG_DATA_HOME", &data_home)
@@ -617,7 +616,7 @@ fn a_role_serves_a_workspace_without_a_manifest() {
         String::from_utf8_lossy(&build.stderr)
     );
 
-    let _ = Command::new(env!("CARGO_BIN_EXE_wormhole"))
+    let _ = common::binary()
         .args(["box", "--role", "tester", "--", "/bin/true"])
         .current_dir(&workspace)
         .env("XDG_DATA_HOME", &data_home)
@@ -658,7 +657,7 @@ fn an_explicit_role_beats_the_workspace_manifest() {
     std::fs::write(role.join("ROLE.md"), "From the role.\n").expect("role instructions");
     assert!(build_in(&workspace, &data_home).status.success());
 
-    let output = Command::new(env!("CARGO_BIN_EXE_wormhole"))
+    let output = common::binary()
         .args(["box", "--role", "tester", "--", "/bin/true"])
         .current_dir(&workspace)
         .env("XDG_DATA_HOME", &data_home)
@@ -697,7 +696,7 @@ fn box_seeds_the_preflight_hook_into_the_kept_home() {
     std::fs::write(role.join("hooks/preflight.sh"), "echo ready\n").expect("hook written");
 
     let run = |args: &[&str]| {
-        Command::new(env!("CARGO_BIN_EXE_wormhole"))
+        common::binary()
             .args(args)
             .current_dir(&workspace)
             .env("XDG_DATA_HOME", &data_home)
@@ -732,7 +731,7 @@ fn a_missing_preflight_script_is_refused_before_the_box_starts() {
     );
     assert!(build_in(&workspace, &data_home).status.success());
 
-    let output = Command::new(env!("CARGO_BIN_EXE_wormhole"))
+    let output = common::binary()
         .args(["box", "--", "/bin/true"])
         .current_dir(&workspace)
         .env("XDG_DATA_HOME", &data_home)
@@ -769,7 +768,7 @@ fn box_seeds_the_rules_dir_into_the_kept_home_freshly() {
     std::fs::write(role.join("rules/old.md"), "Dropped later.\n").expect("rule written");
 
     let run = |args: &[&str]| {
-        Command::new(env!("CARGO_BIN_EXE_wormhole"))
+        common::binary()
             .args(args)
             .current_dir(&workspace)
             .env("XDG_DATA_HOME", &data_home)
@@ -816,7 +815,7 @@ fn a_missing_rules_dir_is_refused_before_the_box_starts() {
     );
     assert!(build_in(&workspace, &data_home).status.success());
 
-    let output = Command::new(env!("CARGO_BIN_EXE_wormhole"))
+    let output = common::binary()
         .args(["box", "--", "/bin/true"])
         .current_dir(&workspace)
         .env("XDG_DATA_HOME", &data_home)
@@ -844,7 +843,7 @@ fn a_role_can_be_named_by_its_path() {
     write_manifest(&role, &url, &digest, "");
 
     for named_as in [role.display().to_string(), "../elsewhere/tester".to_owned()] {
-        let output = Command::new(env!("CARGO_BIN_EXE_wormhole"))
+        let output = common::binary()
             .args(["build", "--role", &named_as])
             .current_dir(&workspace)
             .env("XDG_DATA_HOME", &data_home)

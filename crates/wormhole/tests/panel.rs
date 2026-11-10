@@ -10,7 +10,6 @@
 //! across the box list.
 
 use std::path::Path;
-use std::process::Command;
 
 mod common;
 use common::{on_a_terminal, shown};
@@ -19,7 +18,7 @@ use common::{on_a_terminal, shown};
 /// all. `q` is sent only once the hints are on screen, which is proof the
 /// panel is already in raw mode.
 fn panel_output(data_home: &Path) -> String {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_wormhole"));
+    let mut command = common::binary();
     command.env("XDG_DATA_HOME", data_home);
     on_a_terminal(command, "quit", b"q")
 }
@@ -52,7 +51,7 @@ fn x_then_y_removes_the_selected_box_from_the_panel() {
     let (id, workspace) = one_box(data);
     let home = common::keep_box(data, &common::a_record(&workspace, &id, None));
 
-    let mut command = Command::new(env!("CARGO_BIN_EXE_wormhole"));
+    let mut command = common::binary();
     command.env("XDG_DATA_HOME", data);
     // Three keys in one answer: ask, confirm, leave. The panel reads them
     // one at a time, which is what the sequence is here to prove.
@@ -104,7 +103,7 @@ fn enter_asks_where_to_start_an_idle_box() {
     record.earlier = vec![other.clone(), data.join("deleted")];
     common::keep_box(data, &record);
 
-    let mut command = Command::new(env!("CARGO_BIN_EXE_wormhole"));
+    let mut command = common::binary();
     command.env("XDG_DATA_HOME", data);
     // Enter opens the list, `q` backs out of it, `q` leaves the panel.
     let seen = shown(&on_a_terminal(command, "join, or start", b"\rqq"));
@@ -145,7 +144,7 @@ fn a_session_that_ends_comes_back_to_the_panel() {
     let (id, workspace) = one_box(data);
     common::keep_box(data, &common::a_record(&workspace, &id, None));
 
-    let mut command = Command::new(env!("CARGO_BIN_EXE_wormhole"));
+    let mut command = common::binary();
     command.env("XDG_DATA_HOME", data);
     // Enter opens the picker, Enter starts the box in its only folder. That
     // start fails at once: the folder has no manifest and the box names no
@@ -172,7 +171,7 @@ fn a_resize_redraws_the_panel_at_the_new_width() {
     let (id, workspace) = one_box(data);
     common::keep_box(data, &common::a_record(&workspace, &id, None));
 
-    let mut command = Command::new(env!("CARGO_BIN_EXE_wormhole"));
+    let mut command = common::binary();
     command.env("XDG_DATA_HOME", data);
     let (before, after) = common::resized(command, "quit", (40, 24), b"q");
     let (before, after) = (shown(&before), shown(&after));
@@ -223,7 +222,7 @@ fn question_mark_puts_every_key_of_the_screen_on_a_screen() {
     let (id, workspace) = one_box(data);
     common::keep_box(data, &common::a_record(&workspace, &id, None));
 
-    let mut command = Command::new(env!("CARGO_BIN_EXE_wormhole"));
+    let mut command = common::binary();
     command.env("XDG_DATA_HOME", data);
     // `?` opens the keys, `q` closes them, `q` leaves.
     let seen = shown(&on_a_terminal(command, "quit", b"?qq"));
@@ -244,7 +243,7 @@ fn tab_reaches_the_rest_of_the_tool() {
     let (id, workspace) = one_box(data);
     common::keep_box(data, &common::a_record(&workspace, &id, None));
 
-    let mut command = Command::new(env!("CARGO_BIN_EXE_wormhole"));
+    let mut command = common::binary();
     command.env("XDG_DATA_HOME", data);
     command.env("XDG_CONFIG_HOME", data.join("config"));
     // Round every tab and back to the boxes, then leave.
@@ -266,7 +265,7 @@ fn the_palette_lists_the_commands_with_the_lines_they_run() {
     let (id, workspace) = one_box(data);
     common::keep_box(data, &common::a_record(&workspace, &id, None));
 
-    let mut command = Command::new(env!("CARGO_BIN_EXE_wormhole"));
+    let mut command = common::binary();
     command.env("XDG_DATA_HOME", data);
     // `:` opens it, `q` backs out, `q` leaves.
     let seen = shown(&on_a_terminal(command, "quit", b":qq"));
@@ -283,7 +282,7 @@ fn a_removal_picked_from_the_palette_still_asks() {
     let (id, workspace) = one_box(data);
     let home = common::keep_box(data, &common::a_record(&workspace, &id, None));
 
-    let mut command = Command::new(env!("CARGO_BIN_EXE_wormhole"));
+    let mut command = common::binary();
     command.env("XDG_DATA_HOME", data);
     // Open, filter to the one entry, end the typing, choose it, then
     // answer the question with anything but `y`, and leave.
@@ -300,7 +299,7 @@ fn a_control_chord_is_not_the_letter_under_it() {
     let (id, workspace) = one_box(data);
     common::keep_box(data, &common::a_record(&workspace, &id, None));
 
-    let mut command = Command::new(env!("CARGO_BIN_EXE_wormhole"));
+    let mut command = common::binary();
     command.env("XDG_DATA_HOME", data);
     // Ctrl-D, Ctrl-X, then a real `q`.
     let seen = shown(&on_a_terminal(command, "quit", b"\x04\x18q"));
@@ -322,7 +321,7 @@ fn control_c_leaves_a_filter_instead_of_typing_into_it() {
     let (id, workspace) = one_box(data);
     common::keep_box(data, &common::a_record(&workspace, &id, None));
 
-    let mut command = Command::new(env!("CARGO_BIN_EXE_wormhole"));
+    let mut command = common::binary();
     command.env("XDG_DATA_HOME", data);
     let seen = shown(&on_a_terminal(command, "quit", b"/zz\x03q"));
 

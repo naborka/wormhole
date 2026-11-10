@@ -81,7 +81,7 @@ fn ended(child: &mut Child) -> bool {
 }
 
 fn wormhole(data_home: &Path) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_wormhole"));
+    let mut command = common::binary();
     command.env("XDG_DATA_HOME", data_home);
     command
 }
@@ -218,7 +218,7 @@ fn a_name_is_kept_across_starts_and_never_taken_twice() {
     other.started_unix = 3;
     keep_box(temp.path(), &other);
 
-    let refused = Command::new(env!("CARGO_BIN_EXE_wormhole"))
+    let refused = common::binary()
         .args(["box", "--id", BOX_ID, "--as", ALIAS])
         .current_dir(temp.path())
         .env("XDG_DATA_HOME", temp.path())

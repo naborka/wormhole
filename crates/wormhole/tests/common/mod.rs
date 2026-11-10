@@ -8,16 +8,13 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-/// Retries an attempt until it answers or two seconds pass — the one
-/// wait-until-listening loop, however a test's server comes up.
-pub fn await_ready<T>(mut attempt: impl FnMut() -> Option<T>) -> Option<T> {
-    for _ in 0..100 {
-        if let Some(ready) = attempt() {
-            return Some(ready);
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    None
+/// The binary under test, with a config home that does not exist: no
+/// test may read the developer's own roles and secrets, and one that
+/// needs a config home names its own.
+pub fn binary() -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_wormhole"));
+    command.env("XDG_CONFIG_HOME", "/nonexistent/wormhole-test-config");
+    command
 }
 
 pub fn repo_root() -> &'static Path {
@@ -269,23 +266,32 @@ pub fn rootfs_with_a_shell(dir: &Path) -> (String, String) {
         .output()
         .expect("ldd should run");
     for line in String::from_utf8_lossy(&ldd.stdout).lines() {
-        let library = match line.split_once("=> ") {
-            Some((_, rest)) => rest.split_whitespace().next(),
-            None => line.split_whitespace().next(),
+        // `name => /found/there (0x…)`, or `/the/loader (0x…)` alone.
+        let (asked, found) = match line.split_once("=> ") {
+            Some((asked, found)) => (asked.trim(), found.split_whitespace().next()),
+            None => (line.split_whitespace().next().unwrap_or_default(), None),
         };
-        let Some(library) = library.filter(|path| path.starts_with('/')) else {
+        let Some(library) = found.or(Some(asked)).filter(|path| path.starts_with('/')) else {
             continue;
         };
-        let target = content.join(library.trim_start_matches('/'));
-        std::fs::create_dir_all(target.parent().expect("a directory")).expect("library dir");
-        std::fs::copy(library, &target).expect("library");
+        // Where it was found, and where it is asked for by full path: the
+        // loader is named absolutely in the binary, and on a merged-usr
+        // host that is not where `ldd` says it lives.
+        for at in [asked, library] {
+            if !at.starts_with('/') {
+                continue;
+            }
+            let target = content.join(at.trim_start_matches('/'));
+            std::fs::create_dir_all(target.parent().expect("a directory")).expect("library dir");
+            std::fs::copy(library, &target).expect("library");
+        }
     }
     tarball_of(dir, &content)
 }
 
 /// `wormhole build` in `workspace`, against a data home of its own.
 pub fn build_in(workspace: &Path, data_home: &Path) -> std::process::Output {
-    Command::new(env!("CARGO_BIN_EXE_wormhole"))
+    binary()
         .arg("build")
         .current_dir(workspace)
         .env("XDG_DATA_HOME", data_home)
@@ -304,12 +310,8 @@ pub fn one_image(data_home: &Path) -> std::path::PathBuf {
 }
 
 /// `wormhole <args>` in `cwd`, against a data home of its own.
-///
-/// The one spawner, so a variable every test needs — `XDG_DATA_HOME`
-/// today, and the config home the moment a test cares about roles — is
-/// added in one place rather than in each file that forgot.
 pub fn wormhole(data_home: &Path, cwd: &Path, args: &[&str]) -> std::process::Output {
-    Command::new(env!("CARGO_BIN_EXE_wormhole"))
+    binary()
         .args(args)
         .current_dir(cwd)
         .env("XDG_DATA_HOME", data_home)
