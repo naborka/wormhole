@@ -35,7 +35,6 @@ ships in this repository: `roles/alphaca`.
 |---|---|
 | Edit grants in the panel and write them back to a manifest | `n` picks a role and previews it; changing a grant still means editing the file |
 | A limit on what a role may ask for | today the approval screen is the whole defence |
-| Reclaim `checkouts/` | `gc` proves images, bases and artifacts; a fetched role's checkout is never removed |
 | Run a box under `[limits]` on a real systemd in a test | the tests prove the scope is asked for, not that systemd holds it |
 | Several agents in one box | needs a separate namespace set per session; today each agent is its own box |
 

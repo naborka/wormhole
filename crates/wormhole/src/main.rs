@@ -827,6 +827,37 @@ fn store_items(data_home: &Path) -> Vec<gc::Item> {
         }
     }
 
+    // A box keeps its role by name or by the ref it was typed as, so a
+    // commit is wanted for as long as either still points at it.
+    let (mut pinned, pins_read) = roles::pinned_commits();
+    pinned.extend(typed_commits(data_home, &keys));
+    for entry in read_dir(&paths::checkouts_dir(data_home)) {
+        let path = entry.path();
+        let name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or_default();
+        let (verdict, guard) = match name.strip_suffix(paths::PARTIAL) {
+            Some(commit) => {
+                let claim = paths::build_lock(data_home, commit);
+                (
+                    gc::partial_verdict(lock::held(&claim), "checkout"),
+                    Some(claim),
+                )
+            }
+            None => (
+                gc::checkout_verdict(paths::checkout_commit(name), &pinned, pins_read),
+                None,
+            ),
+        };
+        items.push(gc::Item {
+            bytes: tree_bytes(&path),
+            verdict,
+            path,
+            guard,
+        });
+    }
+
     // Biggest first: what is worth deciding about is what is worth seeing.
     items.sort_by_key(|item| std::cmp::Reverse(item.bytes));
     items
@@ -878,6 +909,17 @@ fn sweep_store(data_home: &Path, unreferenced: bool) -> Result<(), String> {
             plan.take.len()
         )),
     }
+}
+
+/// The commits kept boxes name outright: a box started as
+/// `--role <url>@<sha>` records that ref, with no installed name behind it.
+fn typed_commits(data_home: &Path, keys: &BTreeSet<String>) -> Vec<String> {
+    keys.iter()
+        .filter_map(|key| read_record(data_home, key).ok())
+        .filter_map(|record| record.role_ref())
+        .filter_map(|typed| wormhole_core::source::parse_ref(&typed).ok())
+        .map(|pinned| pinned.sha)
+        .collect()
 }
 
 /// A running box's entry, as it wrote it at start. `None` when it cannot

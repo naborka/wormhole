@@ -184,12 +184,21 @@ pub fn checkout_dir(data_home: &Path, sha: &str) -> PathBuf {
 /// repository, byte for byte, and a marker written into it would be
 /// wormhole editing what it just verified.
 pub fn approval_file(data_home: &Path, sha: &str) -> PathBuf {
-    checkouts_dir(data_home).join(format!("{sha}.approved"))
+    checkouts_dir(data_home).join(format!("{sha}{APPROVED}"))
+}
+
+const APPROVED: &str = ".approved";
+
+/// The commit a name in the checkouts directory belongs to: the checkout
+/// itself, or the approval beside it.
+#[must_use]
+pub fn checkout_commit(name: &str) -> &str {
+    name.strip_suffix(APPROVED).unwrap_or(name)
 }
 
 /// The one place the checkout layout is spelled, so a checkout and the
 /// approval beside it can never drift into different directories.
-fn checkouts_dir(data_home: &Path) -> PathBuf {
+pub fn checkouts_dir(data_home: &Path) -> PathBuf {
     data_home.join("wormhole/checkouts")
 }
 

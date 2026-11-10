@@ -511,3 +511,45 @@ fn a_start_that_fails_leaves_a_box_the_next_start_resumes() {
     let store = wormhole(&data, &ws, &["gc"]);
     assert!(!said(&store).contains("unproven"), "{}", said(&store));
 }
+
+#[test]
+fn gc_keeps_the_checkout_a_role_is_pinned_to_and_offers_the_rest() {
+    let temp = tempfile::tempdir().expect("temp dir");
+    let data = temp.path().join("data");
+    let config = temp.path().join("config");
+    let pinned = "a".repeat(40);
+    let stale = "b".repeat(40);
+    for sha in [&pinned, &stale] {
+        let checkout = paths::checkout_dir(&data, sha);
+        std::fs::create_dir_all(&checkout).expect("checkout");
+        std::fs::write(checkout.join("wormhole.toml"), "a role").expect("file");
+        std::fs::write(paths::approval_file(&data, sha), "approved").expect("approval");
+    }
+    let role = paths::role_dir(&config, "mine");
+    std::fs::create_dir_all(&role).expect("role");
+    let pointer = wormhole_core::source::to_toml(&wormhole_core::source::Source {
+        url: "https://example.test/you/role".to_owned(),
+        sha: pinned.clone(),
+    })
+    .expect("pointer");
+    std::fs::write(role.join(wormhole_core::source::POINTER), pointer).expect("pointer");
+    let gc = |args: &[&str]| {
+        common::binary()
+            .args(args)
+            .current_dir(temp.path())
+            .env("XDG_DATA_HOME", &data)
+            .env("XDG_CONFIG_HOME", &config)
+            .output()
+            .expect("wormhole should spawn")
+    };
+
+    let looked = gc(&["gc"]);
+    assert!(said(&looked).contains(&stale), "{}", said(&looked));
+    let swept = gc(&["gc", "--delete", "--unreferenced"]);
+
+    assert!(swept.status.success(), "{}", said(&swept));
+    assert!(paths::checkout_dir(&data, &pinned).is_dir());
+    assert!(paths::approval_file(&data, &pinned).is_file());
+    assert!(!paths::checkout_dir(&data, &stale).exists());
+    assert!(!paths::approval_file(&data, &stale).exists());
+}

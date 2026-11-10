@@ -47,6 +47,9 @@ true.
 
 ### Other fixes
 
+- `wormhole gc` now lists the commits of fetched roles too. One no role
+  is pinned to any more is `unreferenced`, and `--unreferenced` takes it
+  with its approval.
 - Declaring `HOME`, `HOSTNAME` or `PATH` is refused. Wormhole sets these
   for every box; a declared one was accepted, shown by `ps`, and ignored.
 - A recipe that names only `package_sources` now writes them into the

@@ -110,6 +110,26 @@ pub fn built_verdict(
     }
 }
 
+/// A fetched role's commit, or the approval beside it. `pinned` is every
+/// commit a role on this host is pinned to; `complete` is whether every
+/// pin could be read.
+pub fn checkout_verdict(
+    commit: &str,
+    pinned: &std::collections::BTreeSet<String>,
+    complete: bool,
+) -> Verdict {
+    if pinned.contains(commit) {
+        Verdict::Live("a role on this host is pinned to this commit".to_owned())
+    } else if complete {
+        Verdict::Unreferenced("no role on this host is pinned to this commit".to_owned())
+    } else {
+        Verdict::Unproven(
+            "a role's pin could not be read, so nothing can prove this commit unreferenced"
+                .to_owned(),
+        )
+    }
+}
+
 /// A tree a build was still assembling. `building` is whether that
 /// build's claim is held now; with nobody holding it the build died.
 pub fn partial_verdict(building: bool, what: &str) -> Verdict {
@@ -583,6 +603,20 @@ mod tests {
             recipe: Recipe::Gone("/roles/x".to_owned()),
         }));
         assert_eq!(verdict, Verdict::Live("pid 42 is running in it".to_owned()));
+    }
+
+    #[test]
+    fn a_checkout_lives_as_long_as_a_role_is_pinned_to_it() {
+        let pinned = std::collections::BTreeSet::from(["abc".to_owned()]);
+        assert!(matches!(
+            checkout_verdict("abc", &pinned, true),
+            Verdict::Live(_)
+        ));
+        let stale = checkout_verdict("def", &pinned, true);
+        assert!(!taken(&stale, LOOK), "{stale:?}");
+        assert!(taken(&stale, WIDE), "{stale:?}");
+        let unsure = checkout_verdict("def", &pinned, false);
+        assert!(!taken(&unsure, WIDE), "{unsure:?}");
     }
 
     #[test]

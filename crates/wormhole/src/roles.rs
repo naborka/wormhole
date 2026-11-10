@@ -372,6 +372,22 @@ fn fetch_pin(data_home: &Path, pinned: &source::Source) -> Result<(), String> {
     image::finish(&partial, &checkout).map(|_| ())
 }
 
+/// Every commit a role here is pinned to, and whether every pin could be
+/// read: what `gc` needs to say a checkout is still wanted.
+pub(crate) fn pinned_commits() -> (std::collections::BTreeSet<String>, bool) {
+    let mut complete = true;
+    let commits = installed_roles()
+        .into_iter()
+        .filter(|role| role.pinned)
+        .filter_map(|role| {
+            let pinned = read_pointer(&role.dir);
+            complete &= pinned.is_ok();
+            pinned.ok().map(|pinned| pinned.sha)
+        })
+        .collect();
+    (commits, complete)
+}
+
 /// Every role installed under the config dir, sorted by name.
 pub(crate) fn installed_roles() -> Vec<Installed> {
     let dir = paths::roles_dir(&config_home());
