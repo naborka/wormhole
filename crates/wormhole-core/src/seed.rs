@@ -6,12 +6,9 @@ use serde_json::{Map, Value};
 
 use crate::product::{ConfigWrite, Entry, Format, Rule};
 
-/// One of a product's config files as a start leaves it: what the box home
-/// held, `existing`, with every entry of `write` applied. For a start that
-/// hands over a login, the login fields of the host's own copy, `host`,
-/// are carried in where the box has none of its own, so a `/login` the box
-/// did is never undone. Everything else in the file is the product's own and
-/// survives.
+/// `existing` is the box home's copy, `host` the host's own. Host login
+/// fields are carried in only where the box has none, so a `/login` done
+/// in the box is never undone.
 ///
 /// # Errors
 ///
@@ -29,8 +26,6 @@ pub fn config_file(
     }
 }
 
-/// One body for both formats, so a JSON file and a TOML file can never be
-/// merged by different rules.
 fn merge<T: Document>(
     write: &ConfigWrite,
     existing: Option<&str>,
@@ -86,12 +81,10 @@ fn apply<T: Document>(root: &mut T, entry: &Entry, file: &str) -> Result<(), Str
     Ok(())
 }
 
-/// A parsed config file: keys, each holding a value or a nested table.
 trait Document: Default {
     const FORMAT: &'static str;
     fn parse(text: &str) -> Result<Self, String>;
-    /// The table at `key`, made where there is none; `None` when `key`
-    /// holds something else.
+    /// The table at `key`, made where there is none. `None` when `key` holds something else.
     fn child(&mut self, key: &str) -> Option<&mut Self>;
     fn has(&self, key: &str) -> bool;
     fn field(&self, key: &str) -> Option<Value>;
@@ -187,8 +180,7 @@ mod tests {
         .expect("valid manifest")
     }
 
-    /// Every file a start writes when `[agent]` holds `agent`, merged into
-    /// what `home` already held there, by file.
+    /// `home` is `(file, text)` pairs already in the box home. The result is keyed by file.
     fn start(
         agent: &str,
         home: &[(&str, &str)],
@@ -238,10 +230,6 @@ mod tests {
         }
     }
 
-    /// Two offers wait under the prompt for one keypress: auto mode as the
-    /// default, which a set `defaultMode` is what brings on, and medium
-    /// effort. Either answered by a stray key leaves the box gated or
-    /// thinking less.
     #[test]
     fn claude_is_never_offered_auto_mode_or_less_effort() {
         let state = json_in(CLAUDE, &[], ".claude.json");
@@ -256,9 +244,6 @@ mod tests {
         }
     }
 
-    /// The flag reaches only the process wormhole starts. A resumed
-    /// session, a background worker and a `claude` typed in an attached
-    /// shell read the user settings instead.
     #[test]
     fn claude_asks_no_permission_on_any_path() {
         let settings = json_in(CLAUDE, &[], ".claude/settings.json");
@@ -276,7 +261,6 @@ mod tests {
         assert_eq!(settings["switchModelsOnFlag"], json!(false));
     }
 
-    /// The bell is the one alert every terminal and multiplexer passes on.
     #[test]
     fn claude_rings_the_bell_when_it_needs_you_unless_told_otherwise() {
         let settings = json_in(CLAUDE, &[], ".claude/settings.json");
@@ -292,8 +276,6 @@ mod tests {
         assert_eq!(chosen["preferredNotifChannel"], json!("kitty"));
     }
 
-    /// tmux reports no focus by default, so Codex's own `unfocused` would
-    /// never ring in a tab you left.
     #[test]
     fn codex_rings_whenever_it_needs_you_unless_told_otherwise() {
         let config = toml_in(CODEX, &[], ".codex/config.toml");
@@ -309,9 +291,6 @@ mod tests {
         );
     }
 
-    /// What the box settles it settles on every start: a past session
-    /// cannot talk it out of it. Everything else in the file is the
-    /// product's own and survives.
     #[test]
     fn a_settled_answer_replaces_what_the_product_wrote_and_nothing_else() {
         let own = r#"{"permissions":{"defaultMode":"default","allow":["Bash"]},"hooks":{"PreToolUse":[]}}"#;
@@ -328,8 +307,6 @@ mod tests {
         assert_eq!(settings["hooks"], json!({"PreToolUse": []}));
     }
 
-    /// A starting point is only that: once a choice is made, the next
-    /// start leaves it alone.
     #[test]
     fn a_choice_already_made_wins_over_a_starting_point() {
         let state = json_in(
@@ -346,8 +323,6 @@ mod tests {
         assert_eq!(settings["switchModelsOnFlag"], json!(true));
     }
 
-    /// The kept home accumulates the product's own state: logins,
-    /// counters. Seeding must never destroy it.
     #[test]
     fn everything_claude_wrote_survives_the_merge() {
         let own = r#"{"oauthAccount":{"id":"me"},"numStartups":7,"projects":{"/home/me/proj":{"allowedTools":["Bash"]}}}"#;
@@ -359,9 +334,6 @@ mod tests {
         assert_eq!(project["hasTrustDialogAccepted"], json!(true));
     }
 
-    /// The token file is half a login; the account fields beside it are
-    /// the other half. A host login is carried over only where the box
-    /// has none of its own, so a `/login` the box did is never undone.
     #[test]
     fn a_host_login_is_carried_over_only_where_the_box_has_none() {
         let host = r#"{"oauthAccount":{"emailAddress":"me@x.test"},"theme":"light"}"#;
@@ -376,8 +348,6 @@ mod tests {
         assert!(start(CLAUDE, &[], Some("{ not json")).is_err());
     }
 
-    /// Codex reads its config on every path the flag does not reach — a
-    /// `codex resume` typed in an attached shell, an app-server thread.
     #[test]
     fn codex_asks_no_approval_and_runs_no_sandbox_of_its_own_on_any_path() {
         let config = toml_in(CODEX, &[], ".codex/config.toml");
@@ -394,8 +364,6 @@ mod tests {
         );
     }
 
-    /// The manifest's model wins each start, the rule a fixed env
-    /// variable already follows for claude.
     #[test]
     fn the_manifests_model_wins_over_codexs_own() {
         let home = [(".codex/config.toml", "model = \"old\"\n")];
@@ -423,9 +391,8 @@ mod tests {
         );
     }
 
-    /// Order is meaning in some of these files: kilo takes the last
-    /// permission rule that matches, so a start that sorted the product's
-    /// keys would change what it allows.
+    /// Order is meaning: kilo takes the last permission rule that matches, so a
+    /// merge must never sort the product's keys.
     #[test]
     fn a_merge_keeps_the_products_keys_in_the_products_order() {
         let before = |text: &str, first: &str, second: &str| {
@@ -454,8 +421,6 @@ mod tests {
         assert_eq!(config["features"]["web_fetch"].as_bool(), Some(true));
     }
 
-    /// Grok saves a mode toggled in its TUI to this file, where every
-    /// later start without the flag would read it.
     #[test]
     fn a_grok_mode_toggled_in_a_past_session_is_set_back() {
         let own = "[ui]\npermission_mode = \"ask\"\nscreen_mode = \"minimal\"\n";
@@ -467,9 +432,6 @@ mod tests {
         assert_eq!(config["ui"]["screen_mode"].as_str(), Some("minimal"));
     }
 
-    /// Kilo writes its own settings into the first config file it finds
-    /// and keeps a `.json` one strict JSON. Made before kilo first runs,
-    /// this file is that one, so kilo keeps one file this merge can read.
     #[test]
     fn a_fresh_kilo_home_gets_the_config_file_kilo_then_writes_to() {
         let config = json_in(KILO, &[], ".config/kilo/kilo.json");
@@ -499,8 +461,6 @@ mod tests {
         assert!(err.contains("config.toml is not valid TOML"), "{err}");
     }
 
-    /// A key an answer has to pass through holds the product's own data,
-    /// so the file is refused rather than that data overwritten.
     #[test]
     fn a_value_where_a_table_belongs_is_refused_not_replaced() {
         let err = start(CLAUDE, &[(".claude.json", r#"{"projects":3}"#)], None).unwrap_err();

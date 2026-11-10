@@ -1,29 +1,22 @@
-//! Resource limits on a box: what a person writes in a manifest, as the
-//! properties of the systemd scope the box runs in.
-//!
-//! A scope, not a cgroup made by hand. The kernel lets a cgroup hand
-//! limits to its children only when it holds no process itself, and the
-//! cgroup wormhole runs in always holds one: wormhole. The user's systemd
-//! is what owns that tree and can make a place for the box in it.
+//! Resource limits on a box: what a manifest writes, as properties of the
+//! systemd scope the box runs in. A scope, not a hand-made cgroup: a cgroup
+//! passes limits to children only when it holds no process, and the one
+//! wormhole runs in always holds wormhole.
 
 use std::fmt;
 
 use serde::Deserialize;
 
-/// What a manifest may limit. Absent means no limit.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Limits {
-    /// Cores, as a decimal: `1.5` is one and a half cores' worth of
-    /// runtime. Not a pinning, a share of time.
+    /// Cores as a decimal: `1.5` is one and a half cores of runtime. A share of time, not a pinning.
     #[serde(default)]
     pub cpu: Option<String>,
-    /// Memory ceiling: `512M`, `2G`, or plain bytes. The box meets the OOM
-    /// killer at this, rather than the host being pushed into swap.
+    /// Hard ceiling: `512M`, `2G` or plain bytes. Past it the box meets the OOM killer.
     #[serde(default)]
     pub memory: Option<String>,
-    /// How many processes and threads the box may have at once: the cheap
-    /// answer to a fork bomb, which no memory limit catches in time.
+    /// Processes and threads at once.
     #[serde(default)]
     pub pids: Option<u32>,
 }
@@ -52,8 +45,7 @@ impl fmt::Display for LimitError {
 impl std::error::Error for LimitError {}
 
 impl Limits {
-    /// One `systemd-run -p` property per limit. Empty when the manifest
-    /// limits nothing, so such a box needs no scope and no systemd.
+    /// One `systemd-run -p` property per limit. Empty: the box needs no scope.
     pub fn properties(&self) -> Result<Vec<String>, LimitError> {
         let mut properties = Vec::new();
         if let Some(cpu) = &self.cpu {
@@ -69,8 +61,7 @@ impl Limits {
     }
 }
 
-/// Cores as a person writes them, as the whole percent of one core
-/// systemd reads. At least one: a limit that rounds to nothing is not one.
+/// Whole percent of one core, as systemd reads it. At least 1: a limit that rounds to nothing is no limit.
 fn percent(cpu: &str) -> Result<u64, LimitError> {
     let refused = || LimitError::Cpu(cpu.to_owned());
     let cores: f64 = cpu.parse().map_err(|_| refused())?;
@@ -86,8 +77,6 @@ fn percent(cpu: &str) -> Result<u64, LimitError> {
     Ok((percent as u64).max(1))
 }
 
-/// `512M`, `2G`, `1500`: the sizes a person writes, as bytes. Binary
-/// multiples, as a memory limit means everywhere else on Linux.
 fn bytes(value: &str) -> Result<u64, LimitError> {
     let text = value.trim();
     let (digits, scale) = match text.chars().last() {

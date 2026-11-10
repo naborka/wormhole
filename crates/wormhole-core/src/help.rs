@@ -1,25 +1,13 @@
-//! `wormhole help`: the whole tool on one page.
-//!
-//! Written to be read once and then used — by a person who has never seen
-//! this tool, and by an agent that has one screenful of context to spare.
-//! So: every command, the manifest that drives them, how to make a role
-//! and how to move the agent's version, and nothing else.
-//!
-//! The command table here is the only list of commands wormhole has. The
-//! page renders from it and so does the one-line usage a refusal prints,
-//! and a test pins it against the dispatch in the binary — a help page
-//! that has drifted from the tool is worse than none, because it is
-//! believed.
+//! `wormhole help`: the whole tool on one page. The command table here is
+//! the only list of commands wormhole has: the page and every usage line
+//! render from it, and a test pins it against the binary's dispatch.
 
-/// One command, as the help lists it. `name` is the word typed after
-/// `wormhole`; `args` is what may follow it.
 pub struct Line {
     pub name: &'static str,
     pub args: &'static str,
     pub blurb: &'static str,
 }
 
-/// The first three things anybody runs, in the order they run them.
 const START: &[Line] = &[
     Line {
         name: "doctor",
@@ -171,16 +159,13 @@ fn lines() -> impl Iterator<Item = &'static Line> {
     [START, BOXES, ROLES, REST].into_iter().flatten()
 }
 
-/// The first word of every command on the page: what the binary's
-/// dispatch must answer to, no more and no less.
+/// The first word of every command: what the binary's dispatch must answer to.
 pub fn verbs() -> std::collections::BTreeSet<&'static str> {
     lines()
         .filter_map(|line| line.name.split(' ').next())
         .collect()
 }
 
-/// How `command` is typed, off the table the page is rendered from, so a
-/// refusal and the page cannot disagree.
 pub fn usage(command: &str) -> String {
     let spelled: Vec<String> = lines()
         .filter(|line| {
@@ -202,17 +187,11 @@ pub fn usage(command: &str) -> String {
     format!("usage: {}", spelled.join("\n       "))
 }
 
-/// The shape of a command line, for a refusal that had no more specific
-/// one to give. Not the whole list: a wall of text under an error hides
-/// the error, which is the thing the reader came for.
 pub const USAGE: &str = "usage: wormhole <command> [args]";
 
-/// The last line of every refusal. One place to go, named the same way
-/// every time, so nobody has to guess what the tool is called next.
+/// The last line of every refusal.
 pub const MORE: &str = "run `wormhole help` for the whole tool on one page";
 
-/// The masthead, and the two things every reader needs before the rest
-/// means anything.
 const HEAD: &str = r#"wormhole — run a coding agent in a box that sees one folder of yours and
 nothing else of your machine. No daemon, no root, no container runtime.
 
@@ -357,8 +336,6 @@ EXIT  0 did it  ·  1 refused, and said why  ·  2 the command was wrong
 Full guide: https://naborka.github.io/wormhole
 "#;
 
-/// The page. Prose in raw strings, so what is written is what prints;
-/// command lists rendered from the one table above, so they cannot drift.
 pub fn page() -> String {
     let mut out = String::from(HEAD);
     section(&mut out, START);
@@ -373,7 +350,6 @@ pub fn page() -> String {
     out
 }
 
-/// One block of commands, with the blurbs lined up under each other.
 fn section(out: &mut String, lines: &[Line]) {
     let left = |line: &Line| {
         if line.args.is_empty() {
@@ -395,9 +371,6 @@ fn section(out: &mut String, lines: &[Line]) {
 mod tests {
     use super::*;
 
-    /// An agent reads this once and then acts on it, so what it costs to
-    /// read matters as much as what it says. Wide enough for a terminal
-    /// nobody has resized, short enough to keep.
     #[test]
     fn the_page_fits_a_terminal_and_a_context_window() {
         let page = page();
@@ -412,8 +385,6 @@ mod tests {
         }
     }
 
-    /// Every command is spelled the way it is typed, so an agent can lift
-    /// a line out of the page and run it.
     #[test]
     fn the_page_names_every_command_it_lists() {
         let page = page();
@@ -447,8 +418,6 @@ mod tests {
         assert_eq!(usage("frobnicate"), USAGE);
     }
 
-    /// The things somebody comes to this page to find out. Named here so
-    /// dropping one is a failing test rather than a quiet regression.
     #[test]
     fn the_page_answers_what_people_arrive_asking() {
         let page = page();
@@ -472,8 +441,6 @@ mod tests {
         }
     }
 
-    /// The page is prose in constants, so nothing renders the products
-    /// into it. This keeps it from drifting from the registry.
     #[test]
     fn the_page_offers_every_product() {
         let page = page();
@@ -490,19 +457,15 @@ mod tests {
         }
     }
 
-    /// A wall of text under an error hides the error. One line of shape,
-    /// one line saying where the rest is.
     #[test]
     fn a_refusal_points_at_the_page_instead_of_reprinting_it() {
         assert_eq!(USAGE.lines().count(), 1, "{USAGE}");
         assert_eq!(MORE.lines().count(), 1, "{MORE}");
         assert!(MORE.contains("wormhole help"), "{MORE}");
-        // The prefix `usage()` keys off to tell a parser's answer from a
-        // sentence. Pinned here, beside the string it is checked against.
+        // The binary tells a usage answer from a sentence by this prefix.
         assert!(USAGE.starts_with("usage:"), "{USAGE}");
     }
 
-    /// The blurbs line up, which is most of what makes a list scannable.
     #[test]
     fn a_section_lines_its_blurbs_up() {
         let mut out = String::new();

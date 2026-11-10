@@ -1,14 +1,10 @@
-//! The host-side secret store: values asked for once — a key ten roles
-//! share, typed one time — and handed to every box whose manifest asks
-//! for them by name. One flat file of `NAME = "value"` lines, owned by
-//! the person and never by a role, which is why nothing here knows what
-//! a manifest is. The binary reads and writes the file; this is the one
-//! body for what its bytes mean.
+//! The host-side secret store: values asked for once and handed to every
+//! box whose manifest asks for them by name. One flat file of
+//! `NAME = "value"` lines; the binary reads and writes it.
 
 use std::collections::BTreeMap;
 
-/// What the store file holds. Same shape as a host environment, so
-/// `boxenv` treats both under one rule: an empty value is no value.
+/// An empty value is no value, as in a host environment.
 pub type Store = BTreeMap<String, String>;
 
 pub fn parse(text: &str) -> Result<Store, String> {

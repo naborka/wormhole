@@ -4,12 +4,10 @@
 
 use crate::manifest::{Credentials, Manifest, ManifestError, PREFLIGHT_SEED};
 
-/// The one file every product's instructions live in, at the box home
-/// root. A start writes it once and plants a pointer at the path the
-/// product reads, so the text exists exactly once, whoever runs.
+/// At the box home root. Each product's own path holds a pointer to it, so
+/// the text exists once.
 pub const INSTRUCTIONS_SEED: &str = "AGENTS.md";
 
-/// How a product's own instructions path delivers the canonical file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Pointer {
     /// A file whose whole content is an import line the product follows.
@@ -18,14 +16,11 @@ pub enum Pointer {
     Symlink,
 }
 
-/// Whether what a start writes replaces what the file already holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Rule {
-    /// The box settles it, so every start writes it over whatever a past
-    /// session left there.
+    /// Written on every start, over whatever a past session left.
     Settled,
-    /// A starting point, written only where the file has no value: a
-    /// choice the product or its user makes later survives.
+    /// Written only where the file has no value, so a later choice survives.
     Initial,
 }
 
@@ -35,12 +30,11 @@ pub enum Format {
     Toml,
 }
 
-/// A table on the way to a key a start writes.
+/// One segment of the table path to a key a start writes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Key {
     Name(&'static str),
-    /// The box's workspace path, which products keep per-directory answers
-    /// under.
+    /// The box's workspace path: products keep per-directory answers under it.
     Workspace,
 }
 
@@ -50,7 +44,6 @@ enum Literal {
     Text(&'static str),
 }
 
-/// One key a start writes, as the table spells it.
 #[derive(Debug)]
 struct Answer {
     table: &'static [Key],
@@ -98,22 +91,19 @@ impl Answer {
     }
 }
 
-/// One of a product's own config files, and what a start writes into it.
 #[derive(Debug)]
 struct ConfigFile {
     /// Relative to the box home.
     file: &'static str,
     format: Format,
     answers: &'static [Answer],
-    /// Where the manifest's `model` goes, for a product that reads no
-    /// variable for one.
+    /// Where the manifest's `model` goes, for a product that reads no variable for one.
     model_key: Option<&'static str>,
-    /// Top-level fields of the host's own copy that are the other half of
-    /// a login handed over; the credential file is the first.
+    /// Top-level fields of the host's copy that are the other half of a login.
+    /// The credential file is the first half.
     login_fields: &'static [&'static str],
 }
 
-/// A config file as one start writes it, every value resolved.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConfigWrite {
     /// Relative to the box home, and to the host's home for `login_fields`.
@@ -123,7 +113,7 @@ pub struct ConfigWrite {
     pub login_fields: &'static [&'static str],
 }
 
-/// One value, written at `key` inside the nested `table`.
+/// `table` is the path of nested tables down to `key`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Entry {
     pub table: Vec<String>,
@@ -132,51 +122,36 @@ pub struct Entry {
     pub rule: Rule,
 }
 
-/// How a product saves a login, which decides whether its credential file
-/// can be a shared one: `credentials = "share"` binds that file, and a
-/// bind mount is a mount point, which `rename` cannot replace. A product
-/// that writes a new file and renames it over the old therefore fails
-/// with `EBUSY`, inside the box, after a whole login.
+/// `credentials = "share"` binds the credential file, and `rename` cannot
+/// replace a mount point: a product that saves by rename fails with `EBUSY`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CredentialWrite {
-    /// Writes the file it was given. Verified for codex by saving a
-    /// login through a bind mount; assumed for claude, whose roles ship
-    /// `credentials = "none"`.
+    /// Writes the file it was given. Verified for codex through a bind mount; assumed for claude.
     InPlace,
-    /// Replaces the file. Verified for grok, which fails a shared login
-    /// with `Failed to save credentials: Resource busy (os error 16)`.
+    /// Replaces the file. Verified for grok: a shared login fails with `Resource busy (os error 16)`.
     Replace,
 }
 
-/// One product wormhole knows how to launch. Everything specific to a
-/// product lives here; a call site that compares a name to a string
-/// instead of asking this table is the bug this table exists to prevent.
+/// Everything specific to a product lives here. No call site compares a name to a string.
 #[derive(Debug)]
 pub struct Product {
     pub name: &'static str,
-    /// Permissions are bypassed because the box, not the prompt, is what
-    /// holds the line.
+    /// Carries the flag that bypasses permissions: the box, not the prompt, holds the line.
     command: &'static [&'static str],
-    /// Where the product reads its own instructions, relative to the box
-    /// home.
+    /// Where the product reads its own instructions, relative to the box home.
     pub instructions: &'static str,
     /// How that path delivers [`INSTRUCTIONS_SEED`].
     pub pointer: Pointer,
-    /// The variable the product reads its model from; `None` means the
-    /// model is written into its config file instead. Every product does
-    /// one or the other, or a manifest's `model` would go nowhere.
+    /// The variable the product reads its model from. `None`: the model goes
+    /// into its config file instead.
     pub model_env: Option<&'static str>,
-    /// The files, relative to a home, that hold the product's login: what
-    /// `credentials = "copy"` copies and `"share"` binds.
+    /// Relative to a home: what `credentials = "copy"` copies and `"share"` binds.
     pub credential_files: &'static [&'static str],
     credential_write: CredentialWrite,
-    /// Every question the box existing already answers.
     config: &'static [ConfigFile],
-    /// Variables the box sets, for what it settles that no config file
-    /// holds. A manifest that declares one means it and wins.
+    /// Variables the box sets. A manifest that declares one wins.
     pub env: &'static [(&'static str, &'static str)],
-    /// Files the box owns in the home, as `(path, content)`, written fresh
-    /// at every start.
+    /// `(path, content)` in the box home, written fresh at every start.
     pub owned_files: &'static [(&'static str, &'static str)],
 }
 
@@ -185,20 +160,18 @@ const PROJECT: &[Key] = &[Key::Name("projects"), Key::Workspace];
 const EFFORT_NUDGE: &[Key] = &[Key::Name("hasSeenEffortMediumNudgeByModel")];
 
 /// Claude Code's state file: questions it asks once. Key names read off
-/// Claude Code 2.1.270, and present in 2.1.246, the oldest a role pins.
+/// 2.1.270, and present in 2.1.246, the oldest a role pins.
 const CLAUDE_STATE: ConfigFile = ConfigFile {
     file: ".claude.json",
     format: Format::Json,
     answers: &[
         settled(&[], "hasCompletedOnboarding", TRUE),
-        // Newer builds read `skipDangerousModePermissionPrompt` instead and
-        // move this one there themselves; an older pinned build may read
-        // only this.
+        // Newer builds read `skipDangerousModePermissionPrompt` instead; an older
+        // pinned build may read only this.
         settled(&[], "bypassPermissionsModeAccepted", TRUE),
         settled(&[], "hasAcknowledgedCostThreshold", TRUE),
-        // An offer to make auto mode the default, brought on by the
-        // `defaultMode` the settings carry. Accepted, the box is gated by a
-        // classifier.
+        // An offer to make auto mode the default, brought on by the `defaultMode`
+        // in settings. Accepted, a classifier gates the box.
         settled(&[], "hasSeenAutoDefaultNudge", TRUE),
         // An offer to drop effort to medium. Builds before 2.1.270 read the
         // flat key; later ones one key per model they offer it for.
@@ -208,9 +181,8 @@ const CLAUDE_STATE: ConfigFile = ConfigFile {
         initial(&[], "theme", Literal::Text("dark")),
         settled(PROJECT, "hasTrustDialogAccepted", TRUE),
         settled(PROJECT, "hasCompletedProjectOnboarding", TRUE),
-        // A CLAUDE.md importing from outside the workspace asks first, and
-        // an unanswered ask loads nothing. The box can import only what it
-        // can see.
+        // A CLAUDE.md importing from outside the workspace asks first, and an
+        // unanswered ask loads nothing.
         settled(PROJECT, "hasClaudeMdExternalIncludesApproved", TRUE),
         settled(PROJECT, "hasClaudeMdExternalIncludesWarningShown", TRUE),
     ],
@@ -338,7 +310,6 @@ static PRODUCTS: [Product; 4] = [
         // Landlock/bwrap sandbox cannot be assumed to nest in here.
         command: &["codex", "--dangerously-bypass-approvals-and-sandbox"],
         instructions: ".codex/AGENTS.md",
-        // Codex has no import syntax, so the pointer is a symlink.
         pointer: Pointer::Symlink,
         model_env: None,
         credential_files: &[".codex/auth.json"],
@@ -396,23 +367,15 @@ static PRODUCTS: [Product; 4] = [
     },
 ];
 
-/// The product called `name`, if wormhole can launch one.
 #[must_use]
 pub fn named(name: &str) -> Option<&'static Product> {
     PRODUCTS.iter().find(|product| product.name == name)
 }
 
-/// Every product wormhole can launch, in the table's order.
 pub fn names() -> impl Iterator<Item = &'static str> {
     PRODUCTS.iter().map(|product| product.name)
 }
 
-/// Why a start that did not name a product cannot go on.
-///
-/// Several products are several boxes. The first name in the list is not
-/// an answer: that would silently open a claude home when the last session
-/// was grok. `--run` is how a script names one; a terminal is shown the
-/// same list the panel's `n` already uses.
 #[must_use]
 pub fn need_run(offered: &[String]) -> String {
     format!(
@@ -426,8 +389,8 @@ pub(crate) fn known(name: &str) -> Result<&'static Product, ManifestError> {
     named(name).ok_or_else(|| ManifestError::UnknownProduct(name.to_owned()))
 }
 
-/// The product this start runs. `requested` is `--run`; omitted, the
-/// first name in `[agent] run`. `None` when the role runs none.
+/// `requested` is `--run`; omitted, the first name in `[agent] run`.
+/// `None` when the role runs none.
 ///
 /// # Errors
 ///
@@ -451,9 +414,7 @@ pub fn bind(
     }
 }
 
-/// Why `--id` cannot take `--run` for a different product, when it
-/// cannot. The recorded product is the home's; switching it would put
-/// the new CLI in the old login's directory.
+/// The home holds the recorded product's login, so `--run` cannot switch it.
 #[must_use]
 pub fn mismatch(recorded: Option<&str>, bound: Option<&str>) -> Option<String> {
     match (recorded, bound) {
@@ -464,8 +425,7 @@ pub fn mismatch(recorded: Option<&str>, bound: Option<&str>) -> Option<String> {
     }
 }
 
-/// The recipe as a screen shows it for one start: `[agent] run` narrowed
-/// to the product [`bind`] picks.
+/// `[agent] run` narrowed to the product [`bind`] picks.
 ///
 /// # Errors
 ///
@@ -493,10 +453,8 @@ pub fn launch_command(
 }
 
 impl Product {
-    /// What the box runs. With a preflight hook that is a shell which runs
-    /// the seeded hook and then replaces itself with the product, so the
-    /// product is PID 1 and owns the terminal either way. A failing hook
-    /// stops the box.
+    /// With a preflight hook: a shell that runs the seeded hook, then execs the
+    /// product, so the product is PID 1 either way. A failing hook stops the box.
     #[must_use]
     pub fn launch_command(&self, preflight: bool) -> Vec<String> {
         let command = self.command.iter().map(|part| (*part).to_owned());
@@ -518,9 +476,6 @@ impl Product {
         vec!["/bin/sh".to_owned(), "-c".to_owned(), script]
     }
 
-    /// Every config file a start writes, every value resolved: the table's
-    /// answers at this workspace, and the manifest's `model` where the
-    /// product reads it from a file.
     #[must_use]
     pub fn config_writes(&self, workspace: &str, model: Option<&str>) -> Vec<ConfigWrite> {
         self.config
@@ -549,10 +504,7 @@ impl Product {
             .collect()
     }
 
-    /// Why a start cannot hand the box the login it asked for, when it
-    /// cannot. A launch assertion: the alternative is the product failing
-    /// on its own save, after a whole login, with an `EBUSY` nothing in
-    /// the box explains.
+    /// A launch assertion: otherwise the product fails on its own save, after a whole login.
     #[must_use]
     pub fn credentials_refusal(&self, mode: Credentials) -> Option<String> {
         match (mode, self.credential_write) {
@@ -569,9 +521,8 @@ impl Product {
     }
 }
 
-/// What a `Pointer::Symlink` at `target` holds. Relative, so a kept home
-/// survives being moved: one `..` per directory between the product's own
-/// path and the home root the canonical file sits at.
+/// Relative, so a kept home survives being moved: one `..` per directory
+/// between `target` and the home root.
 #[must_use]
 pub fn pointer_link(target: &str) -> String {
     let mut link = "../".repeat(target.matches('/').count());
@@ -579,9 +530,7 @@ pub fn pointer_link(target: &str) -> String {
     link
 }
 
-/// The instructions file a box gets: the built-in text, then the
-/// manifest's extra ones after a blank line, so they win where they
-/// disagree.
+/// The manifest's extra text goes last, so it wins where the two disagree.
 #[must_use]
 pub fn compose_instructions(default: &str, extra: Option<&str>) -> String {
     let mut text = default.trim_end().to_owned();
@@ -598,9 +547,6 @@ pub fn compose_instructions(default: &str, extra: Option<&str>) -> String {
 mod tests {
     use super::*;
 
-    /// A manifest's `model` must have somewhere to go: a variable the
-    /// product reads, or a key in a config file a start writes. A product
-    /// with neither would take a `model` and silently drop it.
     #[test]
     fn every_product_has_somewhere_to_put_a_model() {
         for product in &PRODUCTS {
@@ -613,9 +559,7 @@ mod tests {
         }
     }
 
-    /// Every path in the table is joined to a home, the box's or the
-    /// host's. An absolute one would replace that home, and `..` would
-    /// leave it.
+    /// Joined to a home: an absolute path would replace it, and `..` would leave it.
     #[test]
     fn every_path_a_product_names_stays_inside_a_home() {
         for product in &PRODUCTS {
@@ -650,10 +594,6 @@ mod tests {
         at.into_iter().map(str::to_owned).collect()
     }
 
-    /// The text exists once, at the home root. An import has to spell the
-    /// home out, because a bare `@AGENTS.md` resolves beside the file that
-    /// imports it; a symlink has to climb back from wherever the product
-    /// reads.
     #[test]
     fn every_products_own_path_leads_to_the_canonical_instructions() {
         for product in &PRODUCTS {
@@ -680,10 +620,6 @@ mod tests {
         }
     }
 
-    /// The hook runs from its seeded copy in the box home, so a role's
-    /// hook works even though the role directory is not in the box. The
-    /// product then replaces the shell, so it is PID 1 and owns the
-    /// terminal.
     #[test]
     fn a_hook_runs_first_from_its_seed_and_then_the_product_replaces_the_shell() {
         for product in &PRODUCTS {
@@ -701,10 +637,6 @@ mod tests {
         }
     }
 
-    /// `share` binds the credential file itself, and a rename onto a
-    /// mount point is `EBUSY`. Refused before the box starts, because the
-    /// failure otherwise lands inside the box as `Resource busy (os error
-    /// 16)` after a whole login.
     #[test]
     fn a_product_that_replaces_its_login_file_is_refused_a_shared_one() {
         for product in &PRODUCTS {
@@ -722,8 +654,6 @@ mod tests {
         }
     }
 
-    /// Only a share binds anything. A copy is a plain file in the box
-    /// home, which any product may replace.
     #[test]
     fn a_copy_is_never_refused_because_nothing_is_bound() {
         for product in &PRODUCTS {
@@ -733,7 +663,6 @@ mod tests {
         }
     }
 
-    /// A manifest whose role offers `names`, in that order.
     fn offering(names: &[&str]) -> Manifest {
         let table = match names {
             [] => String::new(),
@@ -770,8 +699,6 @@ mod tests {
         assert_eq!(bound_name(&manifest, Some("grok")), Ok(Some("grok")));
     }
 
-    /// The words a start says when it cannot guess which box. Pinned here
-    /// so the CLI, the picker backing out, and the docs cannot drift.
     #[test]
     fn a_role_with_several_products_names_every_one_and_how_to_pick() {
         assert_eq!(
@@ -838,7 +765,6 @@ mod tests {
         assert_eq!(compose_instructions("be sharp\n", None), "be sharp\n");
     }
 
-    /// A blank line keeps the two texts apart.
     #[test]
     fn extra_instructions_follow_the_default_after_a_blank_line() {
         let text = compose_instructions("be sharp", Some("be architect"));

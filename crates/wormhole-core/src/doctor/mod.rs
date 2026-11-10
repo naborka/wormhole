@@ -1,13 +1,11 @@
 //! Doctor verdict: probe facts in, verdict out. The `wormhole` crate
-//! gathers facts (file reads, syscalls); every judgement about them —
-//! including the failure message — is made and tested here.
+//! gathers the facts; every judgement, failure message included, is made here.
 
 pub mod outcome;
 pub mod parse;
 
 use core::fmt;
 
-/// Every host probe `wormhole doctor` runs, in report order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Probe {
     UserNamespaces,
@@ -37,9 +35,7 @@ impl Probe {
     }
 }
 
-/// `Fail` blocks wormhole on this host; `Info` records a fact that does
-/// not (diagnostics). The constructors in [`outcome`]
-/// are the only place that chooses between them.
+/// `Fail` blocks wormhole on this host; `Info` does not.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Outcome {
     Pass,
@@ -56,7 +52,6 @@ pub struct ProbeResult {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Status {
     Ok,
-    /// At least one probe failed.
     Unusable,
 }
 
@@ -69,8 +64,6 @@ impl Status {
     }
 }
 
-/// The decision (`status`) plus the facts it was made from. Rendering
-/// lives in `Display`; the decision holds no text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Verdict {
     pub status: Status,

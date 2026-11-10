@@ -1,9 +1,7 @@
-//! One body for what a box's environment is. `resolve` computes it at
-//! start from the manifest's declarations, the `--env` flags and the host;
-//! the result is the baked env, written beside the box's pid and carried
-//! for its whole life. `refresh` recomputes an attach session's view of
-//! it: the attacher's host value wins where it is set, the baked value
-//! survives where it is not, and `fixed` never moves.
+//! One body for what a box's environment is. `resolve` computes the baked
+//! env at start from the manifest, the `--env` flags, the host and the
+//! store. `refresh` recomputes an attach session's view: the attacher's
+//! host value wins where set, the baked one survives, `fixed` never moves.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -13,26 +11,21 @@ use serde::{Deserialize, Serialize};
 use crate::manifest::EnvVar;
 use crate::run::EnvArg;
 
-/// Where a variable's value came from, kept so every later screen can say
-/// it without re-deriving anything.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Source {
-    /// The manifest owns the value; nothing overrides it, ever.
+    /// The manifest owns the value; nothing overrides it.
     Fixed,
-    /// A `--env` flag spelled it.
+    /// A `--env` flag at start, or a spelled one on attach.
     Cli,
-    /// Carried from the host environment; refreshed on attach.
     Host,
-    /// From the host-side secret store, asked for once and kept.
+    /// The host-side secret store.
     Store,
-    /// The manifest's fallback for a host that had nothing.
     Default,
     /// Declared, but no source had a value.
     Unset,
 }
 
-/// One resolved variable of the baked env.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Var {
     pub value: String,
@@ -47,33 +40,26 @@ impl Var {
     }
 }
 
-/// The whole environment a box runs under, by name.
 pub type BakedEnv = BTreeMap<String, Var>;
 
-/// What `refresh` did to one variable, for the attach diff line.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Change {
-    /// The attacher's host had a newer value for a host-carried variable.
+    /// Name of a variable the attacher's host had another value for.
     Refreshed(String),
-    /// A `--env` flag set or added it.
+    /// Name of a variable a `--env` flag set or added.
     Set(String),
 }
 
-/// The one rule for reading the host: an empty value is no value. Both
-/// `resolve` and `refresh` decide "does the host have a word" through
-/// this body, so start and attach can never disagree on what that means.
+/// An empty value is no value. Start and attach both read the host through this.
 fn carried(host: &BTreeMap<String, String>, name: &str) -> Option<String> {
     host.get(name).filter(|v| !v.is_empty()).cloned()
 }
 
-/// What one `--env` flag yields: the spelled value, or the host's.
 fn cli_value(arg: &EnvArg, host: &BTreeMap<String, String>) -> Option<String> {
     arg.value.clone().or_else(|| carried(host, &arg.name))
 }
 
-/// The baked env a start computes. `cli` beats the host, the host beats
-/// the store, the store beats the default, and `fixed` beats everything —
-/// the same order one sentence can say.
+/// Precedence: `fixed`, then `--env`, then the host, then the store, then `default`.
 #[must_use]
 pub fn resolve(
     declared: &BTreeMap<String, EnvVar>,
@@ -127,9 +113,6 @@ pub fn resolve(
     env
 }
 
-/// An attach session's env: the baked one, with `--env` flags applied and
-/// every non-fixed variable the attacher's host can improve refreshed.
-/// The returned changes are the diff line; an unchanged env reports none.
 #[must_use]
 pub fn refresh(
     baked: &BakedEnv,
@@ -142,8 +125,7 @@ pub fn refresh(
         let Some(value) = cli_value(arg, host) else {
             continue;
         };
-        // A bare `--env NAME` carries the host's value, so what it made is
-        // a host-carried variable; only a spelled one is the CLI's own.
+        // A bare `--env NAME` carries the host's value, so it stays host-carried.
         let source = if arg.value.is_some() {
             Source::Cli
         } else {
@@ -186,9 +168,7 @@ pub fn refresh(
     (env, changes)
 }
 
-/// The names every bare `--env NAME` left without a value — nothing
-/// spelled, nothing on the host, nothing already baked — so the caller
-/// can refuse instead of quietly running without something asked for.
+/// Bare `--env NAME` flags left with no value from any source, for the caller to refuse.
 #[must_use]
 pub fn unfilled_cli<'a>(cli: &'a [EnvArg], env: &BakedEnv) -> Vec<&'a str> {
     cli.iter()
@@ -198,9 +178,6 @@ pub fn unfilled_cli<'a>(cli: &'a [EnvArg], env: &BakedEnv) -> Vec<&'a str> {
         .collect()
 }
 
-/// The names a start should ask for: declared `ask`, and no source had a
-/// value. The caller prompts on a terminal and keeps the answers in the
-/// host-side store, so every later box already has them.
 #[must_use]
 pub fn to_ask<'a>(declared: &'a BTreeMap<String, EnvVar>, env: &BakedEnv) -> Vec<&'a str> {
     declared
@@ -211,7 +188,6 @@ pub fn to_ask<'a>(declared: &'a BTreeMap<String, EnvVar>, env: &BakedEnv) -> Vec
         .collect()
 }
 
-/// What actually reaches the box's processes.
 #[must_use]
 pub fn to_env(env: &BakedEnv) -> BTreeMap<String, String> {
     env.iter()
@@ -246,8 +222,6 @@ fn mark(name: &str, var: &Var) -> String {
     }
 }
 
-/// The one line a start prints: every name, sorted set before unset, so
-/// "what does this box run with" never needs a command.
 #[must_use]
 pub fn start_line(env: &BakedEnv) -> Option<String> {
     if env.is_empty() {
@@ -276,8 +250,6 @@ pub fn start_line(env: &BakedEnv) -> Option<String> {
     Some(line)
 }
 
-/// The one line an attach prints — only what changed, nothing when
-/// nothing did.
 #[must_use]
 pub fn diff_line(changes: &[Change]) -> Option<String> {
     if changes.is_empty() {
@@ -293,8 +265,6 @@ pub fn diff_line(changes: &[Change]) -> Option<String> {
     Some(format!("env: {}", parts.join(", ")))
 }
 
-/// The `wormhole ps <id>` table: everything about every variable except a
-/// secret's value.
 #[must_use]
 pub fn table(env: &BakedEnv) -> String {
     if env.is_empty() {
@@ -347,7 +317,6 @@ mod tests {
         }
     }
 
-    /// `resolve` with an empty store, which is what most rules need.
     fn bake(
         declared: &BTreeMap<String, EnvVar>,
         cli: &[EnvArg],
@@ -412,8 +381,6 @@ mod tests {
         assert_eq!(env["C"].source, Source::Default);
     }
 
-    /// `--env NAME` declares a variable the manifest never heard of and
-    /// carries the host's value for it.
     #[test]
     fn a_cli_flag_declares_an_ad_hoc_variable() {
         let env = bake(&declared(&[]), &[named("FOO")], &host(&[("FOO", "1")]));
@@ -421,9 +388,6 @@ mod tests {
         assert_eq!(env["FOO"].source, Source::Cli);
     }
 
-    /// The store fills what the host does not: the host wins where it has
-    /// a word, the store answers where it does not, and an empty store
-    /// value is no value, same as the host's.
     #[test]
     fn the_store_fills_what_the_host_does_not() {
         let vars = declared(&[("A", plain()), ("B", plain()), ("C", plain())]);
@@ -440,7 +404,6 @@ mod tests {
         assert_eq!(env["C"].source, Source::Unset);
     }
 
-    /// An asked value is a credential, so it is masked everywhere.
     #[test]
     fn an_asked_variable_is_masked_without_being_told() {
         let vars = declared(&[(
@@ -457,8 +420,6 @@ mod tests {
         assert!(table.contains("store"), "{table}");
     }
 
-    /// Asked means asked only while no source has a value: filled from
-    /// anywhere, the name drops off the list; empty everywhere, it stays.
     #[test]
     fn to_ask_lists_only_asked_names_still_unset() {
         let vars = declared(&[
@@ -505,8 +466,6 @@ mod tests {
         assert_eq!(parse(&text).expect("parses"), env);
     }
 
-    /// The refresh rule in one test: the attacher's host wins where it is
-    /// set, the baked value survives where it is not, fixed never moves.
     #[test]
     fn refresh_takes_the_hosts_word_only_where_it_has_one() {
         let baked = bake(
@@ -553,15 +512,12 @@ mod tests {
         let (env, changes) = refresh(&baked, &[], &host(&[("A", "1")]));
         assert_eq!(env, baked);
         assert_eq!(diff_line(&changes), None);
-        // A flag that lands on the value already there changed nothing,
-        // and saying otherwise would be a lie on the diff line.
+        // A flag that lands on the value already there is no change.
         let (env, changes) = refresh(&baked, &[named("A")], &host(&[("A", "1")]));
         assert_eq!(env, baked);
         assert_eq!(changes, Vec::<Change>::new());
     }
 
-    /// A bare `--env NAME` makes a host-carried variable — later attaches
-    /// keep refreshing it — while a spelled one is the CLI's own word.
     #[test]
     fn a_bare_flag_stays_host_carried_a_spelled_one_does_not() {
         let baked = bake(&declared(&[]), &[], &host(&[]));
@@ -574,8 +530,6 @@ mod tests {
         assert_eq!(env["B"].source, Source::Cli);
     }
 
-    /// Refused only when no value exists anywhere: a bare `--env NAME` on
-    /// attach is satisfied by the baked value the box already has.
     #[test]
     fn a_bare_flag_is_unfilled_only_with_no_value_anywhere() {
         let baked = bake(
@@ -590,8 +544,6 @@ mod tests {
         );
     }
 
-    /// A secret's value appears on no screen: not the start line, not the
-    /// table. Its name may.
     #[test]
     fn a_secret_value_is_masked_everywhere() {
         let env = bake(

@@ -1,7 +1,6 @@
 //! Pure parsing of the host files doctor probes read. The impl crate reads
 //! the file; every decision about its content is made and tested here.
 
-/// `/proc/sys/user/max_user_namespaces` content allows creating one.
 pub fn max_user_namespaces_ok(content: &str) -> bool {
     content.trim().parse::<u64>().is_ok_and(|n| n > 0)
 }

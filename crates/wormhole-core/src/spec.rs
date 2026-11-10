@@ -11,48 +11,40 @@ use serde::{Deserialize, Serialize};
 use crate::mount_plan::{BOX_HOSTNAME, MountOp, box_path};
 use crate::run::RootMode;
 
-/// Everything of the host a box is handed, in one place: the banner is
-/// read off this, so no host path can be bound in without being counted.
+/// Everything of the host a box is handed. The banner is read off this,
+/// so no host path is bound in without being counted.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Start {
-    /// The box's root: a throwaway copy of the image, or the image itself
-    /// when the root is read-only.
+    /// The box's root: a throwaway copy of the image, or the image itself when read-only.
     pub image: PathBuf,
     pub root: RootMode,
-    /// The kept directory mounted as the box's `$HOME`.
     pub home: PathBuf,
     pub workspace: PathBuf,
     /// Host paths bound read-write, as the manifest names them.
     pub grants: Vec<String>,
-    /// `(host file, path relative to the box home)`, bound read-write:
-    /// `credentials = "share"`.
+    /// `(host file, path relative to the box home)`, bound read-write.
     pub shared_credentials: Vec<(String, String)>,
     /// A host CA bundle bound over the box's own.
     pub ca: Option<String>,
-    /// The one resolver the box uses. `None` is the host's own
-    /// `/etc/resolv.conf`, bound read-only.
+    /// `None` is the host's own `/etc/resolv.conf`, bound read-only.
     pub dns: Option<IpAddr>,
     /// The declared environment, before the box's own names are added.
     pub env: BTreeMap<String, String>,
     pub command: Vec<String>,
-    /// Where the host pid of the box's PID 1 is written, so `attach` can
-    /// find its namespaces.
+    /// Where the host pid of the box's PID 1 is written, for `attach`.
     pub pidfile: PathBuf,
 }
 
-/// Who the command runs as.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RunsAs {
     /// Your own uid, with no capability and behind the seccomp filter.
     You,
-    /// Uid 0 in the box, capabilities kept: the build, which installs
-    /// packages and holds nothing of yours.
+    /// Uid 0 in the box, capabilities kept. The build only.
     Root,
 }
 
 impl RunsAs {
-    /// The one line of the box's uid or gid map. Outside it is always
-    /// you, so every file the box writes is yours.
+    /// The one line of the box's uid or gid map. Outside is always you.
     #[must_use]
     pub fn id_map(self, id: u32) -> String {
         match self {
@@ -73,18 +65,14 @@ pub struct BoxSpec {
     pub pidfile: Option<PathBuf>,
 }
 
-/// The names that describe the box itself. Wormhole sets them, so
-/// declaring one is refused rather than accepted and then ignored.
+/// Names wormhole sets itself; declaring one is refused.
 pub const BOX_OWN_ENV: [&str; 3] = ["HOME", "HOSTNAME", "PATH"];
 
-/// `NAME is the box's own ...`: one sentence for a manifest and a flag.
 #[must_use]
 pub fn box_own_refusal(name: &str) -> String {
     format!("{name} is the box's own: wormhole sets it, so it cannot be declared")
 }
 
-/// The environment a command in a box runs under: what was declared, and
-/// the names that describe the box itself.
 #[must_use]
 pub fn box_env(mut declared: BTreeMap<String, String>, home: &Path) -> BTreeMap<String, String> {
     declared.insert("HOME".to_owned(), home.display().to_string());

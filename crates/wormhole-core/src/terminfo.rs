@@ -1,22 +1,13 @@
-//! Where a terminal's compiled description lives — on the host, and in the
-//! box. `TERM` is only a name; every curses program turns it into a
-//! description by looking it up, and a box carries only what its image
-//! ships. So a host running Ghostty or kitty names a terminal nothing in
-//! the box can find, and the box is left guessing what it is drawing on.
-//!
-//! Naming a terminal the image happens to carry answers that by telling
-//! the box something untrue. Carrying the host's own description across
-//! answers it by making the true name resolvable, which is what this
-//! module is for: it says where to read the description from and where the
-//! box reads it back.
+//! Where a terminal's compiled description lives, on the host and in the
+//! box. `TERM` is only a name and a box carries only the descriptions its
+//! image ships, so the host's own is carried across to make the true name
+//! resolve.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-/// What every box is told about its terminal unless the manifest says
-/// otherwise. `TERM` falls back to a name every image's ncurses carries,
-/// for when there was no host description to carry across; the other
-/// three pass the host's value through and describe what `TERM` does not.
+/// `TERM` falls back to a name every image's ncurses carries. The others
+/// carry the host's value or nothing.
 pub const ENV_DEFAULTS: [(&str, &str); 4] = [
     ("TERM", "xterm-256color"),
     ("COLORTERM", ""),
@@ -24,9 +15,7 @@ pub const ENV_DEFAULTS: [(&str, &str); 4] = [
     ("TERM_PROGRAM_VERSION", ""),
 ];
 
-/// Where the box reads descriptions it was given. ncurses searches this
-/// before any system directory and without being told to, so nothing in
-/// the box needs configuring.
+/// Relative to the box home. ncurses searches it before any system directory, untold.
 const IN_BOX: &str = ".terminfo";
 
 /// The compiled-in list ncurses falls back on, in its order.
@@ -38,10 +27,8 @@ const SYSTEM: [&str; 5] = [
     "/usr/share/lib/terminfo",
 ];
 
-/// The directories ncurses reads, in the order it reads them: `TERMINFO`,
-/// then the user's own, then `TERMINFO_DIRS`, then the compiled-in list.
-/// An empty `TERMINFO_DIRS` element means the compiled-in list, which is
-/// why it can appear in the middle.
+/// ncurses's own order: `TERMINFO`, the user's own, `TERMINFO_DIRS`, the compiled-in list.
+/// An empty `TERMINFO_DIRS` element means the compiled-in list.
 pub fn search_roots(env: &BTreeMap<String, String>) -> Vec<PathBuf> {
     let mut roots = Vec::new();
     let mut add = |path: PathBuf| {
@@ -70,12 +57,9 @@ pub fn search_roots(env: &BTreeMap<String, String>) -> Vec<PathBuf> {
     roots
 }
 
-/// Both paths a compiled description for `term` can have under a root:
-/// ncurses names the directory after the first character, or after that
-/// character's hex code where a case-insensitive filesystem forced it to.
-/// `None` when the name is not one a terminal may have — a name is used as
-/// a path here, so anything that could leave the directory it belongs in
-/// is refused rather than escaped.
+/// Both paths ncurses may use under a root: a directory named by the first character, or by
+/// its hex code on a case-insensitive filesystem. `None` for a name that could leave its
+/// directory: the name is used as a path.
 pub fn candidates(term: &str) -> Option<[PathBuf; 2]> {
     usable(term).then(|| {
         [
@@ -91,9 +75,7 @@ pub fn seeded_at(term: &str) -> Option<PathBuf> {
     Some(PathBuf::from(IN_BOX).join(by_letter))
 }
 
-/// A terminal name, and nothing that is really a path. ncurses itself
-/// allows more, but every name it puts in a database is of this shape, and
-/// what is refused here is refused into a fallback rather than an error.
+/// Stricter than ncurses, but every name in its database has this shape.
 fn usable(term: &str) -> bool {
     term.len() <= 64
         && term
@@ -116,8 +98,6 @@ mod tests {
             .collect()
     }
 
-    /// The name is used as a path, so a name that is a path must find
-    /// nothing at all rather than a file outside the database.
     #[test]
     fn a_name_that_is_really_a_path_names_no_description() {
         for hostile in [
@@ -155,8 +135,6 @@ mod tests {
         );
     }
 
-    /// The order is ncurses's own: what the user set beats what the system
-    /// ships, or a box could never be handed a description at all.
     #[test]
     fn the_search_order_is_the_one_ncurses_uses() {
         let roots = search_roots(&env(&[
@@ -178,8 +156,6 @@ mod tests {
         );
     }
 
-    /// ncurses reads an empty `TERMINFO_DIRS` element as "the compiled-in
-    /// list", and it can sit in the middle of one.
     #[test]
     fn an_empty_element_stands_for_the_system_directories() {
         let roots = search_roots(&env(&[("TERMINFO_DIRS", "/first::/last")]));
@@ -194,8 +170,6 @@ mod tests {
         );
     }
 
-    /// A host that names the same directory twice must not make the box
-    /// read it twice.
     #[test]
     fn a_directory_named_twice_is_searched_once() {
         let roots = search_roots(&env(&[("TERMINFO", "/etc/terminfo")]));

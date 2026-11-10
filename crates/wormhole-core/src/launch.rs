@@ -4,8 +4,6 @@
 
 use std::path::{Path, PathBuf};
 
-/// Refuses a box holding a read-write mount the plan did not ask for.
-/// The plan is tested; the mounts are what the box runs behind.
 pub fn refuse_unplanned_rw_mounts(mountinfo: &str, planned: &[&Path]) -> Result<(), String> {
     let unplanned: Vec<String> = rw_mount_points(mountinfo)
         .into_iter()
@@ -20,8 +18,6 @@ pub fn refuse_unplanned_rw_mounts(mountinfo: &str, planned: &[&Path]) -> Result<
     refuse(unplanned)
 }
 
-/// Refuses a box whose capability bounding set is not proven empty. A
-/// status that does not say is no proof.
 pub fn refuse_capabilities(status: &str) -> Result<(), String> {
     let retained = retained_capabilities(status)
         .ok_or("the box's status names no readable capability bounding set")?;
@@ -41,9 +37,7 @@ fn refuse(violations: Vec<String>) -> Result<(), String> {
     }
 }
 
-/// Every mount point the box holds read-write, out of its own
-/// `/proc/self/mountinfo` after the pivot. Mount points are escaped
-/// there: a space arrives as `\040`.
+/// Reads `/proc/self/mountinfo`, where mount points are escaped: a space arrives as `\040`.
 fn rw_mount_points(mountinfo: &str) -> Vec<PathBuf> {
     mountinfo
         .lines()
@@ -79,10 +73,7 @@ fn unescape_mount_point(point: &str) -> String {
     out
 }
 
-/// The capability names Linux has had long enough to be worth naming in a
-/// refusal. A bit past the end of this list is reported by its number
-/// rather than guessed at, so a newer kernel's capability does not become
-/// a wrong name.
+/// Indexed by capability bit. A bit past the end is reported by number, never guessed.
 const CAPABILITY_NAMES: [&str; 41] = [
     "CAP_CHOWN",
     "CAP_DAC_OVERRIDE",
@@ -127,8 +118,6 @@ const CAPABILITY_NAMES: [&str; 41] = [
     "CAP_CHECKPOINT_RESTORE",
 ];
 
-/// The capabilities still in the bounding set, out of the box's own
-/// `/proc/self/status`. `None` when the status does not say.
 fn retained_capabilities(status: &str) -> Option<Vec<String>> {
     let mask = status
         .lines()
@@ -146,10 +135,7 @@ fn retained_capabilities(status: &str) -> Option<Vec<String>> {
     )
 }
 
-/// The line a start prints about what it was handed beyond the baseline,
-/// or nothing when that is everything, so a line always means something.
-/// Every host path bound in is counted: a grant, the CA bundle, a shared
-/// login.
+/// Every host path bound in must be counted: a grant, the CA bundle, a shared login.
 pub fn banner(start: &crate::spec::Start) -> Option<String> {
     let mut parts = Vec::new();
     if let Some(dns) = start.dns {

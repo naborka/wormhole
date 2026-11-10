@@ -1,6 +1,5 @@
-//! One constructor per probe: facts in, judged `Outcome` out. The impl
-//! crate gathers the facts and never writes a message or picks a
-//! severity — required probes fail here, informational ones inform here.
+//! One constructor per probe: facts in, judged `Outcome` out. Severity and
+//! message are chosen here, never in the impl crate.
 
 use super::Outcome;
 use super::parse;
@@ -23,8 +22,7 @@ pub fn max_user_namespaces(content: &str) -> Outcome {
     }
 }
 
-/// A start resolves every path in a tree the agent owns through
-/// `openat2`, so a kernel without it cannot start a box safely.
+/// A start resolves paths in agent-owned trees through `openat2`; without it no box starts safely.
 pub fn confined_paths(open: Result<(), String>) -> Outcome {
     match open {
         Ok(()) => Outcome::Pass,
@@ -34,9 +32,7 @@ pub fn confined_paths(open: Result<(), String>) -> Outcome {
     }
 }
 
-/// Informational: only `[limits]` needs the user's systemd to make a
-/// scope, and a start that asks for a limit it cannot get already
-/// refuses. `made` is whether a limited scope could be made right now.
+/// `made`: whether a limited scope could be made right now.
 pub fn limits(made: Result<(), String>) -> Outcome {
     match made {
         Ok(()) => Outcome::Pass,
@@ -46,9 +42,7 @@ pub fn limits(made: Result<(), String>) -> Outcome {
     }
 }
 
-/// `copied` is whether `cp --reflink=always` succeeded where images are
-/// kept; `Err` is a failure to run the experiment at all. Informational
-/// either way: without reflink a box still starts, from a full copy.
+/// `copied`: whether `cp --reflink=always` worked where images are kept. `Err`: the probe could not run.
 pub fn reflink(copied: Result<bool, String>) -> Outcome {
     match copied {
         Ok(true) => Outcome::Pass,
