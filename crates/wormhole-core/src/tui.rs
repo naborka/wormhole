@@ -1260,8 +1260,11 @@ pub enum Action {
     Name(String),
     Quit,
     /// Do this without leaving the panel, then report through
-    /// [`Tui::acted`].
+    /// [`Tui::acted`]. Made only by [`Tui::put`], once any question the
+    /// act carries has been answered.
     Do(Act),
+    /// An act not yet asked about: goes through [`Tui::put`].
+    Ask(Act),
 }
 
 impl Tui {
@@ -1494,7 +1497,7 @@ impl Tui {
     /// every key, which is exactly when a question has to go — so one
     /// field holds both and they cannot both be up by construction
     /// rather than by comment.
-    fn put(&mut self, act: Act) -> Action {
+    pub fn put(&mut self, act: Act) -> Action {
         match act.question() {
             None => Action::Do(act),
             Some(text) => {
@@ -2186,7 +2189,7 @@ impl Tui {
                 said.push(Entry::new(
                     "stop this box",
                     &format!("stop {id}"),
-                    Action::Do(Act::Stop(pid)),
+                    Action::Ask(Act::Stop(pid)),
                 ));
             } else {
                 said.push(Entry::new(
@@ -2202,12 +2205,12 @@ impl Tui {
                 said.push(Entry::new(
                     "empty this box's home",
                     &format!("reset {id}"),
-                    Action::Do(Act::Reset(id.clone())),
+                    Action::Ask(Act::Reset(id.clone())),
                 ));
                 said.push(Entry::new(
                     "take this box away",
                     &format!("remove {id}"),
-                    Action::Do(Act::Remove(id.clone())),
+                    Action::Ask(Act::Remove(id.clone())),
                 ));
             }
         }
@@ -2238,7 +2241,7 @@ impl Tui {
             said.push(Entry::new(
                 "uninstall this role",
                 &format!("role remove {name}"),
-                Action::Do(Act::Uninstall(name.clone())),
+                Action::Ask(Act::Uninstall(name.clone())),
             ));
         }
 
@@ -2250,7 +2253,7 @@ impl Tui {
         said.push(Entry::new(
             "give back what is proven dead",
             "gc --delete",
-            Action::Do(Act::Sweep(self.widened)),
+            Action::Ask(Act::Sweep(self.widened)),
         ));
         said.push(Entry::new(
             "kept secrets",
@@ -2264,7 +2267,7 @@ impl Tui {
             said.push(Entry::new(
                 "forget this secret",
                 &format!("secret remove {name}"),
-                Action::Do(Act::Forget(name.clone())),
+                Action::Ask(Act::Forget(name.clone())),
             ));
         }
 
@@ -3262,6 +3265,19 @@ mod tests {
 
     fn running(pids: &[u32]) -> Tui {
         boxes(&pids.iter().copied().map(Some).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn no_command_on_the_palette_acts_before_it_has_asked() {
+        for tui in [running(&[1]), boxes(&[None])] {
+            for entry in tui.commands() {
+                assert!(
+                    !matches!(entry.action, Action::Do(_)),
+                    "{} acts without asking",
+                    entry.line(80)
+                );
+            }
+        }
     }
 
     #[test]

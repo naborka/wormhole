@@ -275,3 +275,56 @@ fn the_palette_lists_the_commands_with_the_lines_they_run() {
     assert!(seen.contains("wormhole gc --delete"), "{seen:?}");
     assert!(seen.contains(&format!("wormhole remove {id}")), "{seen:?}");
 }
+
+#[test]
+fn a_removal_picked_from_the_palette_still_asks() {
+    let temp = tempfile::tempdir().expect("temp dir");
+    let data = temp.path();
+    let (id, workspace) = one_box(data);
+    let home = common::keep_box(data, &common::a_record(&workspace, &id, None));
+
+    let mut command = Command::new(env!("CARGO_BIN_EXE_wormhole"));
+    command.env("XDG_DATA_HOME", data);
+    // Open, filter to the one entry, end the typing, choose it, then
+    // answer the question with anything but `y`, and leave.
+    let seen = shown(&on_a_terminal(command, "quit", b":/take this box\r\rnq"));
+
+    assert!(seen.contains(&format!("remove box {id}?")), "{seen:?}");
+    assert!(home.exists(), "the palette removed a box without asking");
+}
+
+#[test]
+fn a_control_chord_is_not_the_letter_under_it() {
+    let temp = tempfile::tempdir().expect("temp dir");
+    let data = temp.path();
+    let (id, workspace) = one_box(data);
+    common::keep_box(data, &common::a_record(&workspace, &id, None));
+
+    let mut command = Command::new(env!("CARGO_BIN_EXE_wormhole"));
+    command.env("XDG_DATA_HOME", data);
+    // Ctrl-D, Ctrl-X, then a real `q`.
+    let seen = shown(&on_a_terminal(command, "quit", b"\x04\x18q"));
+
+    assert!(
+        !seen.contains("not running"),
+        "Ctrl-D stopped a box: {seen:?}"
+    );
+    assert!(
+        !seen.contains("remove box"),
+        "Ctrl-X asked to remove: {seen:?}"
+    );
+}
+
+#[test]
+fn control_c_leaves_a_filter_instead_of_typing_into_it() {
+    let temp = tempfile::tempdir().expect("temp dir");
+    let data = temp.path();
+    let (id, workspace) = one_box(data);
+    common::keep_box(data, &common::a_record(&workspace, &id, None));
+
+    let mut command = Command::new(env!("CARGO_BIN_EXE_wormhole"));
+    command.env("XDG_DATA_HOME", data);
+    let seen = shown(&on_a_terminal(command, "quit", b"/zz\x03q"));
+
+    assert!(!seen.contains("zzq"), "{seen:?}");
+}

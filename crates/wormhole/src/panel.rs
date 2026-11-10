@@ -112,6 +112,10 @@ fn perform(
         // nowhere else to be said. Handed back to the TUI rather than
         // swallowed, or an act that could not happen looks exactly
         // like one that did.
+        Action::Ask(what) => {
+            let next = tui.put(what);
+            return perform(raw, tui, host, next);
+        }
         Action::Do(what) => {
             let outcome = host.act(&what);
             let scan = host.boxes();
@@ -367,12 +371,8 @@ enum Input {
     Ignored,
 }
 
-/// The next event, reported rather than interpreted.
-///
-/// This file no longer knows that `w` is the workspace key: it says a `w`
-/// was typed, and the screen says whether that is a key or a letter in a
-/// filter. `Ctrl-C` is the one exception, because leaving is the one
-/// thing a terminal owes whatever is drawn on it.
+/// The next event, reported rather than interpreted: the screen says
+/// whether a letter is a key or a character in a filter.
 fn next_input() -> Result<Input, String> {
     let happening = event::read().map_err(|e| format!("cannot read keys: {e}"))?;
     let key = match happening {
@@ -383,10 +383,16 @@ fn next_input() -> Result<Input, String> {
     if key.kind == KeyEventKind::Release {
         return Ok(Input::Ignored);
     }
-    if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
-        return Ok(Input::Press(Press::Typed('q')));
-    }
+    // A chord is not the letter under it: Ctrl-D must not be `d`, which
+    // stops a box. Ctrl-C leaves whatever is up, as escape does.
+    let chord = key
+        .modifiers
+        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
     Ok(match key.code {
+        KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+            Input::Press(Press::Escape)
+        }
+        KeyCode::Char(_) if chord => Input::Ignored,
         KeyCode::Up => Input::Press(Press::Up),
         KeyCode::Down => Input::Press(Press::Down),
         KeyCode::Home => Input::Press(Press::Home),
