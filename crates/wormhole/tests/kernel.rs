@@ -44,6 +44,13 @@ fn run_stdout(args: &[&str]) -> String {
     String::from_utf8_lossy(&output.stdout).trim().to_owned()
 }
 
+/// What a start leaves beside the box's pid: the environment a session
+/// runs under. A box with none is refused a session.
+fn write_baked_env(box_dir: &std::path::Path) {
+    let baked = wormhole_core::boxenv::to_toml(&Default::default()).expect("toml");
+    std::fs::write(wormhole_core::paths::baked_env(box_dir), baked).expect("env written");
+}
+
 #[test]
 fn true_exits_zero() {
     assert_eq!(
@@ -133,7 +140,16 @@ fn root_shows_exactly_the_plan() {
 fn etc_holds_only_the_synthetic_files() {
     let listing = run_stdout(&["__run", "--", "ls", "-a", "/etc"]);
     let seen: BTreeSet<&str> = listing.split_whitespace().collect();
-    let expected: BTreeSet<&str> = [".", "..", "group", "hosts", "passwd", "resolv.conf"].into();
+    let expected: BTreeSet<&str> = [
+        ".",
+        "..",
+        "group",
+        "hosts",
+        "passwd",
+        "profile.d",
+        "resolv.conf",
+    ]
+    .into();
     assert_eq!(seen, expected);
 }
 
@@ -465,6 +481,7 @@ fn attach_joins_a_running_box() {
         .join(running.id().to_string());
     std::fs::create_dir_all(&box_dir).expect("box dir");
     std::fs::copy(temp.path().join("init.pid"), box_dir.join("init.pid")).expect("init.pid");
+    write_baked_env(&box_dir);
     let entry = wormhole_core::registry::Entry {
         box_id: BOX_ID.to_owned(),
         key: None,
@@ -520,6 +537,7 @@ fn an_attached_session_is_narrowed_like_the_box_itself() {
         .join(running.id().to_string());
     std::fs::create_dir_all(&box_dir).expect("box dir");
     std::fs::copy(temp.path().join("init.pid"), box_dir.join("init.pid")).expect("init.pid");
+    write_baked_env(&box_dir);
     let entry = wormhole_core::registry::Entry {
         box_id: BOX_ID.to_owned(),
         key: None,
@@ -680,4 +698,132 @@ fn the_build_box_is_pointed_at_the_host_bundle_it_was_given() {
             .exists(),
         "the image kept the host's bundle"
     );
+}
+
+/// A workspace, its built image and the host around them, for the tests
+/// that start a real `wormhole box`.
+struct RealBox {
+    temp: tempfile::TempDir,
+    data: std::path::PathBuf,
+}
+
+impl RealBox {
+    fn new(manifest: &str) -> Self {
+        let temp = tempfile::tempdir().expect("temp dir");
+        let (_, data) = built_from(temp.path(), manifest);
+        std::fs::create_dir_all(temp.path().join("host/.claude")).expect("host home");
+        RealBox { temp, data }
+    }
+
+    fn run(&self, args: &[&str], script: &str) -> Output {
+        Command::new(env!("CARGO_BIN_EXE_wormhole"))
+            .arg("box")
+            .args(args)
+            .args(["--", "/bin/sh", "-c", script])
+            .current_dir(self.temp.path().join("workspace"))
+            .env("XDG_DATA_HOME", &self.data)
+            .env("XDG_CONFIG_HOME", self.temp.path().join("config"))
+            .env("HOME", self.temp.path().join("host"))
+            .output()
+            .expect("wormhole should spawn")
+    }
+
+    fn said(&self, args: &[&str], script: &str) -> String {
+        let output = self.run(args, script);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    }
+}
+
+const WRITES_THE_ROOT: &str = "( : > /bin/mark ) 2>/dev/null && echo written || echo held";
+
+#[test]
+fn a_box_runs_in_a_throwaway_copy_of_its_image() {
+    let real = RealBox::new("");
+
+    let said = real.said(&[], WRITES_THE_ROOT);
+
+    assert!(said.contains("written"), "{said}");
+    assert!(!one_image(&real.data).join("bin/mark").exists());
+}
+
+#[test]
+fn a_read_only_root_cannot_be_written_and_etc_still_can() {
+    let real = RealBox::new("[runtime]\nrootfs = \"readonly\"\n");
+
+    let said = real.said(
+        &[],
+        &format!("{WRITES_THE_ROOT}; : > /etc/note && echo etc-writable"),
+    );
+
+    assert!(said.contains("held"), "{said}");
+    assert!(said.contains("etc-writable"), "{said}");
+    assert!(!one_image(&real.data).join("etc/note").exists());
+}
+
+#[test]
+fn a_link_in_the_image_does_not_lead_a_start_onto_the_host() {
+    for runtime in ["", "[runtime]\nrootfs = \"readonly\"\n"] {
+        let real = RealBox::new(runtime);
+        let victim = real.temp.path().join("victim");
+        std::fs::write(&victim, "mine\n").expect("victim");
+        let etc = one_image(&real.data).join("etc");
+        std::fs::create_dir_all(&etc).expect("etc");
+        for name in ["hosts", "passwd", "resolv.conf"] {
+            std::os::unix::fs::symlink(&victim, etc.join(name)).expect("planted");
+        }
+
+        let said = real.said(&[], "read line < /etc/hosts; echo \"hosts: $line\"");
+
+        assert!(
+            said.contains("hosts: 127.0.0.1 localhost"),
+            "{runtime:?} {said}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&victim).expect("there"),
+            "mine\n",
+            "{runtime:?}"
+        );
+    }
+}
+
+#[test]
+fn a_shared_login_is_the_host_file_in_the_box() {
+    let real = RealBox::new("[agent]\nrun = \"claude\"\n");
+    let login = real.temp.path().join("host/.claude/.credentials.json");
+    std::fs::write(&login, "host-login\n").expect("host login");
+
+    let said = real.said(
+        &["--credentials", "share"],
+        "read line < ~/.claude/.credentials.json; echo \"box read: $line\"; \
+         echo refreshed > ~/.claude/.credentials.json",
+    );
+
+    assert!(said.contains("box read: host-login"), "{said}");
+    assert_eq!(
+        std::fs::read_to_string(&login).expect("there"),
+        "refreshed\n"
+    );
+}
+
+#[test]
+fn a_box_holds_no_environment_but_the_declared() {
+    let real = RealBox::new("");
+
+    let output = Command::new(env!("CARGO_BIN_EXE_wormhole"))
+        .args(["box", "--", "/bin/sh", "-c", "echo \"leak=[$HOST_ONLY]\""])
+        .current_dir(real.temp.path().join("workspace"))
+        .env("XDG_DATA_HOME", &real.data)
+        .env("XDG_CONFIG_HOME", real.temp.path().join("config"))
+        .env("HOME", real.temp.path().join("host"))
+        .env("HOST_ONLY", "secret")
+        .output()
+        .expect("wormhole should spawn");
+
+    let said = String::from_utf8_lossy(&output.stdout);
+    assert!(said.contains("leak=[]"), "{said}");
 }

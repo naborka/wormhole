@@ -146,15 +146,27 @@ impl Confined {
             .map_err(|e| self.refusal("create", rel, e))
     }
 
-    /// Makes `rel` a file to mount on, unless something is there.
+    /// Makes `rel` a file to mount on, unless one is there. A link under
+    /// that name is replaced: the mount lands on the name, never on what a
+    /// link there points at.
     pub(crate) fn make_file(&self, rel: impl AsRef<Path>) -> Result<OwnedFd, String> {
         let rel = rel.as_ref();
-        self.place(rel, true)?;
-        let how = OpenHow::new()
-            .flags(OFlag::O_WRONLY | OFlag::O_CREAT | OFlag::O_CLOEXEC)
-            .mode(Mode::from_bits_truncate(0o644))
-            .resolve(self.resolve);
-        openat2(&self.dir, rel, how).map_err(|e| self.refusal("create", rel, e))?;
+        let place = self.place(rel, true)?.expect("made");
+        let path = place.path();
+        let made = if path.is_symlink() {
+            std::fs::remove_file(&path)
+        } else {
+            Ok(())
+        }
+        .and_then(|()| {
+            OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .custom_flags(nix::libc::O_NOFOLLOW)
+                .open(&path)
+        });
+        made.map_err(|e| self.said("create", rel, &e))?;
         self.handle(rel)
     }
 
@@ -513,13 +525,14 @@ mod tests {
     }
 
     #[test]
-    fn a_file_to_mount_on_is_not_made_through_a_planted_link() {
+    fn a_file_to_mount_on_replaces_a_planted_link_and_leaves_its_target() {
         let world = World::new();
         world.plant("login", &world.outside().join("victim"));
 
-        let refused = world.confined().make_file("login");
+        world.confined().make_file("login").expect("made");
 
-        assert!(refused.expect_err("refused").contains("leads out of"));
+        assert!(world.home().join("login").is_file());
+        assert!(!world.home().join("login").is_symlink());
         assert!(!world.outside().join("victim").exists());
     }
 
