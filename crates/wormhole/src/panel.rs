@@ -251,6 +251,13 @@ pub fn fill(mut form: tui::Form) -> Result<Option<Vec<String>>, String> {
             tui::FormAction::Redraw => {}
             tui::FormAction::Start(argv) => return Ok(Some(argv)),
             tui::FormAction::Back => return Ok(None),
+            tui::FormAction::Keys => {
+                read_on(
+                    &mut raw,
+                    &tui::keys_page(tui::on::FORM),
+                    tui::Reading::Message,
+                )?;
+            }
         }
     }
 }

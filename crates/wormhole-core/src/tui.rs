@@ -364,21 +364,25 @@ const PATH_MIN: usize = 12;
 /// and runs the probes again, and neither screen should offer the other's
 /// word for it.
 pub mod on {
-    pub const BOXES: u8 = 1 << 0;
-    pub const ROLES: u8 = 1 << 1;
-    pub const STORE: u8 = 1 << 2;
-    pub const SECRETS: u8 = 1 << 3;
-    pub const DOCTOR: u8 = 1 << 4;
+    pub const BOXES: u16 = 1 << 0;
+    pub const ROLES: u16 = 1 << 1;
+    pub const STORE: u16 = 1 << 2;
+    pub const SECRETS: u16 = 1 << 3;
+    pub const DOCTOR: u16 = 1 << 4;
     /// A list to pick one thing from.
-    pub const PICK: u8 = 1 << 5;
+    pub const PICK: u16 = 1 << 5;
     /// A block of text with something to agree to.
-    pub const CONFIRM: u8 = 1 << 6;
+    pub const CONFIRM: u16 = 1 << 6;
     /// A block of text with nothing to agree to.
-    pub const MESSAGE: u8 = 1 << 7;
+    pub const MESSAGE: u16 = 1 << 7;
+    /// What a start can be told, a line each.
+    pub const FORM: u16 = 1 << 8;
+    /// One line being typed. Every letter is text, so it is in no group.
+    pub const ASK: u16 = 1 << 9;
 
-    pub const TABS: u8 = BOXES | ROLES | STORE | SECRETS | DOCTOR;
-    pub const PAGES: u8 = CONFIRM | MESSAGE;
-    pub const EVERY: u8 = TABS | PICK | PAGES;
+    pub const TABS: u16 = BOXES | ROLES | STORE | SECRETS | DOCTOR;
+    pub const PAGES: u16 = CONFIRM | MESSAGE;
+    pub const EVERY: u16 = TABS | PICK | FORM | PAGES;
 }
 
 /// What the terminal reported. Not what it means: which command a
@@ -413,14 +417,14 @@ struct Binding {
     press: Press,
     key: Key,
     does: &'static str,
-    on: u8,
+    on: u16,
     /// Whether it earns a place on the hint line. Movement is every
     /// terminal program's, and spending the hint line on it would push
     /// off the keys that are this program's.
     hinted: bool,
 }
 
-const fn bind(cap: &'static str, press: Press, key: Key, does: &'static str, on: u8) -> Binding {
+const fn bind(cap: &'static str, press: Press, key: Key, does: &'static str, on: u16) -> Binding {
     Binding {
         cap,
         press,
@@ -431,14 +435,14 @@ const fn bind(cap: &'static str, press: Press, key: Key, does: &'static str, on:
     }
 }
 
-const fn quiet(cap: &'static str, press: Press, key: Key, does: &'static str, on: u8) -> Binding {
+const fn quiet(cap: &'static str, press: Press, key: Key, does: &'static str, on: u16) -> Binding {
     Binding {
         hinted: false,
         ..bind(cap, press, key, does, on)
     }
 }
 
-use on::{BOXES, CONFIRM, DOCTOR, EVERY, PAGES, PICK, ROLES, SECRETS, STORE, TABS};
+use on::{ASK, BOXES, CONFIRM, DOCTOR, EVERY, FORM, PAGES, PICK, ROLES, SECRETS, STORE, TABS};
 
 const BINDINGS: &[Binding] = &[
     // Movement. Quiet where the screen's own keys are what the hint line
@@ -503,12 +507,25 @@ const BINDINGS: &[Binding] = &[
     bind("/", Press::Typed('/'), Key::Filter, "filter", PICK),
     bind("q", Press::Typed('q'), Key::Quit, "back", PICK),
     quiet("esc", Press::Escape, Key::Cancel, "clear or back", PICK),
+    // Telling a start what it is.
+    bind(
+        "enter",
+        Press::Enter,
+        Key::Enter,
+        "set, or start on the last line",
+        FORM,
+    ),
+    bind("q", Press::Typed('q'), Key::Quit, "back", FORM),
+    quiet("esc", Press::Escape, Key::Cancel, "back", FORM),
+    // Typing one line.
+    bind("enter", Press::Enter, Key::Enter, "give it", ASK),
+    bind("esc", Press::Escape, Key::Cancel, "back", ASK),
     // Reading a block of text.
     bind("enter", Press::Enter, Key::Enter, "start", CONFIRM),
     bind("q", Press::Typed('q'), Key::Quit, "back", PAGES),
     quiet("esc", Press::Escape, Key::Quit, "back", PAGES),
     // The one key that answers a question, named on the question itself.
-    quiet("y", Press::Typed('y'), Key::Yes, "confirm", EVERY),
+    quiet("y", Press::Typed('y'), Key::Yes, "confirm", TABS),
     // Last, so it is the last thing the hint line loses.
     bind("?", Press::Typed('?'), Key::Help, "keys", EVERY),
 ];
@@ -521,7 +538,7 @@ const BINDINGS: &[Binding] = &[
 ///
 /// `None` for a press the screen does not answer to — which is what lets
 /// `r` mean two things on two tabs without either of them guessing.
-pub fn command(press: Press, on: u8) -> Option<Key> {
+pub fn command(press: Press, on: u16) -> Option<Key> {
     BINDINGS
         .iter()
         .find(|binding| binding.press == press && binding.on & on != 0)
@@ -533,14 +550,14 @@ pub fn command(press: Press, on: u8) -> Option<Key> {
 /// Prose that hardcodes a letter is prose that starts lying the moment
 /// the binding moves, which is exactly what [`BINDINGS`] exists to stop.
 #[must_use]
-pub fn cap_for(key: Key, on: u8) -> &'static str {
+pub fn cap_for(key: Key, on: u16) -> &'static str {
     BINDINGS
         .iter()
         .find(|binding| binding.key == key && binding.on & on != 0)
         .map_or("?", |binding| binding.cap)
 }
 /// The keys this screen puts on its hint line.
-fn hints_for(on: u8) -> Vec<Hint> {
+fn hints_for(on: u16) -> Vec<Hint> {
     BINDINGS
         .iter()
         .filter(|binding| binding.hinted && binding.on & on != 0)
@@ -556,7 +573,7 @@ fn hints_for(on: u8) -> Vec<Hint> {
 /// Rendered from the same table the hint line and the decoder read, so a
 /// key that works and is not on this page cannot exist.
 #[must_use]
-pub fn keys_page(on: u8) -> String {
+pub fn keys_page(on: u16) -> String {
     let mut said = String::from("keys on this screen\n\n");
     let mut rows: Vec<Vec<String>> = Vec::new();
     for binding in BINDINGS.iter().filter(|binding| binding.on & on != 0) {
@@ -609,7 +626,7 @@ impl Tab {
 
     /// Which bindings this tab answers to.
     #[must_use]
-    pub fn keys(self) -> u8 {
+    pub fn keys(self) -> u16 {
         match self {
             Tab::Boxes => on::BOXES,
             Tab::Roles => on::ROLES,
@@ -2350,6 +2367,55 @@ pub enum FormAction {
     /// Start a box with these arguments.
     Start(Vec<String>),
     Back,
+    /// Show every key this screen answers to.
+    Keys,
+}
+
+/// The flag after which a start takes a command to run instead of the agent.
+const COMMAND: &str = "--";
+
+/// `line` as the words a shell would make of it: quotes group, a backslash
+/// takes the next character as it is, and nothing is expanded.
+fn words(line: &str) -> Result<Vec<String>, String> {
+    let mut words = Vec::new();
+    let mut word: Option<String> = None;
+    let mut quote: Option<char> = None;
+    let mut rest = line.chars().peekable();
+    while let Some(c) = rest.next() {
+        match (quote, c) {
+            (Some(open), c) if c == open => quote = None,
+            (None, c) if c.is_whitespace() => words.extend(word.take()),
+            (None, '\'' | '"') => {
+                quote = Some(c);
+                word.get_or_insert_default();
+            }
+            (None, '\\') => match rest.next() {
+                Some(next) => word.get_or_insert_default().push(next),
+                None => {
+                    return Err("the command ends in a backslash with nothing after it".to_owned());
+                }
+            },
+            (Some('"'), '\\') if matches!(rest.peek(), Some('"' | '\\')) => {
+                word.get_or_insert_default().extend(rest.next());
+            }
+            (_, c) => word.get_or_insert_default().push(c),
+        }
+    }
+    if let Some(open) = quote {
+        return Err(format!("a {open} in the command is never closed"));
+    }
+    words.extend(word);
+    Ok(words)
+}
+
+/// `word` as it is typed to a shell to mean exactly itself.
+fn quoted(word: &str) -> String {
+    let plain = |c: char| c.is_ascii_alphanumeric() || "_@%+=:,./-".contains(c);
+    if !word.is_empty() && word.chars().all(plain) {
+        word.to_owned()
+    } else {
+        crate::shell_quote(word)
+    }
 }
 
 /// What the login field offers, in the manifest's own words.
@@ -2402,7 +2468,7 @@ impl Form {
                 },
                 Filled {
                     label: "instead of the agent",
-                    flag: "--",
+                    flag: COMMAND,
                     value: String::new(),
                     cycle: &[],
                     absent: "nothing; the agent runs",
@@ -2421,9 +2487,8 @@ impl Form {
         let mut argv = vec!["--new".to_owned()];
         for field in self.fields.iter().filter(|field| !field.value.is_empty()) {
             argv.push(field.flag.to_owned());
-            // A command is the rest of the line, not one argument.
-            if field.flag == "--" {
-                argv.extend(field.value.split_whitespace().map(str::to_owned));
+            if field.flag == COMMAND {
+                argv.extend(words(&field.value).expect("split when it was typed"));
             } else {
                 argv.push(field.value.clone());
             }
@@ -2431,10 +2496,11 @@ impl Form {
         argv
     }
 
-    /// What the line would read as, for the screen that shows it.
+    /// The line a shell would split into exactly [`Form::argv`].
     #[must_use]
     pub fn command(&self) -> String {
-        format!("wormhole box {}", self.argv().join(" "))
+        let words: Vec<String> = self.argv().iter().map(|word| quoted(word)).collect();
+        format!("wormhole box {}", words.join(" "))
     }
 
     pub fn update(&mut self, press: Press, viewport: Viewport) -> FormAction {
@@ -2443,15 +2509,24 @@ impl Form {
                 AskAction::Redraw => return FormAction::Redraw,
                 AskAction::Back => self.editing = None,
                 AskAction::Given(value) => {
-                    self.fields[self.selected].value = value;
-                    self.editing = None;
+                    let field = &mut self.fields[self.selected];
+                    match words(&value) {
+                        Err(why) if field.flag == COMMAND => asking.refuse(why),
+                        _ => {
+                            field.value = value;
+                            self.editing = None;
+                        }
+                    }
                 }
             }
             return FormAction::Redraw;
         }
-        match command(press, on::PICK) {
+        match command(press, on::FORM) {
             Some(Key::Quit | Key::Cancel) => FormAction::Back,
-            Some(key @ (Key::Up | Key::Down | Key::Top | Key::Bottom)) => {
+            Some(Key::Help) => FormAction::Keys,
+            Some(
+                key @ (Key::Up | Key::Down | Key::Top | Key::Bottom | Key::PageUp | Key::PageDown),
+            ) => {
                 self.selected = moved(self.selected, self.fields.len() + 1, key, viewport);
                 FormAction::Redraw
             }
@@ -2463,10 +2538,15 @@ impl Form {
             Some(Key::Enter) => {
                 let field = &self.fields[self.selected];
                 if field.cycle.is_empty() {
-                    self.editing = Some(
-                        Ask::new(format!("{} {}:", field.flag, field.label))
-                            .filled(field.value.clone()),
-                    );
+                    let label = if field.flag == COMMAND {
+                        format!(
+                            "{} {} (quotes group words, nothing is expanded):",
+                            field.flag, field.label
+                        )
+                    } else {
+                        format!("{} {}:", field.flag, field.label)
+                    };
+                    self.editing = Some(Ask::new(label).filled(field.value.clone()));
                 } else {
                     // A field with a short list of answers cycles rather
                     // than asking: three keystrokes to type `share` when
@@ -2527,20 +2607,7 @@ impl Form {
             columns: Screen::one_column(width),
             rows,
             cursor: Some(self.selected),
-            hints: fit_hints(
-                vec![
-                    Hint {
-                        cap: "enter",
-                        does: "set, or start on the last line",
-                    },
-                    Hint {
-                        cap: "q",
-                        does: "back",
-                    },
-                ],
-                width,
-                HINT_LINES,
-            ),
+            hints: fit_hints(hints_for(on::FORM), width, HINT_LINES),
             ..Screen::default()
         }
     }
@@ -2608,16 +2675,16 @@ impl Ask {
 
     pub fn update(&mut self, press: Press) -> AskAction {
         self.refusal = None;
-        match press {
+        match (command(press, on::ASK), press) {
             // An empty answer is no answer, and enter on one would look
             // like it had been given.
-            Press::Enter if !self.value.is_empty() => AskAction::Given(self.value.clone()),
-            Press::Escape => AskAction::Back,
-            Press::Backspace => {
+            (Some(Key::Enter), _) if !self.value.is_empty() => AskAction::Given(self.value.clone()),
+            (Some(Key::Cancel), _) => AskAction::Back,
+            (_, Press::Backspace) => {
                 self.value.pop();
                 AskAction::Redraw
             }
-            Press::Typed(c) => {
+            (_, Press::Typed(c)) => {
                 self.value.push(c);
                 AskAction::Redraw
             }
@@ -2648,20 +2715,7 @@ impl Ask {
                 lines: table::wrap(why, viewport.width()),
                 level: Level::Refusal,
             }),
-            hints: fit_hints(
-                vec![
-                    Hint {
-                        cap: "enter",
-                        does: "give it",
-                    },
-                    Hint {
-                        cap: "esc",
-                        does: "back",
-                    },
-                ],
-                width,
-                HINT_LINES,
-            ),
+            hints: fit_hints(hints_for(on::ASK), width, HINT_LINES),
             ..Screen::default()
         }
     }
@@ -2840,7 +2894,7 @@ impl Reading {
     /// Which bindings this kind of page answers to. Here rather than in
     /// the binary, so the two cannot disagree about what `enter` does.
     #[must_use]
-    pub fn keys(self) -> u8 {
+    pub fn keys(self) -> u16 {
         match self {
             Reading::Confirm => on::CONFIRM,
             Reading::Message => on::MESSAGE,
@@ -3536,6 +3590,8 @@ mod tests {
             on::PICK,
             on::CONFIRM,
             on::MESSAGE,
+            on::FORM,
+            on::ASK,
         ] {
             for hint in hints_for(screen) {
                 let press = BINDINGS
@@ -4395,5 +4451,101 @@ mod tests {
         assert!(text_of(&screen_of(&tui)).contains("running (pid 7)"));
         tui.update(Press::Typed('j'), ROOMY);
         assert!(text_of(&screen_of(&tui)).contains("idle"));
+    }
+
+    #[test]
+    fn every_hint_of_the_form_and_of_a_question_is_a_binding() {
+        let screens = [
+            (Form::new(None, None).screen(ROOMY), on::FORM),
+            (Ask::new("name box a3f9:").screen(ROOMY), on::ASK),
+        ];
+        for (screen, on) in screens {
+            let shown: Vec<Hint> = screen.hints.into_iter().flatten().collect();
+            assert_eq!(shown, hints_for(on));
+        }
+    }
+
+    /// The form with `typed` given as the command that replaces the agent.
+    fn form_running(typed: &str) -> Form {
+        let mut form = Form::new(None, None);
+        form.update(Press::Typed('G'), ROOMY);
+        form.update(Press::Typed('k'), ROOMY);
+        form.update(Press::Enter, ROOMY);
+        for c in typed.chars() {
+            form.update(Press::Typed(c), ROOMY);
+        }
+        form.update(Press::Enter, ROOMY);
+        form
+    }
+
+    #[test]
+    fn a_quoted_command_in_the_form_is_one_argument() {
+        let form = form_running("sh -c \"ls -la\"");
+        assert_eq!(form.argv(), ["--new", "--", "sh", "-c", "ls -la"]);
+        assert_eq!(form.command(), "wormhole box --new -- sh -c 'ls -la'");
+    }
+
+    #[test]
+    fn a_quote_never_closed_is_refused_where_it_is_typed() {
+        let form = form_running("sh -c 'ls");
+        assert_eq!(form.argv(), ["--new"]);
+        let said = text_of(&form.screen(ROOMY));
+        assert!(said.contains("sh -c 'ls_"), "{said}");
+        assert!(said.contains("never closed"), "{said}");
+    }
+
+    #[test]
+    fn a_command_line_splits_as_a_shell_would_split_it() {
+        for (line, expected) in [
+            ("sh -c ls", vec!["sh", "-c", "ls"]),
+            ("  sh   -c  ", vec!["sh", "-c"]),
+            ("sh -c 'ls -la'", vec!["sh", "-c", "ls -la"]),
+            ("sh -c \"echo 'hi'\"", vec!["sh", "-c", "echo 'hi'"]),
+            ("echo \"a \\\"b\\\" c\"", vec!["echo", "a \"b\" c"]),
+            ("echo a\\ b", vec!["echo", "a b"]),
+            ("echo ''", vec!["echo", ""]),
+            ("echo 'it'\\''s'", vec!["echo", "it's"]),
+            ("echo $HOME *", vec!["echo", "$HOME", "*"]),
+            ("", vec![]),
+        ] {
+            assert_eq!(words(line), Ok(to_owned(&expected)), "{line}");
+        }
+        for open in ["sh -c 'ls", "sh -c \"ls", "echo \\"] {
+            assert!(words(open).is_err(), "{open}");
+        }
+    }
+
+    fn to_owned(words: &[&str]) -> Vec<String> {
+        words.iter().map(|word| (*word).to_owned()).collect()
+    }
+
+    #[test]
+    fn the_line_the_form_shows_splits_back_into_what_a_start_is_given() {
+        let mut form = form_running("sh -c 'echo \"it'\\''s\" $HOME'");
+        form.update(Press::Typed('g'), ROOMY);
+        form.update(Press::Typed('j'), ROOMY);
+        form.update(Press::Typed('j'), ROOMY);
+        form.update(Press::Enter, ROOMY);
+        for c in "my box".chars() {
+            form.update(Press::Typed(c), ROOMY);
+        }
+        form.update(Press::Enter, ROOMY);
+
+        let argv = form.argv();
+        assert_eq!(
+            argv,
+            [
+                "--new",
+                "--as",
+                "my box",
+                "--",
+                "sh",
+                "-c",
+                "echo \"it's\" $HOME"
+            ]
+        );
+        let line = form.command();
+        let shown = line.strip_prefix("wormhole box ").expect("the command");
+        assert_eq!(words(shown), Ok(argv));
     }
 }
