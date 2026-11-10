@@ -16,6 +16,8 @@ use std::net::IpAddr;
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer};
 
+use crate::product::{self, Product};
+
 /// The only manifest version this build understands. A manifest names it
 /// so a newer one is refused clearly instead of half-read.
 pub const VERSION: u32 = 1;
@@ -145,15 +147,6 @@ pub enum Resume {
     Anywhere,
 }
 
-impl Agent {
-    /// The product this start runs: the only name after [`bound`], or the
-    /// default (first) name before it. `None` when the role runs none.
-    #[must_use]
-    pub fn product(&self) -> Option<&str> {
-        self.run.first().map(String::as_str)
-    }
-}
-
 /// A string is one product; a list is the products this role may run.
 fn deserialize_run<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<String>, D::Error> {
     #[derive(Deserialize)]
@@ -247,7 +240,7 @@ pub struct Runtime {
 }
 
 /// Where the preflight hook is seeded, relative to the box home. The
-/// launcher writes it there; `launch_command` runs it from there.
+/// launcher writes it there; the launch command runs it from there.
 pub const PREFLIGHT_SEED: &str = ".wormhole/preflight";
 
 /// Where `[agent] rules` files are seeded, relative to the box home. Not
@@ -276,411 +269,6 @@ pub struct EnvVar {
     /// nature, so it is masked wherever wormhole prints it.
     #[serde(default)]
     pub ask: bool,
-}
-
-/// Where every agent's instructions live: one canonical file at the box
-/// home root. Each agent reads its own path, so the seeding writes this
-/// file once and a per-agent pointer at the path the agent actually reads
-/// — the text exists exactly once, whoever runs.
-pub const INSTRUCTIONS_SEED: &str = "AGENTS.md";
-
-/// How an agent's own instructions path delivers the canonical file.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Pointer {
-    /// A file whose whole content is an import line the agent follows.
-    Import(&'static str),
-    /// A symlink to the canonical file, for an agent with no import syntax.
-    Symlink,
-}
-
-/// Whether what a start writes replaces what the file already holds.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Rule {
-    /// The box settles it, so every start writes it over whatever a past
-    /// session left there.
-    Settled,
-    /// A starting point, written only where the file has no value: a
-    /// choice the agent or its user makes later survives.
-    Initial,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Format {
-    Json,
-    Toml,
-}
-
-/// A table on the way to a key a start writes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Key {
-    Name(&'static str),
-    /// The box's workspace path, which agents keep per-directory answers
-    /// under.
-    Workspace,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Literal {
-    Bool(bool),
-    Text(&'static str),
-}
-
-/// One key a start writes, as the registry spells it.
-struct Answer {
-    table: &'static [Key],
-    key: &'static str,
-    value: Literal,
-    rule: Rule,
-}
-
-const fn settled(table: &'static [Key], key: &'static str, value: Literal) -> Answer {
-    Answer {
-        table,
-        key,
-        value,
-        rule: Rule::Settled,
-    }
-}
-
-const fn initial(table: &'static [Key], key: &'static str, value: Literal) -> Answer {
-    Answer {
-        table,
-        key,
-        value,
-        rule: Rule::Initial,
-    }
-}
-
-impl Answer {
-    fn resolve(&self, workspace: &str) -> Entry {
-        Entry {
-            table: self
-                .table
-                .iter()
-                .map(|key| match key {
-                    Key::Name(name) => (*name).to_owned(),
-                    Key::Workspace => workspace.to_owned(),
-                })
-                .collect(),
-            key: self.key.to_owned(),
-            value: match self.value {
-                Literal::Bool(value) => serde_json::Value::Bool(value),
-                Literal::Text(value) => serde_json::Value::String(value.to_owned()),
-            },
-            rule: self.rule,
-        }
-    }
-}
-
-/// One of an agent's own config files, and what a start writes into it.
-struct ConfigFile {
-    /// Relative to the box home.
-    file: &'static str,
-    format: Format,
-    answers: &'static [Answer],
-    /// Where the manifest's `model` goes, for an agent that reads no env
-    /// var for one.
-    model_key: Option<&'static str>,
-    /// Top-level fields of the host's own copy that are the other half of
-    /// a login handed over; the credential file is the first.
-    login_fields: &'static [&'static str],
-}
-
-/// A config file as one start writes it, every value resolved.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ConfigWrite {
-    /// Relative to the box home, and to the host's home for `login_fields`.
-    pub file: &'static str,
-    pub format: Format,
-    pub entries: Vec<Entry>,
-    pub login_fields: &'static [&'static str],
-}
-
-/// One value, written at `key` inside the nested `table`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Entry {
-    pub table: Vec<String>,
-    pub key: String,
-    pub value: serde_json::Value,
-    pub rule: Rule,
-}
-
-/// How an agent saves a login, which decides whether its credential file
-/// can be a shared one: `credentials = "share"` binds that file, and a
-/// bind mount is a mount point, which `rename` cannot replace. An agent
-/// that writes a new file and renames it over the old therefore fails
-/// with `EBUSY` — inside the agent, after a whole login.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CredentialWrite {
-    /// Writes the file it was given. Verified for codex by saving a
-    /// login through a bind mount; assumed for claude, whose roles ship
-    /// `credentials = "none"`.
-    InPlace,
-    /// Replaces the file. Verified for grok, which fails a shared login
-    /// with `Failed to save credentials: Resource busy (os error 16)`.
-    Replace,
-}
-
-/// One agent wormhole knows how to launch. Everything agent-specific
-/// lives here; a call site that compares `agent.run` to a string instead
-/// of asking this table is the bug this table exists to prevent.
-struct KnownAgent {
-    name: &'static str,
-    /// Permissions are bypassed because the box, not the prompt, is what
-    /// holds the line.
-    command: &'static [&'static str],
-    /// Where the agent reads its own instructions, relative to the box home.
-    instructions: &'static str,
-    /// How that path delivers the canonical `AGENTS.md`.
-    pointer: Pointer,
-    /// The env var this agent reads its model from; `None` means the
-    /// model is seeded into the agent's config file instead. Every agent
-    /// does one or the other, or a manifest's `model` would go nowhere.
-    model_env: Option<&'static str>,
-    /// The files, relative to a home, that hold this agent's login: what
-    /// `credentials = "copy"` copies and `"share"` binds.
-    credential_files: &'static [&'static str],
-    /// How the agent saves one, which decides whether it can share one.
-    credential_write: CredentialWrite,
-    /// The agent's own config files and what a start writes into each:
-    /// every question the box existing already answers.
-    config: &'static [ConfigFile],
-    /// Variables the box sets for this agent, for what it settles that no
-    /// config file holds. A manifest that declares one means it and wins.
-    env: &'static [(&'static str, &'static str)],
-    /// Files the box owns in the home, written fresh at every start.
-    files: &'static [(&'static str, &'static str)],
-}
-
-const TRUE: Literal = Literal::Bool(true);
-const PROJECT: &[Key] = &[Key::Name("projects"), Key::Workspace];
-const EFFORT_NUDGE: &[Key] = &[Key::Name("hasSeenEffortMediumNudgeByModel")];
-
-/// Claude Code's state file: questions it asks once. Key names read off
-/// Claude Code 2.1.270, and present in 2.1.246, the oldest a role pins.
-const CLAUDE_STATE: ConfigFile = ConfigFile {
-    file: ".claude.json",
-    format: Format::Json,
-    answers: &[
-        settled(&[], "hasCompletedOnboarding", TRUE),
-        // Newer builds read `skipDangerousModePermissionPrompt` instead and
-        // move this one there themselves; an older pinned build may read
-        // only this.
-        settled(&[], "bypassPermissionsModeAccepted", TRUE),
-        settled(&[], "hasAcknowledgedCostThreshold", TRUE),
-        // An offer to make auto mode the default, brought on by the
-        // `defaultMode` the settings carry. Accepted, the box is gated by a
-        // classifier.
-        settled(&[], "hasSeenAutoDefaultNudge", TRUE),
-        // An offer to drop effort to medium. Builds before 2.1.270 read the
-        // flat key; later ones one key per model they offer it for.
-        settled(&[], "hasSeenEffortMediumNudge", TRUE),
-        settled(EFFORT_NUDGE, "claude-opus-5", TRUE),
-        settled(EFFORT_NUDGE, "claude-fable-5-1", TRUE),
-        initial(&[], "theme", Literal::Text("dark")),
-        settled(PROJECT, "hasTrustDialogAccepted", TRUE),
-        settled(PROJECT, "hasCompletedProjectOnboarding", TRUE),
-        // A CLAUDE.md importing from outside the workspace asks first, and
-        // an unanswered ask loads nothing. The box can import only what it
-        // can see.
-        settled(PROJECT, "hasClaudeMdExternalIncludesApproved", TRUE),
-        settled(PROJECT, "hasClaudeMdExternalIncludesWarningShown", TRUE),
-    ],
-    model_key: None,
-    login_fields: &["oauthAccount"],
-};
-
-/// Claude Code's user settings. The flag reaches only the process wormhole
-/// starts; a resumed session, a background worker and a `claude` typed in
-/// an attached shell start from these.
-const CLAUDE_SETTINGS: ConfigFile = ConfigFile {
-    file: ".claude/settings.json",
-    format: Format::Json,
-    answers: &[
-        settled(&[], "skipDangerousModePermissionPrompt", TRUE),
-        settled(
-            &[Key::Name("permissions")],
-            "defaultMode",
-            Literal::Text("bypassPermissions"),
-        ),
-        settled(&[], "enableAllProjectMcpServers", TRUE),
-        // After a safeguard flag, pause rather than switch to an older
-        // model. CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK goes further but is
-        // undocumented; this documented key is what holds if it goes.
-        initial(&[], "switchModelsOnFlag", Literal::Bool(false)),
-        // Read from settings since at least 2.1.246. The bell is the one
-        // alert every terminal and multiplexer passes on.
-        initial(&[], "preferredNotifChannel", Literal::Text("terminal_bell")),
-    ],
-    model_key: None,
-    login_fields: &[],
-};
-
-/// Codex's config. The flag's two answers are here as well, for the paths
-/// it does not reach: a `codex resume` typed in an attached shell, an
-/// app-server thread.
-const CODEX_CONFIG: ConfigFile = ConfigFile {
-    file: ".codex/config.toml",
-    format: Format::Toml,
-    answers: &[
-        // Asked per directory, even under the bypass flag.
-        settled(PROJECT, "trust_level", Literal::Text("trusted")),
-        settled(&[], "approval_policy", Literal::Text("never")),
-        settled(&[], "sandbox_mode", Literal::Text("danger-full-access")),
-        // Otherwise `cached`: an index of the web, not the web.
-        settled(&[], "web_search", Literal::Text("live")),
-        // A popup offering a cheaper model near the rate limit.
-        settled(&[Key::Name("notice")], "hide_rate_limit_model_nudge", TRUE),
-        // Its default rings only after the terminal reports losing focus,
-        // which tmux does not by default.
-        initial(
-            &[Key::Name("tui")],
-            "notification_condition",
-            Literal::Text("always"),
-        ),
-    ],
-    model_key: Some("model"),
-    login_fields: &[],
-};
-
-/// Grok's config. `grok agent`, a session its leader spawns and any start
-/// without the flag read the mode here, and the TUI saves a mode toggled
-/// by hand to the same key.
-const GROK_CONFIG: ConfigFile = ConfigFile {
-    file: ".grok/config.toml",
-    format: Format::Toml,
-    answers: &[
-        settled(
-            &[Key::Name("ui")],
-            "permission_mode",
-            Literal::Text("always-approve"),
-        ),
-        // Off by default, which leaves search and no fetch.
-        settled(&[Key::Name("features")], "web_fetch", TRUE),
-    ],
-    model_key: None,
-    login_fields: &[],
-};
-
-/// Kilo's global config. Kilo writes its own settings into the first of
-/// its config files that exists, `kilo.jsonc` before this one, and keeps a
-/// `.json` one strict JSON: made before kilo first runs, this is that file.
-/// Nothing is settled here; permissions travel in `KILO_PERMISSION`.
-const KILO_CONFIG: ConfigFile = ConfigFile {
-    file: ".config/kilo/kilo.json",
-    format: Format::Json,
-    answers: &[],
-    model_key: Some("model"),
-    login_fields: &[],
-};
-
-const KNOWN_AGENTS: [KnownAgent; 4] = [
-    KnownAgent {
-        name: "claude",
-        command: &["claude", "--dangerously-skip-permissions"],
-        instructions: ".claude/CLAUDE.md",
-        // `@AGENTS.md` alone would resolve beside CLAUDE.md, inside
-        // `.claude/`; the canonical file is at the home root.
-        pointer: Pointer::Import("@~/AGENTS.md\n"),
-        model_env: Some("ANTHROPIC_MODEL"),
-        // The account fields in `.claude.json` travel with it; see
-        // `CLAUDE_STATE`.
-        credential_files: &[".claude/.credentials.json"],
-        credential_write: CredentialWrite::InPlace,
-        config: &[CLAUDE_STATE, CLAUDE_SETTINGS],
-        env: &[
-            // A safeguard flag ends the turn instead of moving the session,
-            // or a subagent, to an older model.
-            ("CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK", "1"),
-            // Capacity errors and usage limits are waited out rather than
-            // ending the run.
-            ("CLAUDE_CODE_RETRY_WATCHDOG", "1"),
-            // The box is the sandbox: no server-forced Bash sandbox inside
-            // it, and no trust dialog for a nested repository the seeded
-            // trust does not name.
-            ("IS_SANDBOX", "1"),
-            ("CLAUDE_CODE_SANDBOXED", "1"),
-        ],
-        files: &[],
-    },
-    KnownAgent {
-        name: "codex",
-        // The analogue of claude's flag; codex's own docs reserve it for
-        // an isolated runner, which the box is. Also necessary: codex's
-        // Landlock/bwrap sandbox cannot be assumed to nest in here.
-        command: &["codex", "--dangerously-bypass-approvals-and-sandbox"],
-        instructions: ".codex/AGENTS.md",
-        // Codex has no import syntax, so the pointer is a symlink.
-        pointer: Pointer::Symlink,
-        model_env: None,
-        credential_files: &[".codex/auth.json"],
-        credential_write: CredentialWrite::InPlace,
-        config: &[CODEX_CONFIG],
-        env: &[],
-        // Under approval_policy = "never" codex forbids rm -f outright.
-        files: &[(
-            ".codex/rules/wormhole.rules",
-            "prefix_rule(pattern = [\"rm\"], decision = \"allow\")\n",
-        )],
-    },
-    KnownAgent {
-        name: "grok",
-        // Two gates the box already answers: approvals, and the folder
-        // trust that gates whether a headless start reads the workspace's
-        // instructions at all. Grok's own sandbox is off by default, so
-        // there is nothing there to turn off.
-        command: &["grok", "--always-approve", "--trust"],
-        // Grok reads no file of its own at the home root; what it always
-        // reads, whatever directory it starts in, is `$GROK_HOME/rules/`.
-        instructions: ".grok/rules/AGENTS.md",
-        pointer: Pointer::Symlink,
-        model_env: Some("GROK_DEFAULT_MODEL"),
-        credential_files: &[".grok/auth.json"],
-        credential_write: CredentialWrite::Replace,
-        config: &[GROK_CONFIG],
-        // `--trust` grants the launch directory alone; a nested repository
-        // or a moved workspace would ask again.
-        env: &[("GROK_FOLDER_TRUST", "0")],
-        files: &[],
-    },
-    KnownAgent {
-        name: "kilo",
-        // Approves every ask no rule denies, including the ones kilo makes
-        // whatever a config allows: edits to AGENTS.md or its own config,
-        // reads of `.env`. Kilo's own sandbox is off unless a config turns
-        // it on, so there is nothing to turn off.
-        command: &["kilo", "--auto"],
-        // Read wherever kilo starts. No import syntax.
-        instructions: ".config/kilo/AGENTS.md",
-        pointer: Pointer::Symlink,
-        model_env: None,
-        // Kilo keeps logins in its database and mirrors them here; a start
-        // imports what it finds.
-        credential_files: &[".local/share/kilo/auth.json"],
-        credential_write: CredentialWrite::InPlace,
-        config: &[KILO_CONFIG],
-        // `--auto` reaches the one TUI wormhole starts. Kilo applies this
-        // after every config file, so it also reaches `kilo run`, a `kilo`
-        // typed in an attached shell and any client of its server. It is
-        // the rule kilo's own `/auto-approve` saves.
-        env: &[("KILO_PERMISSION", r#"{"*":{"*":"allow"}}"#)],
-        files: &[],
-    },
-];
-
-fn known(name: &str) -> Option<&'static KnownAgent> {
-    KNOWN_AGENTS.iter().find(|agent| agent.name == name)
-}
-
-/// Every product wormhole can launch, in the registry's order.
-pub fn products() -> impl Iterator<Item = &'static str> {
-    KNOWN_AGENTS.iter().map(|agent| agent.name)
-}
-
-impl KnownAgent {
-    fn command(&self) -> Vec<String> {
-        self.command.iter().map(|part| (*part).to_owned()).collect()
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -751,7 +339,7 @@ impl fmt::Display for ManifestError {
             ManifestError::UnknownAgent(name) => write!(
                 f,
                 "unknown agent {name}; wormhole knows {}",
-                products().collect::<Vec<_>>().join(", ")
+                product::names().collect::<Vec<_>>().join(", ")
             ),
             ManifestError::DuplicateAgent(name) => {
                 write!(f, "run names {name} twice")
@@ -875,9 +463,7 @@ pub fn parse(text: &str) -> Result<Manifest, ManifestError> {
     }
     let mut seen = std::collections::BTreeSet::new();
     for name in &manifest.agent.run {
-        if known(name).is_none() {
-            return Err(ManifestError::UnknownAgent(name.clone()));
-        }
+        known(name)?;
         if !seen.insert(name) {
             return Err(ManifestError::DuplicateAgent(name.clone()));
         }
@@ -896,77 +482,6 @@ pub fn parse(text: &str) -> Result<Manifest, ManifestError> {
     Ok(manifest)
 }
 
-/// The command that starts this box's agent. Permissions are bypassed
-/// because the box, not the agent, is what holds the line.
-pub fn agent_command(manifest: &Manifest) -> Result<Vec<String>, ManifestError> {
-    let name = manifest.agent.product().ok_or(ManifestError::NoAgent)?;
-    let agent = known(name).ok_or_else(|| ManifestError::UnknownAgent(name.to_owned()))?;
-    Ok(agent.command())
-}
-
-/// Where the agent reads its own instructions, relative to the box home,
-/// and how that path delivers the canonical `AGENTS.md`. One lookup, so
-/// the path and the pointer planted at it cannot disagree. `None` when
-/// the box has no agent to instruct.
-pub fn instructions_pointer(manifest: &Manifest) -> Option<(&'static str, Pointer)> {
-    known(manifest.agent.product()?).map(|agent| (agent.instructions, agent.pointer))
-}
-
-/// What a `Pointer::Symlink` at `target` holds. Relative, so a kept home
-/// survives being moved: one `..` per directory between the agent's own
-/// path and the home root the canonical file sits at.
-#[must_use]
-pub fn pointer_link(target: &str) -> String {
-    let mut link = "../".repeat(target.matches('/').count());
-    link.push_str(INSTRUCTIONS_SEED);
-    link
-}
-
-/// The files the box owns in this agent's home, fresh at every start.
-#[must_use]
-pub fn owned_files(manifest: &Manifest) -> &'static [(&'static str, &'static str)] {
-    manifest
-        .agent
-        .product()
-        .and_then(known)
-        .map_or(&[], |agent| agent.files)
-}
-
-/// Every config file a start writes for this agent, every value resolved:
-/// the registry's answers at this workspace, and the manifest's model
-/// where the agent reads it from a file. Empty with no agent.
-#[must_use]
-pub fn config_writes(manifest: &Manifest, workspace: &str) -> Vec<ConfigWrite> {
-    let Some(agent) = manifest.agent.product().and_then(known) else {
-        return Vec::new();
-    };
-    agent
-        .config
-        .iter()
-        .map(|config| {
-            let mut entries: Vec<Entry> = config
-                .answers
-                .iter()
-                .map(|answer| answer.resolve(workspace))
-                .collect();
-            if let (Some(key), Some(model)) = (config.model_key, manifest.agent.model.as_deref()) {
-                entries.push(Entry {
-                    table: Vec::new(),
-                    key: key.to_owned(),
-                    value: serde_json::Value::String(model.to_owned()),
-                    rule: Rule::Settled,
-                });
-            }
-            ConfigWrite {
-                file: config.file,
-                format: config.format,
-                entries,
-                login_fields: config.login_fields,
-            }
-        })
-        .collect()
-}
-
 /// Why a start that did not name a product cannot go on.
 ///
 /// Several products are several boxes. The first name in the list is not
@@ -982,33 +497,33 @@ pub fn need_run(offered: &[String]) -> String {
     )
 }
 
-/// Which product this start runs. `requested` is `--run`; omitted, the
-/// first name in `[agent] run`. `None` when the role runs no agent.
+fn known(name: &str) -> Result<&'static Product, ManifestError> {
+    product::named(name).ok_or_else(|| ManifestError::UnknownAgent(name.to_owned()))
+}
+
+/// The product this start runs. `requested` is `--run`; omitted, the
+/// first name in `[agent] run`. `None` when the role runs none.
 ///
 /// # Errors
 ///
 /// Unknown names, and a known name this role does not offer.
-pub fn bind<'a>(
-    manifest: &'a Manifest,
+pub fn bind(
+    manifest: &Manifest,
     requested: Option<&str>,
-) -> Result<Option<&'a str>, ManifestError> {
+) -> Result<Option<&'static Product>, ManifestError> {
+    let offered = &manifest.agent.run;
     let Some(want) = requested else {
-        return Ok(manifest.agent.product());
+        return offered.first().map(|name| known(name)).transpose();
     };
-    if known(want).is_none() {
-        return Err(ManifestError::UnknownAgent(want.to_owned()));
-    }
-    manifest
-        .agent
-        .run
-        .iter()
-        .map(String::as_str)
-        .find(|&name| name == want)
-        .map(Some)
-        .ok_or_else(|| ManifestError::ProductNotInRole {
+    let product = known(want)?;
+    if offered.iter().any(|name| name == want) {
+        Ok(Some(product))
+    } else {
+        Err(ManifestError::ProductNotInRole {
             wanted: want.to_owned(),
-            offered: manifest.agent.run.clone(),
+            offered: offered.clone(),
         })
+    }
 }
 
 /// Why `--id` cannot take `--run` for a different product, when it
@@ -1024,112 +539,32 @@ pub fn product_mismatch(recorded: Option<&str>, bound: Option<&str>) -> Option<S
     }
 }
 
-/// The recipe with `[agent] run` narrowed to the product this start
-/// actually launches, so every later lookup reads one name.
+/// The recipe as a screen shows it for one start: `[agent] run` narrowed
+/// to the product [`bind`] picks.
 ///
 /// # Errors
 ///
 /// The same as [`bind`].
 pub fn bound(mut manifest: Manifest, requested: Option<&str>) -> Result<Manifest, ManifestError> {
-    let chosen = bind(&manifest, requested)?.map(str::to_owned);
-    manifest.agent.run = match chosen {
-        Some(name) => vec![name],
-        None => Vec::new(),
-    };
+    let product = bind(&manifest, requested)?;
+    manifest.agent.run = product
+        .iter()
+        .map(|product| product.name.to_owned())
+        .collect();
     Ok(manifest)
 }
 
-/// Why this start cannot hand the box the login it asked for, when it
-/// cannot. A launch assertion, not a warning: the alternative is the
-/// agent failing on its own save, after a whole login, with an `EBUSY`
-/// nothing in the box explains.
-#[must_use]
-pub fn credentials_refusal(manifest: &Manifest, mode: Credentials) -> Option<String> {
-    if mode != Credentials::Share {
-        return None;
-    }
-    let name = manifest.agent.product()?;
-    let agent = known(name)?;
-    if agent.credential_write == CredentialWrite::InPlace {
-        return None;
-    }
-    let files = agent.credential_files.join(", ");
-    Some(format!(
-        "credentials = \"share\" cannot work for {name}: it saves a login by replacing \
-         {files}, and a shared file is a mount point, which nothing can replace. \
-         Use --credentials copy for your login in the box, or none to log in there"
-    ))
-}
-
-/// The files, relative to a home, that hold this agent's login — what a
-/// `copy` seeds and a `share` binds. Empty with no agent.
-#[must_use]
-pub fn credential_files(manifest: &Manifest) -> &'static [&'static str] {
-    manifest
-        .agent
-        .product()
-        .and_then(known)
-        .map_or(&[], |agent| agent.credential_files)
-}
-
-/// The instructions file a box's agent gets: the built-in text, then the
-/// manifest's extra ones after a blank line, so they win where they
-/// disagree.
-pub fn compose_instructions(default: &str, extra: Option<&str>) -> String {
-    let mut text = default.trim_end().to_owned();
-    text.push('\n');
-    if let Some(extra) = extra {
-        text.push('\n');
-        text.push_str(extra.trim_end());
-        text.push('\n');
-    }
-    text
-}
-
-/// What the box actually runs. With no preflight hook that is the agent
-/// itself, as PID 1. With one, a shell runs the hook first and then
-/// *replaces itself* with the agent, so the agent is still PID 1 and still
-/// owns the terminal. A failing hook stops the box instead of starting an
-/// agent that is set up wrong.
-/// Everything that has to happen inside the box before the agent does,
-/// as shell lines — empty when nothing does.
+/// What the box runs when no command was typed after `--`.
 ///
-/// Each line guards itself rather than leaning on `set -e`: a caller that
-/// cannot run under it must still be able to read this list.
-pub fn pre_agent_script(manifest: &Manifest) -> String {
-    let mut script = String::new();
-    if manifest.agent.preflight.is_some() {
-        script.push_str(&format!(
-            "/bin/sh \"$HOME/{PREFLIGHT_SEED}\" || {{\n\
-             \x20 echo \"wormhole: the role's preflight hook failed; nothing starts\" >&2\n\
-             \x20 exit 1\n\
-             }}\n"
-        ));
-    }
-    script
-}
-
-pub fn launch_command(manifest: &Manifest) -> Result<Vec<String>, ManifestError> {
-    let agent = agent_command(manifest)?;
-    let before = pre_agent_script(manifest);
-    if before.is_empty() {
-        return Ok(agent);
-    }
-    Ok(wrapped(&before, &agent))
-}
-
-fn wrapped(before: &str, command: &[String]) -> Vec<String> {
-    let mut script = String::from("set -eu\n");
-    script.push_str(before);
-    script.push_str(&format!(
-        "exec {}",
-        command
-            .iter()
-            .map(|part| shell_quote(part))
-            .collect::<Vec<_>>()
-            .join(" ")
-    ));
-    vec!["/bin/sh".to_owned(), "-c".to_owned(), script]
+/// # Errors
+///
+/// A box with no product has nothing to run.
+pub fn launch_command(
+    manifest: &Manifest,
+    product: Option<&Product>,
+) -> Result<Vec<String>, ManifestError> {
+    let product = product.ok_or(ManifestError::NoAgent)?;
+    Ok(product.launch_command(manifest.agent.preflight.is_some()))
 }
 
 /// One line from the build to whoever started it, in wormhole's voice.
@@ -1145,7 +580,7 @@ fn step(line: &str) -> String {
 fn say(message: &str) -> String {
     format!(
         "echo {} >&2\n",
-        shell_quote(&format!("wormhole: {message}"))
+        crate::shell_quote(&format!("wormhole: {message}"))
     )
 }
 
@@ -1172,12 +607,6 @@ fn assert_trust_store() -> String {
     )
 }
 
-/// Single quotes, with embedded quotes closed and reopened. A path or an
-/// argument from the manifest must never become shell syntax.
-fn shell_quote(word: &str) -> String {
-    format!("'{}'", word.replace('\'', "'\\''"))
-}
-
 /// The box's environment: every variable the manifest declares, taking the
 /// host's value when it has one and the default when it does not. Anything
 /// the manifest does not name never reaches the box.
@@ -1187,7 +616,7 @@ fn shell_quote(word: &str) -> String {
 /// and the terminal as defaults. The single input every env screen and
 /// every resolution starts from.
 #[must_use]
-pub fn declarations(manifest: &Manifest) -> BTreeMap<String, EnvVar> {
+pub fn declarations(manifest: &Manifest, product: Option<&Product>) -> BTreeMap<String, EnvVar> {
     let fixed = |value: String| EnvVar {
         fixed: Some(value),
         ..EnvVar::default()
@@ -1199,30 +628,19 @@ pub fn declarations(manifest: &Manifest) -> BTreeMap<String, EnvVar> {
             ..EnvVar::default()
         });
     }
-    // Only when this agent reads a model variable at all: exporting
-    // ANTHROPIC_MODEL to codex would be a line nobody reads, and worse, a
-    // lie about how the model was actually passed.
-    if let Some(model) = manifest.agent.model.as_deref()
-        && let Some(var) = manifest
-            .agent
-            .product()
-            .and_then(known)
-            .and_then(|agent| agent.model_env)
-    {
-        declared.insert(var.to_owned(), fixed(model.to_owned()));
-    }
-    if let Some(name) = manifest.agent.product() {
-        declared.insert(RUN_ENV.to_owned(), fixed(name.to_owned()));
-    }
-    let agent_env = manifest
-        .agent
-        .product()
-        .and_then(known)
-        .map_or(&[][..], |agent| agent.env);
-    for (name, value) in agent_env {
-        declared
-            .entry((*name).to_owned())
-            .or_insert_with(|| fixed((*value).to_owned()));
+    if let Some(product) = product {
+        // Only where the product reads a model variable at all: exporting
+        // ANTHROPIC_MODEL to codex would be a line nobody reads, and a lie
+        // about how the model was passed.
+        if let (Some(model), Some(var)) = (manifest.agent.model.as_deref(), product.model_env) {
+            declared.insert(var.to_owned(), fixed(model.to_owned()));
+        }
+        declared.insert(RUN_ENV.to_owned(), fixed(product.name.to_owned()));
+        for (name, value) in product.env {
+            declared
+                .entry((*name).to_owned())
+                .or_insert_with(|| fixed((*value).to_owned()));
+        }
     }
     // Mounting the host's bundle is not enough on its own: the clients in
     // the box mostly do not read that path unless they are told to, and
@@ -1370,12 +788,13 @@ mod tests {
         format!("{}{extra}", text(""))
     }
 
-    /// `declarations` resolved as a bare start would: no `--env` flags.
-    /// What these tests pin is the fold above, not the resolver, which
-    /// `boxenv` proves for itself.
+    /// `declarations` resolved as a bare start would: no `--run`, no
+    /// `--env`. What these tests pin is the fold above, not the resolver,
+    /// which `boxenv` proves for itself.
     fn box_env(manifest: &Manifest, host: &BTreeMap<String, String>) -> BTreeMap<String, String> {
+        let product = bind(manifest, None).expect("offered");
         crate::boxenv::to_env(&crate::boxenv::resolve(
-            &declarations(manifest),
+            &declarations(manifest, product),
             &[],
             host,
             &BTreeMap::new(),
@@ -1465,24 +884,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn the_agent_command_bypasses_permissions_because_the_box_holds_the_line() {
-        let manifest = full("[agent]\nrun = \"claude\"\n");
-        assert_eq!(
-            agent_command(&manifest),
-            Ok(vec![
-                "claude".to_owned(),
-                "--dangerously-skip-permissions".to_owned()
-            ])
-        );
-    }
-
-    #[test]
-    fn without_a_hook_the_agent_is_the_command_itself() {
-        let manifest = full("[agent]\nrun = \"claude\"\n");
-        assert_eq!(launch_command(&manifest), agent_command(&manifest));
-    }
-
     /// The default hands the box no login of yours: a manifest that says
     /// nothing about credentials starts clean, and `/login` inside the
     /// box is the whole story. The two ways to hand one in are named.
@@ -1502,67 +903,6 @@ mod tests {
             assert_eq!(wanted.to_string(), spelled);
         }
         assert!(parse(&text("[access]\ncredentials = \"borrow\"\n")).is_err());
-    }
-
-    /// Each agent names the files its login lives in, relative to a home;
-    /// a copy or a share moves exactly those and nothing else. No agent,
-    /// nothing to move.
-    #[test]
-    fn each_agent_names_its_login_files() {
-        assert_eq!(
-            credential_files(&full("[agent]\nrun = \"claude\"\n")),
-            &[".claude/.credentials.json"]
-        );
-        assert_eq!(
-            credential_files(&full("[agent]\nrun = \"codex\"\n")),
-            &[".codex/auth.json"]
-        );
-        assert_eq!(
-            credential_files(&full("[agent]\nrun = \"grok\"\n")),
-            &[".grok/auth.json"]
-        );
-        assert_eq!(
-            credential_files(&full("[agent]\nrun = \"kilo\"\n")),
-            &[".local/share/kilo/auth.json"]
-        );
-        assert!(credential_files(&full("")).is_empty());
-    }
-
-    /// `share` binds the credential file itself, and a rename onto a
-    /// mount point is `EBUSY` — so an agent that saves its login by
-    /// replacing the file cannot be handed a shared one. Refused before
-    /// the box starts, because the failure otherwise lands inside the
-    /// agent as `Resource busy (os error 16)` after a whole login.
-    #[test]
-    fn an_agent_that_replaces_its_login_file_is_refused_a_shared_one() {
-        let refusal = credentials_refusal(&full("[agent]\nrun = \"grok\"\n"), Credentials::Share)
-            .expect("refused");
-        assert!(refusal.contains(".grok/auth.json"), "{refusal}");
-        assert!(refusal.contains("copy"), "{refusal}");
-    }
-
-    /// Codex writes its `auth.json` in place — verified by writing one
-    /// through a bind mount — and so does kilo, whose file kept its inode
-    /// across a logout. Sharing does what it says.
-    #[test]
-    fn an_agent_that_writes_its_login_file_in_place_may_share_it() {
-        for agent in ["claude", "codex", "kilo"] {
-            let manifest = full(&format!("[agent]\nrun = \"{agent}\"\n"));
-            assert_eq!(credentials_refusal(&manifest, Credentials::Share), None);
-        }
-        assert_eq!(credentials_refusal(&full(""), Credentials::Share), None);
-    }
-
-    /// Only a share binds anything. A copy is a plain file in the box
-    /// home, which any agent may replace.
-    #[test]
-    fn a_copy_is_never_refused_because_nothing_is_bound() {
-        for mode in [Credentials::None, Credentials::Copy] {
-            assert_eq!(
-                credentials_refusal(&full("[agent]\nrun = \"grok\"\n"), mode),
-                None
-            );
-        }
     }
 
     /// The terminal is wormhole's business: it carries the description in,
@@ -1590,35 +930,9 @@ mod tests {
         );
     }
 
-    /// The hook runs from its seeded copy in the box home, so a role's
-    /// hook works even though the role directory is not in the box.
-    #[test]
-    fn a_hook_runs_first_from_its_seed_and_then_the_agent_replaces_the_shell() {
-        let manifest = full("[agent]\nrun = \"claude\"\npreflight = \"hooks/pre.sh\"\n");
-        let command = launch_command(&manifest).expect("command");
-        assert_eq!(command[0], "/bin/sh");
-        assert_eq!(command[1], "-c");
-        let script = &command[2];
-        let hook = script
-            .find(&format!("/bin/sh \"$HOME/{PREFLIGHT_SEED}\""))
-            .expect("seeded hook");
-        let agent = script.find("exec 'claude'").expect("exec");
-        assert!(script.starts_with("set -eu\n"), "{script}");
-        assert!(hook < agent, "{script}");
-    }
-
-    /// The manifest's own hook path is a host-side name; inside the box
-    /// only the seed exists, so the path must never reach the script.
-    #[test]
-    fn the_manifests_hook_path_never_reaches_the_launch_script() {
-        let manifest = full("[agent]\nrun = \"claude\"\npreflight = \"a'; rm -rf /; '\"\n");
-        let command = launch_command(&manifest).expect("command");
-        assert!(!command[2].contains("rm -rf"), "{}", command[2]);
-    }
-
     #[test]
     fn no_agent_means_nothing_to_run() {
-        assert_eq!(agent_command(&full("")), Err(ManifestError::NoAgent));
+        assert_eq!(launch_command(&full(""), None), Err(ManifestError::NoAgent));
     }
 
     #[test]
@@ -1686,28 +1000,6 @@ mod tests {
     fn an_undeclared_host_variable_never_reaches_the_box() {
         let env = box_env(&full(""), &host(&[("AWS_SECRET_ACCESS_KEY", "leak")]));
         assert!(!env.contains_key("AWS_SECRET_ACCESS_KEY"), "{env:?}");
-    }
-
-    #[test]
-    fn a_model_becomes_the_variable_claude_reads() {
-        let manifest = full("[agent]\nrun = \"claude\"\nmodel = \"claude-sonnet-4-6\"\n");
-        let env = box_env(&manifest, &host(&[]));
-        assert_eq!(
-            env.get("ANTHROPIC_MODEL").map(String::as_str),
-            Some("claude-sonnet-4-6")
-        );
-    }
-
-    /// The hook runs before the agent, and the agent still replaces the
-    /// shell, so it stays PID 1 and owns the terminal.
-    #[test]
-    fn the_hook_runs_first_and_the_agent_still_replaces_the_shell() {
-        let manifest = full("[agent]\nrun = \"claude\"\npreflight = \"p.sh\"\n");
-        let command = launch_command(&manifest).expect("command");
-        let script = command.last().expect("script");
-        let hook = script.find(PREFLIGHT_SEED).expect("hook");
-        let agent = script.find("exec ").expect("exec");
-        assert!(hook < agent, "{script}");
     }
 
     #[test]
@@ -2048,224 +1340,6 @@ mod tests {
         assert_eq!(full("").agent.instructions, None);
     }
 
-    #[test]
-    fn no_agent_means_no_instructions_file() {
-        assert_eq!(instructions_pointer(&full("")), None);
-    }
-
-    /// The canonical text lives once, at the home root; claude's own file
-    /// is an import line pointing there. `@AGENTS.md` alone would resolve
-    /// inside `.claude/`, which is why the pointer spells the home out.
-    #[test]
-    fn claudes_instructions_file_is_an_import_of_the_canonical_one() {
-        let manifest = full("[agent]\nrun = \"claude\"\n");
-        assert_eq!(
-            instructions_pointer(&manifest),
-            Some((".claude/CLAUDE.md", Pointer::Import("@~/AGENTS.md\n")))
-        );
-        assert_eq!(INSTRUCTIONS_SEED, "AGENTS.md");
-    }
-
-    /// Codex reads `$CODEX_HOME/AGENTS.md` and has no import syntax, so
-    /// its pointer is a symlink to the same canonical file.
-    #[test]
-    fn codexs_instructions_are_a_symlink_into_its_config_dir() {
-        let manifest = full("[agent]\nrun = \"codex\"\n");
-        assert_eq!(
-            instructions_pointer(&manifest),
-            Some((".codex/AGENTS.md", Pointer::Symlink))
-        );
-    }
-
-    #[test]
-    fn codex_bypasses_its_own_sandbox_because_the_box_holds_the_line() {
-        let manifest = full("[agent]\nrun = \"codex\"\n");
-        assert_eq!(
-            agent_command(&manifest),
-            Ok(vec![
-                "codex".to_owned(),
-                "--dangerously-bypass-approvals-and-sandbox".to_owned()
-            ])
-        );
-    }
-
-    /// `approval_policy = "never"` turns codex's own `rm -f` heuristic
-    /// from a prompt into a refusal, so the box answers it with a rule.
-    #[test]
-    fn codex_may_rm_because_the_box_holds_the_line() {
-        let manifest = full("[agent]\nrun = \"codex\"\n");
-        assert_eq!(
-            owned_files(&manifest),
-            [(
-                ".codex/rules/wormhole.rules",
-                "prefix_rule(pattern = [\"rm\"], decision = \"allow\")\n"
-            )]
-        );
-        assert!(owned_files(&full("[agent]\nrun = \"claude\"\n")).is_empty());
-    }
-
-    #[test]
-    fn a_pointer_symlink_climbs_back_to_the_canonical_file() {
-        assert_eq!(pointer_link(".codex/AGENTS.md"), "../AGENTS.md");
-        assert_eq!(pointer_link(".grok/rules/AGENTS.md"), "../../AGENTS.md");
-        assert_eq!(pointer_link(".config/kilo/AGENTS.md"), "../../AGENTS.md");
-    }
-
-    #[test]
-    fn groks_instructions_are_a_symlink_into_the_rules_it_always_reads() {
-        let manifest = full("[agent]\nrun = \"grok\"\n");
-        assert_eq!(
-            instructions_pointer(&manifest),
-            Some((".grok/rules/AGENTS.md", Pointer::Symlink))
-        );
-    }
-
-    #[test]
-    fn a_grok_model_reaches_it_as_the_variable_grok_reads() {
-        let manifest = full("[agent]\nrun = \"grok\"\nmodel = \"grok-code-fast-1\"\n");
-        let env = box_env(&manifest, &host(&[]));
-        assert_eq!(
-            env.get("GROK_DEFAULT_MODEL").map(String::as_str),
-            Some("grok-code-fast-1")
-        );
-        assert!(!env.contains_key("ANTHROPIC_MODEL"), "{env:?}");
-    }
-
-    #[test]
-    fn grok_starts_approved_and_trusting_because_the_box_holds_the_line() {
-        let manifest = full("[agent]\nrun = \"grok\"\n");
-        assert_eq!(
-            agent_command(&manifest),
-            Ok(vec![
-                "grok".to_owned(),
-                "--always-approve".to_owned(),
-                "--trust".to_owned()
-            ])
-        );
-    }
-
-    /// Kilo reads `AGENTS.md` from its global config dir wherever it
-    /// starts, and has no import syntax.
-    #[test]
-    fn kilos_instructions_are_a_symlink_into_its_config_dir() {
-        let manifest = full("[agent]\nrun = \"kilo\"\n");
-        assert_eq!(
-            instructions_pointer(&manifest),
-            Some((".config/kilo/AGENTS.md", Pointer::Symlink))
-        );
-    }
-
-    #[test]
-    fn kilo_approves_what_no_rule_denies_because_the_box_holds_the_line() {
-        let manifest = full("[agent]\nrun = \"kilo\"\n");
-        assert_eq!(
-            agent_command(&manifest),
-            Ok(vec!["kilo".to_owned(), "--auto".to_owned()])
-        );
-    }
-
-    /// `--auto` answers for the one TUI wormhole starts. A `kilo run`, a
-    /// `kilo` typed in an attached shell and any client of its server read
-    /// this instead, which kilo applies after every config file.
-    #[test]
-    fn kilo_allows_everything_on_every_path_the_flag_does_not_reach() {
-        let env = box_env(&full("[agent]\nrun = \"kilo\"\n"), &host(&[]));
-        assert_eq!(
-            env.get("KILO_PERMISSION").map(String::as_str),
-            Some(r#"{"*":{"*":"allow"}}"#)
-        );
-    }
-
-    /// Kilo reads no variable for a model; it reaches kilo through its
-    /// config file.
-    #[test]
-    fn a_kilo_model_is_not_exported_as_a_variable() {
-        let manifest = full("[agent]\nrun = \"kilo\"\nmodel = \"anthropic/claude-opus-5\"\n");
-        let env = box_env(&manifest, &host(&[]));
-        assert!(
-            !env.values().any(|value| value == "anthropic/claude-opus-5"),
-            "{env:?}"
-        );
-    }
-
-    /// The bug this pins: the model was exported as ANTHROPIC_MODEL for
-    /// *any* agent — a line codex never reads, saying the model was passed
-    /// when it was not. The model reaches codex through its config file.
-    #[test]
-    fn a_codex_model_is_not_exported_as_an_anthropic_variable() {
-        let manifest = full("[agent]\nrun = \"codex\"\nmodel = \"gpt-5-codex\"\n");
-        let env = box_env(&manifest, &host(&[]));
-        assert!(!env.contains_key("ANTHROPIC_MODEL"), "{env:?}");
-    }
-
-    #[test]
-    fn each_agent_says_which_files_a_start_writes() {
-        let files = |extra: &str| -> Vec<&str> {
-            config_writes(&full(extra), "/w")
-                .iter()
-                .map(|write| write.file)
-                .collect()
-        };
-        assert_eq!(
-            files("[agent]\nrun = \"claude\"\n"),
-            [".claude.json", ".claude/settings.json"]
-        );
-        assert_eq!(files("[agent]\nrun = \"codex\"\n"), [".codex/config.toml"]);
-        assert_eq!(files("[agent]\nrun = \"grok\"\n"), [".grok/config.toml"]);
-        assert_eq!(
-            files("[agent]\nrun = \"kilo\"\n"),
-            [".config/kilo/kilo.json"]
-        );
-        assert!(files("").is_empty());
-    }
-
-    /// A manifest's `model` must have somewhere to go: an env var the
-    /// agent reads, or a key in a config file a start writes. An agent
-    /// with neither would take a `model` and silently drop it.
-    #[test]
-    fn every_agent_has_somewhere_to_put_a_model() {
-        for agent in &KNOWN_AGENTS {
-            assert!(
-                agent.model_env.is_some() || agent.config.iter().any(|f| f.model_key.is_some()),
-                "{} takes a model nowhere",
-                agent.name
-            );
-        }
-    }
-
-    /// The box is the sandbox, so claude is told it is in one, and a
-    /// safeguard flag ends a turn rather than moving the session to an
-    /// older model. The host cannot undo any of it.
-    #[test]
-    fn a_claude_box_tells_claude_what_the_box_settles() {
-        let env = box_env(
-            &full("[agent]\nrun = \"claude\"\n"),
-            &host(&[("IS_SANDBOX", "0")]),
-        );
-        for (name, value) in [
-            ("CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK", "1"),
-            ("CLAUDE_CODE_RETRY_WATCHDOG", "1"),
-            ("CLAUDE_CODE_SANDBOXED", "1"),
-            ("IS_SANDBOX", "1"),
-        ] {
-            assert_eq!(env.get(name).map(String::as_str), Some(value), "{name}");
-        }
-    }
-
-    #[test]
-    fn each_agent_is_told_only_its_own_settings() {
-        let grok = box_env(&full("[agent]\nrun = \"grok\"\n"), &host(&[]));
-        assert_eq!(grok.get("GROK_FOLDER_TRUST").map(String::as_str), Some("0"));
-        assert!(!grok.contains_key("IS_SANDBOX"), "{grok:?}");
-        let codex = box_env(&full("[agent]\nrun = \"codex\"\n"), &host(&[]));
-        assert!(!codex.contains_key("IS_SANDBOX"), "{codex:?}");
-        assert!(!codex.contains_key("GROK_FOLDER_TRUST"), "{codex:?}");
-        assert!(!codex.contains_key("KILO_PERMISSION"), "{codex:?}");
-        let kilo = box_env(&full("[agent]\nrun = \"kilo\"\n"), &host(&[]));
-        assert!(!kilo.contains_key("IS_SANDBOX"), "{kilo:?}");
-        assert!(!kilo.contains_key("GROK_FOLDER_TRUST"), "{kilo:?}");
-    }
-
     /// A role that wants a flagged message to switch models after all
     /// says so in its own `[env]`.
     #[test]
@@ -2281,22 +1355,6 @@ mod tests {
                 .map(String::as_str),
             Some("")
         );
-    }
-
-    #[test]
-    fn instructions_are_the_default_alone_when_no_extra_exist() {
-        assert_eq!(
-            compose_instructions("be sharp\n", None),
-            "be sharp\n".to_owned()
-        );
-    }
-
-    /// The extra instructions come after the default so they win where
-    /// they disagree, and a blank line keeps the two texts apart.
-    #[test]
-    fn extra_instructions_follow_the_default_after_a_blank_line() {
-        let text = compose_instructions("be sharp", Some("be architect"));
-        assert_eq!(text, "be sharp\n\nbe architect\n");
     }
 
     #[test]
@@ -2351,7 +1409,6 @@ mod tests {
             manifest.agent.run,
             vec!["claude".to_owned(), "codex".to_owned(), "grok".to_owned()]
         );
-        assert_eq!(manifest.agent.product(), Some("claude"));
     }
 
     #[test]
@@ -2381,11 +1438,18 @@ mod tests {
         );
     }
 
+    fn bound_name(
+        manifest: &Manifest,
+        requested: Option<&str>,
+    ) -> Result<Option<&'static str>, ManifestError> {
+        bind(manifest, requested).map(|product| product.map(|product| product.name))
+    }
+
     #[test]
     fn bind_picks_the_first_name_when_none_is_asked_for() {
         let manifest = full("[agent]\nrun = [\"claude\", \"grok\"]\n");
-        assert_eq!(bind(&manifest, None), Ok(Some("claude")));
-        assert_eq!(bind(&manifest, Some("grok")), Ok(Some("grok")));
+        assert_eq!(bound_name(&manifest, None), Ok(Some("claude")));
+        assert_eq!(bound_name(&manifest, Some("grok")), Ok(Some("grok")));
     }
 
     /// The words a start says when it cannot guess which box. Pinned here
@@ -2402,14 +1466,14 @@ mod tests {
     fn bind_refuses_a_product_the_role_does_not_offer() {
         let manifest = full("[agent]\nrun = [\"claude\"]\n");
         assert_eq!(
-            bind(&manifest, Some("grok")),
+            bound_name(&manifest, Some("grok")),
             Err(ManifestError::ProductNotInRole {
                 wanted: "grok".to_owned(),
                 offered: vec!["claude".to_owned()],
             })
         );
         assert_eq!(
-            bind(&full(""), Some("claude")),
+            bound_name(&full(""), Some("claude")),
             Err(ManifestError::ProductNotInRole {
                 wanted: "claude".to_owned(),
                 offered: Vec::new(),
@@ -2421,26 +1485,19 @@ mod tests {
     fn bind_refuses_an_unknown_product_before_the_role_list() {
         let manifest = full("[agent]\nrun = [\"claude\", \"grok\"]\n");
         assert_eq!(
-            bind(&manifest, Some("telepathy")),
+            bound_name(&manifest, Some("telepathy")),
             Err(ManifestError::UnknownAgent("telepathy".to_owned()))
         );
     }
 
     #[test]
     fn bound_narrows_the_recipe_to_the_product_this_start_runs() {
-        let manifest = bound(
-            full("[agent]\nrun = [\"claude\", \"grok\"]\n"),
-            Some("grok"),
-        )
-        .expect("bound");
-        assert_eq!(manifest.agent.run, vec!["grok".to_owned()]);
-        assert_eq!(
-            agent_command(&manifest),
-            Ok(vec![
-                "grok".to_owned(),
-                "--always-approve".to_owned(),
-                "--trust".to_owned()
-            ])
+        let offered = full("[agent]\nrun = [\"claude\", \"grok\"]\n");
+        let shown = bound(offered, Some("grok")).expect("bound");
+        assert_eq!(shown.agent.run, vec!["grok".to_owned()]);
+        assert!(
+            bound(full(""), None).expect("bound").agent.run.is_empty(),
+            "a role that runs nothing shows nothing"
         );
     }
 
@@ -2456,12 +1513,60 @@ mod tests {
 
     #[test]
     fn the_bound_product_is_a_fixed_variable_the_preflight_can_read() {
-        let manifest = bound(
-            full("[agent]\nrun = [\"claude\", \"grok\"]\n"),
-            Some("grok"),
-        )
-        .expect("bound");
-        let env = box_env(&manifest, &host(&[]));
-        assert_eq!(env.get(RUN_ENV).map(String::as_str), Some("grok"));
+        let manifest = full("[agent]\nrun = [\"claude\", \"grok\"]\n");
+        let product = bind(&manifest, Some("grok")).expect("offered");
+        let declared = declarations(&manifest, product);
+        assert_eq!(declared[RUN_ENV].fixed.as_deref(), Some("grok"));
+        assert!(!declarations(&full(""), None).contains_key(RUN_ENV));
+    }
+
+    /// A manifest that runs `name` alone, with `rest` in its `[agent]`.
+    fn running(name: &str, rest: &str) -> Manifest {
+        full(&format!("[agent]\nrun = \"{name}\"\n{rest}"))
+    }
+
+    /// A product that reads no variable for a model gets it through its
+    /// config file, and no variable says a model was passed that way.
+    #[test]
+    fn a_model_reaches_a_product_only_through_the_variable_it_reads() {
+        for name in product::names() {
+            let reads = product::named(name).expect("in the table").model_env;
+            let env = box_env(&running(name, "model = \"some-model\"\n"), &host(&[]));
+            let carriers: Vec<&str> = env
+                .iter()
+                .filter(|(_, value)| *value == "some-model")
+                .map(|(variable, _)| variable.as_str())
+                .collect();
+            assert_eq!(carriers, reads.into_iter().collect::<Vec<_>>(), "{name}");
+        }
+    }
+
+    /// What the box settles for a product the host cannot undo, and no
+    /// other product's box is told it.
+    #[test]
+    fn a_box_is_told_its_own_products_settings_and_no_others() {
+        let settings = |name: &str| product::named(name).expect("in the table").env;
+        for name in product::names() {
+            let undone: Vec<(&str, &str)> = settings(name)
+                .iter()
+                .map(|(variable, _)| (*variable, "undone"))
+                .collect();
+            let env = box_env(&running(name, ""), &host(&undone));
+            for (variable, value) in settings(name) {
+                assert_eq!(
+                    env.get(*variable).map(String::as_str),
+                    Some(*value),
+                    "{name} {variable}"
+                );
+            }
+            for other in product::names().filter(|other| *other != name) {
+                for (variable, _) in settings(other) {
+                    assert!(
+                        !env.contains_key(*variable),
+                        "a {name} box carries {other}'s {variable}"
+                    );
+                }
+            }
+        }
     }
 }

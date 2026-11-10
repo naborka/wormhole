@@ -11,6 +11,7 @@ pub mod limits_cgroup;
 pub mod manifest;
 pub mod mount_plan;
 pub mod paths;
+pub mod product;
 pub mod registry;
 pub mod run;
 pub mod secrets;
@@ -37,6 +38,12 @@ pub fn is_lowercase_hex(text: &str, len: usize) -> bool {
         && text
             .chars()
             .all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c))
+}
+
+/// Single quotes, with embedded quotes closed and reopened. A path or an
+/// argument from the manifest must never become shell syntax.
+pub(crate) fn shell_quote(word: &str) -> String {
+    format!("'{}'", word.replace('\'', "'\\''"))
 }
 
 pub fn sha256_hex(bytes: &[u8]) -> String {

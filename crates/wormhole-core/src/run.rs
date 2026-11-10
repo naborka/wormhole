@@ -59,7 +59,7 @@ impl fmt::Display for ParseError {
             }
             ParseError::RoleWithoutName => write!(f, "--role needs a name"),
             ParseError::RunWithoutName => {
-                let products: Vec<_> = crate::manifest::products().collect();
+                let products: Vec<_> = crate::product::names().collect();
                 write!(f, "--run needs one of {}", products.join(", "))
             }
             ParseError::AliasWithoutName => write!(f, "--as needs a name"),
@@ -386,7 +386,7 @@ mod tests {
     #[test]
     fn every_product_is_named_where_run_is_explained() {
         let bare = ParseError::RunWithoutName.to_string();
-        for product in crate::manifest::products() {
+        for product in crate::product::names() {
             assert!(bare.contains(product), "{bare}");
         }
     }

@@ -9,6 +9,7 @@
 use std::path::{Path, PathBuf};
 
 use wormhole_core::manifest;
+use wormhole_core::product::{self, Product};
 
 use crate::DEFAULT_INSTRUCTIONS;
 use crate::confined::Confined;
@@ -18,6 +19,8 @@ const PRIVATE: u32 = 0o600;
 
 pub(crate) struct Seeds<'a> {
     pub(crate) manifest: &'a manifest::Manifest,
+    /// `None` for a box that runs none.
+    pub(crate) product: Option<&'static Product>,
     /// The manifest's own directory: what its relative paths name.
     pub(crate) source: &'a Confined,
     pub(crate) workspace: &'a Path,
@@ -32,7 +35,7 @@ pub(crate) fn home(home: &Confined, seeds: &Seeds<'_>) -> Result<Vec<(String, St
     preflight(home, seeds)?;
     rules(home, seeds)?;
     agent_config(home, seeds)?;
-    for (target, content) in manifest::owned_files(seeds.manifest) {
+    for (target, content) in seeds.product.map_or(&[][..], |product| product.owned_files) {
         home.write(target, content.as_bytes(), PUBLIC)?;
     }
     credentials(home, seeds)
@@ -42,18 +45,19 @@ pub(crate) fn home(home: &Confined, seeds: &Seeds<'_>) -> Result<Vec<(String, St
 /// agent reads holds a pointer to it: an import line, or a symlink for an
 /// agent with no import syntax.
 fn instructions(home: &Confined, seeds: &Seeds<'_>) -> Result<(), String> {
-    let Some((target, pointer)) = manifest::instructions_pointer(seeds.manifest) else {
+    let Some(product) = seeds.product else {
         return Ok(());
     };
+    let target = product.instructions;
     let extra = match &seeds.manifest.agent.instructions {
         Some(path) => Some(named(seeds.source, "instructions", path)?),
         None => None,
     };
-    let text = manifest::compose_instructions(DEFAULT_INSTRUCTIONS, extra.as_deref());
-    home.write(manifest::INSTRUCTIONS_SEED, text.as_bytes(), PUBLIC)?;
-    match pointer {
-        manifest::Pointer::Import(line) => home.write(target, line.as_bytes(), PUBLIC),
-        manifest::Pointer::Symlink => home.link(target, &manifest::pointer_link(target)),
+    let text = product::compose_instructions(DEFAULT_INSTRUCTIONS, extra.as_deref());
+    home.write(product::INSTRUCTIONS_SEED, text.as_bytes(), PUBLIC)?;
+    match product.pointer {
+        product::Pointer::Import(line) => home.write(target, line.as_bytes(), PUBLIC),
+        product::Pointer::Symlink => home.link(target, &product::pointer_link(target)),
     }
 }
 
@@ -98,8 +102,11 @@ fn named(source: &Confined, what: &str, path: &str) -> Result<String, String> {
 /// the kept home survive. A login handed over carries the host's account
 /// fields along, where the box has none of its own.
 fn agent_config(home: &Confined, seeds: &Seeds<'_>) -> Result<(), String> {
+    let Some(product) = seeds.product else {
+        return Ok(());
+    };
     let workspace = seeds.workspace.display().to_string();
-    for write in manifest::config_writes(seeds.manifest, &workspace) {
+    for write in product.config_writes(&workspace, seeds.manifest.agent.model.as_deref()) {
         let existing = home.read_text(write.file)?;
         let host =
             if seeds.credentials == manifest::Credentials::None || write.login_fields.is_empty() {
@@ -130,8 +137,11 @@ fn credentials(home: &Confined, seeds: &Seeds<'_>) -> Result<Vec<(String, String
         return Ok(Vec::new());
     }
     let host = host_home()?;
+    let Some(product) = seeds.product else {
+        return Ok(Vec::new());
+    };
     let mut shared = Vec::new();
-    for file in manifest::credential_files(seeds.manifest) {
+    for file in product.credential_files {
         let source = host.join(file);
         if !source.is_file() {
             return Err(format!(

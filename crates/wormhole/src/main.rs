@@ -314,14 +314,13 @@ fn run_box(args: &[String]) -> ! {
         requested = Some(pick_product(names));
     }
     let unbound = requested.is_none() && tui::pick_run(&manifest).is_some();
-    let mut manifest = if unbound {
-        manifest
+    let mut product = if unbound {
+        None
     } else {
-        manifest::bound(manifest, requested.as_deref()).unwrap_or_else(|e| fail(&e.to_string()))
+        manifest::bind(&manifest, requested.as_deref()).unwrap_or_else(|e| fail(&e.to_string()))
     };
-    if !unbound
-        && let Some(refusal) =
-            manifest::product_mismatch(recorded.as_deref(), manifest.agent.product())
+    if let Some(refusal) =
+        manifest::product_mismatch(recorded.as_deref(), product.map(|product| product.name))
     {
         fail(&refusal);
     }
@@ -349,11 +348,7 @@ fn run_box(args: &[String]) -> ! {
             home::Wanted {
                 source: role_source.as_deref(),
                 typed: role_typed.as_deref(),
-                run: if unbound {
-                    None
-                } else {
-                    manifest.agent.product()
-                },
+                run: product.map(|product| product.name),
             },
             manifest.agent.resume,
         )
@@ -363,7 +358,7 @@ fn run_box(args: &[String]) -> ! {
             .ok()
             .and_then(|record| record.agent)
             .or_else(|| tui::pick_run(&manifest).map(pick_product));
-        manifest = manifest::bound(manifest, requested.as_deref())
+        product = manifest::bind(&manifest, requested.as_deref())
             .unwrap_or_else(|e| fail(&e.to_string()));
     }
 
@@ -375,7 +370,7 @@ fn run_box(args: &[String]) -> ! {
     // Before the home and the image: a login this start cannot deliver is
     // not something to find out after a build.
     let credentials = parsed.credentials.unwrap_or(manifest.access.credentials);
-    if let Some(refusal) = manifest::credentials_refusal(&manifest, credentials) {
+    if let Some(refusal) = product.and_then(|product| product.credentials_refusal(credentials)) {
         fail(&refusal);
     }
 
@@ -394,7 +389,7 @@ fn run_box(args: &[String]) -> ! {
             source: role_source,
             alias: box_alias.clone(),
             name: manifest.name.clone(),
-            agent: manifest.agent.product().map(str::to_owned),
+            agent: product.map(|product| product.name.to_owned()),
             created_unix: now,
             started_unix: now,
         },
@@ -409,7 +404,7 @@ fn run_box(args: &[String]) -> ! {
     // home exists.
     let kept = Confined::beneath(&home).unwrap_or_else(|e| fail(&e));
     let host = terminfo::carried(host_env(), &kept);
-    let declared = manifest::declarations(&manifest);
+    let declared = manifest::declarations(&manifest, product);
     let store = read_secrets();
     let mut baked = boxenv::resolve(&declared, &parsed.env, &host, &store);
     // An answer lands in the store, and the store is re-resolved — the
@@ -425,7 +420,9 @@ fn run_box(args: &[String]) -> ! {
     let image = ensure_image(&manifest, &data_home);
 
     let command = match parsed.command {
-        None => manifest::launch_command(&manifest).unwrap_or_else(|e| fail(&e.to_string())),
+        None => {
+            manifest::launch_command(&manifest, product).unwrap_or_else(|e| fail(&e.to_string()))
+        }
         Some(command) => command,
     };
 
@@ -446,7 +443,7 @@ fn run_box(args: &[String]) -> ! {
             key: Some(box_key.clone()),
             workspace: workspace.clone(),
             image: image.display().to_string(),
-            agent: manifest.agent.product().map(str::to_owned),
+            agent: product.map(|product| product.name.to_owned()),
             name: manifest.name.clone(),
             alias: box_alias.clone(),
             started_unix: now_unix(),
@@ -458,6 +455,7 @@ fn run_box(args: &[String]) -> ! {
         &kept,
         &seed::Seeds {
             manifest: &manifest,
+            product,
             source: &source,
             workspace: &workspace,
             credentials,

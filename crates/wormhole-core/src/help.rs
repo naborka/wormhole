@@ -477,7 +477,7 @@ mod tests {
     #[test]
     fn the_page_offers_every_product() {
         let page = page();
-        let products: Vec<&str> = crate::manifest::products().collect();
+        let products: Vec<&str> = crate::product::names().collect();
         let example = format!("[\"{}\"]", products.join("\", \""));
         assert!(page.contains(&example), "no {example} in the manifest");
         for product in &products {

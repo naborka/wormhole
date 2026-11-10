@@ -4,7 +4,7 @@
 
 use serde_json::{Map, Value};
 
-use crate::manifest::{ConfigWrite, Entry, Format, Rule};
+use crate::product::{ConfigWrite, Entry, Format, Rule};
 
 /// One of the agent's config files as a start leaves it: what the box home
 /// held, `existing`, with every entry of `write` applied. For a start that
@@ -193,7 +193,11 @@ mod tests {
         home: &[(&str, &str)],
         host: Option<&str>,
     ) -> Result<BTreeMap<&'static str, String>, String> {
-        manifest::config_writes(&manifest(agent), WORKSPACE)
+        let manifest = manifest(agent);
+        manifest::bind(&manifest, None)
+            .expect("offered")
+            .expect("a product")
+            .config_writes(WORKSPACE, manifest.agent.model.as_deref())
             .iter()
             .map(|write| {
                 let existing = home
