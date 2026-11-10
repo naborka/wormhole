@@ -30,9 +30,8 @@ pub(crate) fn role_cmd(args: &[String]) -> ! {
     }
 }
 
-/// Only two kinds of source, unlike `--role`: an installed name is what
-/// `add` produces, never what it takes, so a bare word here is a
-/// directory.
+/// A bare word here is a directory: an installed name is what `add`
+/// makes, never what it takes.
 fn add(reference: &str, name: Option<&str>) -> Result<(), String> {
     let name = match source::names(reference) {
         source::Names::Repo(_) => add_pinned(reference, name)?,
@@ -55,11 +54,9 @@ fn usable(name: String) -> Result<String, String> {
     }
 }
 
-/// Gives a role you wrote a name, and returns the name and the directory.
-///
-/// A symlink, not a copy: the directory is the role, and a copy would
-/// keep running what the recipe said on the day it was installed. Nothing
-/// is approved: a directory can change a second after any approval.
+/// Returns `(name, directory)`. A symlink, never a copy: the directory
+/// is the role. Nothing is approved: a directory can change right after
+/// any approval.
 fn link(path: &Path, name: Option<&str>) -> Result<(String, PathBuf), String> {
     let dir =
         std::fs::canonicalize(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
@@ -94,9 +91,8 @@ fn link(path: &Path, name: Option<&str>) -> Result<(String, PathBuf), String> {
     Ok((name, dir))
 }
 
-/// Installs a role the panel was given the directory of. A role pinned to
-/// somebody else's commit stays a typed `role add`: that approval is what
-/// stands between a stranger's shell and this machine.
+/// For the panel. A repository is refused: only a typed `role add` asks
+/// for the approval a stranger's recipe needs.
 pub(crate) fn install(reference: &str) -> Result<(), String> {
     if let source::Names::Repo(_) = source::names(reference) {
         return Err(format!(
@@ -121,7 +117,6 @@ fn read_pointer(dir: &Path) -> Result<source::Source, String> {
     source::parse(&text).map_err(|e| e.to_string())
 }
 
-/// What a pin still needs before a box can start from it.
 fn pin_state(data_home: &Path, sha: &str) -> source::Missing {
     source::missing(
         paths::checkout_dir(data_home, sha).is_dir(),
@@ -129,8 +124,6 @@ fn pin_state(data_home: &Path, sha: &str) -> source::Missing {
     )
 }
 
-/// One role under the config home, as the scan of that directory found
-/// it.
 pub(crate) struct Installed {
     pub(crate) name: String,
     pub(crate) dir: PathBuf,
@@ -156,8 +149,6 @@ fn list() {
     print!("{}", wormhole_core::table::render(&rows));
 }
 
-/// Every installed role, read off the disk. One body, so `role list` and
-/// the roles tab cannot disagree.
 pub(crate) fn listed(data_home: &Path) -> Vec<wormhole_core::tui::RoleRow> {
     installed_roles()
         .into_iter()
@@ -190,8 +181,8 @@ pub(crate) fn listed(data_home: &Path) -> Vec<wormhole_core::tui::RoleRow> {
         .collect()
 }
 
-/// The whole recipe a manifest would run. One body, so what `add` shows,
-/// what `show` shows and what the approval screen shows cannot drift.
+/// One body, so `add`, `show` and the approval screen cannot show
+/// different recipes.
 pub(crate) fn preview_of(dir: &Path, source_line: &str) -> Result<String, String> {
     let path = dir.join(MANIFEST);
     let text = std::fs::read_to_string(&path)
@@ -205,8 +196,6 @@ pub(crate) fn preview_of(dir: &Path, source_line: &str) -> Result<String, String
     ))
 }
 
-/// The recipe of a role that is already here: a dry run for `--role`, and
-/// the only way to read an approval screen again once it was answered.
 pub(crate) fn recipe_of(name: &str) -> Result<String, String> {
     if let source::Names::Repo(_) = source::names(name) {
         return Err(
@@ -217,7 +206,6 @@ pub(crate) fn recipe_of(name: &str) -> Result<String, String> {
     preview_of(&at.dir, &at.label)
 }
 
-/// Takes a role's name back: unlinks a local role, drops a pin's pointer.
 /// Never deletes a recipe: the name is wormhole's, the directory is not.
 pub(crate) fn uninstall(name: &str) -> Result<(), String> {
     if !source::is_usable_name(name) {
@@ -249,12 +237,7 @@ pub(crate) fn uninstall(name: &str) -> Result<(), String> {
     removed.map_err(|e| format!("cannot remove role {name}: {e}"))
 }
 
-/// Fetches a role out of a git repository, shows what it would run,
-/// asks, and writes the pointer that makes `--role <name>` reach it.
-/// Returns the name.
-///
-/// Everything expensive and everything human happens here. A launch
-/// afterwards touches no network and asks no question.
+/// Returns the role's name.
 fn add_pinned(reference: &str, name: Option<&str>) -> Result<String, String> {
     let pinned = source::parse_ref(reference).map_err(|e| e.to_string())?;
     let name = usable(match name {
@@ -299,8 +282,7 @@ fn add_pinned(reference: &str, name: Option<&str>) -> Result<String, String> {
     Ok(name)
 }
 
-/// Fetches a pin if this host does not hold it, then shows what it would
-/// run and asks. `Ok` only once the commit is both fetched and approved.
+/// `Ok` only once the commit is both fetched and approved.
 fn fetch_and_approve(data_home: &Path, pinned: &source::Source) -> Result<(), String> {
     let checkout = paths::checkout_dir(data_home, &pinned.sha);
     if !checkout.is_dir() {
@@ -314,8 +296,8 @@ fn fetch_and_approve(data_home: &Path, pinned: &source::Source) -> Result<(), St
     if approval.is_file() {
         return Ok(());
     }
-    // Somebody else wrote this manifest. The screen is all that stands
-    // between its `[image] build` lines and this machine.
+    // The approval is all that stands between a stranger's
+    // `[image] build` lines and this machine.
     let preview = preview_of(&checkout, &source::describe(pinned))?;
     if !panel::confirm(&preview)? {
         return Err("not approved; nothing was installed".to_owned());
@@ -324,13 +306,9 @@ fn fetch_and_approve(data_home: &Path, pinned: &source::Source) -> Result<(), St
         .map_err(|e| format!("cannot record the approval: {e}"))
 }
 
-/// One commit of one repository, on disk.
-///
-/// `git` is what verifies it. Every object it receives is checked against
-/// its own hash, so the commit id *is* the proof — no digest of ours to
-/// keep, and nothing about the transport to trust. Assembled under
-/// `.partial` and renamed, so a fetch that dies half-way leaves nothing a
-/// later launch could mistake for a finished checkout.
+/// `git` checks every object against its own hash, so the commit id is
+/// the proof. Assembled under `.partial` and renamed, so a fetch that
+/// dies leaves nothing a launch could take for a finished checkout.
 fn fetch_pin(data_home: &Path, pinned: &source::Source) -> Result<(), String> {
     let checkout = paths::checkout_dir(data_home, &pinned.sha);
     let partial = paths::partial(&checkout);
@@ -350,9 +328,6 @@ fn fetch_pin(data_home: &Path, pinned: &source::Source) -> Result<(), String> {
     let fetched = git(&["init", "--quiet"])
         .and_then(|()| git(&["fetch", "--quiet", "--depth", "1", &pinned.url, &pinned.sha]))
         .and_then(|()| git(&["checkout", "--quiet", "FETCH_HEAD"]))
-        // The repository is what was wanted, not what was found in it. A
-        // role is its manifest, and a checkout without one would otherwise
-        // be diagnosed later, as a missing file with no hint of why.
         .and_then(|()| {
             if partial.join(MANIFEST).is_file() {
                 Ok(())
@@ -366,14 +341,13 @@ fn fetch_pin(data_home: &Path, pinned: &source::Source) -> Result<(), String> {
         image::discard(&partial);
         return Err(e);
     }
-    // `.git` is the fetch's own bookkeeping, not the role. Removed so the
-    // checkout is the role's files and nothing else.
+    // `.git` is the fetch's bookkeeping, not the role.
     image::discard(&partial.join(".git"));
     image::finish(&partial, &checkout).map(|_| ())
 }
 
-/// Every commit a role here is pinned to, and whether every pin could be
-/// read: what `gc` needs to say a checkout is still wanted.
+/// Every commit a role here is pinned to, and whether every pointer
+/// could be read.
 pub(crate) fn pinned_commits() -> (std::collections::BTreeSet<String>, bool) {
     let mut complete = true;
     let commits = installed_roles()
@@ -388,7 +362,6 @@ pub(crate) fn pinned_commits() -> (std::collections::BTreeSet<String>, bool) {
     (commits, complete)
 }
 
-/// Every role installed under the config dir, sorted by name.
 pub(crate) fn installed_roles() -> Vec<Installed> {
     let dir = paths::roles_dir(&config_home());
     let Ok(read) = std::fs::read_dir(&dir) else {
@@ -396,21 +369,10 @@ pub(crate) fn installed_roles() -> Vec<Installed> {
     };
     let mut roles: Vec<Installed> = read
         .filter_map(|entry| entry.ok())
-        // Named before it is stat'd: an entry whose name cannot be typed
-        // is not a role whatever it holds, and asking that first spares
-        // two `join`s and two `stat`s per entry.
         .filter_map(|entry| Some((entry.file_name().into_string().ok()?, entry.path())))
-        // One rule about what may name a role, checked by the reader as
-        // well as by the writer. A directory put here by hand under a
-        // name `role add` would have refused is not offered as a role.
+        // The rule `role add` holds names to: a directory put here by
+        // hand under a refused name is not a role.
         .filter(|(name, _)| source::is_usable_name(name))
-        // A pointer counts, or a role fetched from a repository would be
-        // installed, startable by name, and invisible to the one screen
-        // that shows what is installed.
-        //
-        // The kind is kept rather than dropped: `role list` needs it, and
-        // deciding it twice meant two more stats per role and an
-        // unreachable "not a role" row.
         .filter_map(|(name, dir)| {
             let kind = kind_of(&dir);
             (kind != source::RoleKind::Absent).then_some(Installed {
@@ -424,33 +386,24 @@ pub(crate) fn installed_roles() -> Vec<Installed> {
     roles
 }
 
-/// A resolved recipe: the manifest, where its files are, and the role it
-/// came from.
 pub(crate) struct Resolved {
     pub(crate) manifest: manifest::Manifest,
-    /// What the manifest's relative paths (`instructions`, `hooks`)
-    /// resolve against.
+    /// What the manifest's relative paths resolve against.
     pub(crate) dir: PathBuf,
-    /// `None` for the workspace's own manifest, which the workspace path
-    /// already names.
+    /// `None` for the workspace's own manifest.
     pub(crate) role: Option<Role>,
 }
 
 pub(crate) struct Role {
-    /// Where the role comes from: what decides whether two starts mean
-    /// one box.
+    /// What decides whether two starts mean one box.
     pub(crate) source: String,
-    /// The reference as the user wrote it: what the `ROLE` column shows
-    /// and what `--role` gets handed back when the panel resumes the box.
+    /// The reference as the user wrote it: what `--role` is handed back
+    /// when the panel resumes the box.
     pub(crate) typed: String,
     /// The line saying which role was picked.
     pub(crate) label: String,
 }
 
-/// The manifest a box or build uses. An explicit `--role` is the user
-/// speaking and wins; the workspace's own `wormhole.toml` is the default
-/// and goes unsaid. Says which role it picked, so a box built from the
-/// wrong manifest never has to be diagnosed from its contents.
 pub(crate) fn resolve_manifest(role: Option<&str>) -> Resolved {
     let resolved = try_resolve_manifest(role).unwrap_or_else(|e| fail(&e));
     if let Some(role) = &resolved.role {
@@ -459,43 +412,26 @@ pub(crate) fn resolve_manifest(role: Option<&str>) -> Resolved {
     resolved
 }
 
-/// The same answer, for the one caller that must survive not getting it:
-/// the panel, which draws on its own screen and has other rows to offer.
-/// Every other caller is a command that has nothing else to do.
 pub(crate) fn try_resolve_manifest(role: Option<&str>) -> Result<Resolved, String> {
     try_resolve_manifest_in(Path::new("."), role, Fetch::IfAsked)
 }
 
-/// Whether resolving a role may reach the network and ask a question.
-///
-/// A launch may: typing a pinned ref is a person asking for that commit
-/// right now. A scan may not — `wormhole gc` reports what is already on
-/// this machine, and a report that fetched a repository, took the whole
-/// terminal for a confirm, and exited before printing a line would not be
-/// a report. Asked here, at the edge, rather than inferred further down
-/// from whether anyone happens to be watching.
+/// Whether resolving a role may reach the network and ask a question. A
+/// launch may; a scan such as `gc` may not.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Fetch {
-    /// Fetch a pin this host does not have, when there is somebody to
-    /// approve it.
+    /// Fetch a pin this host lacks, when somebody is there to approve it.
     IfAsked,
     /// Read what is here and nothing else.
     Never,
 }
 
-/// The same answer for a workspace that is not the one we are standing
-/// in. `gc` needs it: proving an image unreferenced means reading the
-/// recipe of every box on this host, and those boxes belong to other
-/// trees.
 pub(crate) fn try_resolve_manifest_in(
     workspace: &Path,
     role: Option<&str>,
     fetch: Fetch,
 ) -> Result<Resolved, String> {
     let workspace_manifest = workspace.join(MANIFEST);
-    // The flag is the user speaking; the file is a default. So a `--role`
-    // wins outright, and only without one is the workspace's manifest
-    // asked whether it hands its box to a role of its own.
     let named = match role {
         Some(role) => Some(role.to_owned()),
         None => workspace_role(&workspace_manifest)?,
@@ -526,11 +462,8 @@ pub(crate) fn try_resolve_manifest_in(
     })
 }
 
-/// The role this workspace's own manifest hands its box to, if it does.
-///
-/// Read before the manifest is parsed, because a manifest that names a
-/// role carries no `[image]` and so is not a manifest this build could
-/// parse at all. A workspace with no manifest names no role.
+/// Read before the manifest is parsed: a manifest that names a role
+/// carries no `[image]`, so it would not parse.
 pub(crate) fn workspace_role(manifest: &Path) -> Result<Option<String>, String> {
     if !manifest.is_file() {
         return Ok(None);
@@ -540,31 +473,18 @@ pub(crate) fn workspace_role(manifest: &Path) -> Result<Option<String>, String> 
     manifest::names_a_role(&text).map_err(|e| e.to_string())
 }
 
-/// The directory `--role` names, whichever of the three ways it was
-/// written. Asked in this order because the tests overlap: every remote
-/// form carries a `/`, so the path rule would swallow all of them.
-///
-/// Resolution is total — a caller only ever receives a directory holding a
-/// real `wormhole.toml`, never a pointer to one. Everything downstream
-/// (the recipe digest, the preview, the seeds) can therefore treat a role
-/// as a directory, exactly as it did before roles could live anywhere but
-/// this machine.
+/// Always the directory of a role's files, never a pointer to one.
 fn role_at(role: &str, fetch: Fetch) -> Result<RoleAt, String> {
     match source::names(role) {
         source::Names::Repo(_) => {
             let pinned = source::parse_ref(role).map_err(|e| e.to_string())?;
             let name = source::default_name(&pinned.url).map_err(|e| e.to_string())?;
-            // Typing a ref is a person asking for it right now, so a
-            // launch may fetch and ask — when it was asked to, and when
-            // there is somebody there to ask. `fetch_and_approve` is
-            // idempotent, so an already-ready pin passes straight through.
+            // A pin already fetched and approved passes straight through.
             if fetch == Fetch::IfAsked && someone_is_present() {
                 fetch_and_approve(&data_home(), &pinned)?;
             }
             Ok(pinned_at(&name, &pinned, checkout_for(&name, &pinned)?))
         }
-        // A separator means the role's directory itself, wherever it is —
-        // no install into the config dir needed to try one out.
         source::Names::Dir(_) => {
             let dir = PathBuf::from(role);
             Ok(RoleAt {
@@ -585,9 +505,6 @@ fn role_at(role: &str, fetch: Fetch) -> Result<RoleAt, String> {
                     label: format!("role {role} ({})", dir.display()),
                     dir,
                 }),
-                // Said here, where the name is still known. Left to the
-                // manifest read below, a typo surfaced as a missing
-                // `wormhole.toml` under a path the user never typed.
                 source::RoleKind::Absent => Err(source::no_such_role(
                     role,
                     &paths::roles_dir(&config_home()).display().to_string(),
@@ -598,13 +515,6 @@ fn role_at(role: &str, fetch: Fetch) -> Result<RoleAt, String> {
     }
 }
 
-/// A role reference, resolved: where its files are, what names it for as
-/// long as it is the same role, and the one line that says which role was
-/// picked.
-///
-/// Returned rather than announced, so a caller that only wants to read a
-/// recipe — `wormhole role show` — does not get a line it never asked for
-/// printed from inside the resolver.
 pub(crate) struct RoleAt {
     pub(crate) dir: PathBuf,
     pub(crate) source: String,
@@ -619,32 +529,21 @@ fn pinned_at(name: &str, pinned: &source::Source, dir: PathBuf) -> RoleAt {
     }
 }
 
-/// A role's directory, resolved through symlinks and relative parts, so
-/// every spelling of one directory is one role and one box.
-///
-/// A path that cannot be resolved is left as it was written. The manifest
-/// read that follows fails on it and names it, which is a better message
-/// than anything invented here.
+/// Canonical, so every spelling of one directory is one role and one
+/// box. A path that cannot be resolved is left as written: the manifest
+/// read that follows fails on it and names it.
 fn canonical(dir: &Path) -> PathBuf {
     std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_owned())
 }
 
-/// Whether anything wormhole asks will reach a human. Asked once, at the
-/// edge, so that fetching and prompting are decided where the answer is
-/// actually known rather than inferred deeper down.
-///
-/// A question nobody can see must never be treated as answered: without a
-/// terminal, everything that would have asked refuses instead.
+/// Whether a question would reach a person. Without a terminal, whatever
+/// would have asked must refuse instead.
 pub(crate) fn someone_is_present() -> bool {
     std::io::IsTerminal::is_terminal(&std::io::stdin())
 }
 
-/// The checkout a pin names, ready to start from.
-///
-/// It only ever reports; it never fetches and never asks. Both need a
-/// person, and the person is at `wormhole role add` — a launch that
-/// stopped to prompt would hang a scripted start on a question nobody
-/// sees.
+/// Only reports: never fetches, never asks. A prompt here would hang a
+/// scripted start.
 fn checkout_for(name: &str, pinned: &source::Source) -> Result<PathBuf, String> {
     let data_home = data_home();
     match pin_state(&data_home, &pinned.sha).refusal(name, pinned) {
