@@ -6,7 +6,7 @@ use std::path::Path;
 use nix::fcntl::Flock;
 
 use crate::attach::{init_pid, running_box};
-use crate::records::{kept_boxes, report_problems, write_box_record};
+use crate::records::{Kept, kept_boxes, report_problems, write_box_record};
 use crate::{data_home, fail, here, image, lock, usage};
 use wormhole_core::{help, home, paths, run, tui};
 
@@ -41,16 +41,20 @@ type Found = (Vec<home::Target>, Vec<home::Record>, Vec<String>);
 
 /// Every name becomes a box before any box is touched: a typo at the end
 /// of a list must not leave half of it removed.
+fn named(kept: &Kept, workspace: &Path, wanted: &[String]) -> Result<Vec<home::Target>, String> {
+    wanted
+        .iter()
+        .map(|name| home::target(&kept.records, &kept.keys, workspace, name))
+        .collect()
+}
+
 pub(crate) fn find_targets(
     data_home: &Path,
     workspace: &Path,
     wanted: &[String],
 ) -> Result<Found, String> {
     let kept = kept_boxes(data_home)?;
-    let found = wanted
-        .iter()
-        .map(|name| home::target(&kept.records, &kept.keys, workspace, name))
-        .collect::<Result<Vec<_>, _>>()?;
+    let found = named(&kept, workspace, wanted)?;
     Ok((found, kept.records, kept.problems))
 }
 
@@ -58,10 +62,11 @@ pub(crate) fn find_targets(
 /// process. The records come back so a rename can ask whether an alias is
 /// free without reading every home twice.
 fn targets(data_home: &Path, wanted: &[String]) -> (Vec<home::Target>, Vec<home::Record>) {
-    let (found, kept, problems) =
-        find_targets(data_home, &here(), wanted).unwrap_or_else(|e| fail(&e));
-    report_problems(&problems);
-    (found, kept)
+    let kept = kept_boxes(data_home).unwrap_or_else(|e| fail(&e));
+    // Said before the refusal: an unreadable home may be the box asked for.
+    report_problems(&kept.problems);
+    let found = named(&kept, &here(), wanted).unwrap_or_else(|e| fail(&e));
+    (found, kept.records)
 }
 
 fn one_target(data_home: &Path, wanted: &str) -> (home::Target, Vec<home::Record>) {

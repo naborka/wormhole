@@ -157,3 +157,21 @@ fn rename_refuses_a_name_another_box_here_already_answers_to() {
     assert!(!output.status.success(), "{}", said(&output));
     assert!(said(&output).contains("already names"), "{}", said(&output));
 }
+
+#[test]
+fn a_home_that_cannot_be_read_is_said_before_a_name_is_refused() {
+    let host = Sandbox::new();
+    std::fs::create_dir_all(host.data().join("wormhole/homes/proj-0123456789ab")).expect("home");
+
+    for verb in [
+        &["remove", "nothing"][..],
+        &["reset", "nothing"],
+        &["rename", "nothing", "x"],
+    ] {
+        let refused = host.wormhole(verb);
+
+        let told = said(&refused);
+        assert!(!refused.status.success(), "{verb:?}");
+        assert!(told.contains("holds no box record"), "{verb:?}: {told}");
+    }
+}
