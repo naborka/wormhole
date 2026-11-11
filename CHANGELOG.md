@@ -37,7 +37,10 @@ true.
   terminal as if you had typed it. Both are denied. A second doorway into
   denied kernel calls (the x32 call numbers) is closed too.
 - **A box that cannot prove its privileges are gone does not start.** An
-  unreadable answer counted as "none left". It is a refusal now.
+  unreadable answer counted as "none left". It is a refusal now, and the
+  box also proves it can never gain privilege by running a program.
+- **Your kept secrets are never readable by others, not for an instant.**
+  The file was written first and closed to others a moment later.
 - **`wormhole attach` never borrows your whole environment.** A box whose
   recorded environment could not be read got the attaching shell's
   variables instead. It refuses, and says to restart the box.
@@ -55,6 +58,22 @@ true.
 
 ### Other fixes
 
+- `--env` means the same at a start and on an attach, and when a flag is
+  repeated the last one wins everywhere.
+- `remove`, `reset` and `rename` say which kept home could not be read
+  before refusing a name: that home may be the box you meant.
+- A base image archive whose paths carry no leading `./`, as `docker
+  export` writes them, builds. Its `/dev` was not skipped.
+- A command typed wrong is answered with how it is typed, taken from the
+  help page itself, so the two cannot disagree. Every refusal exits 1 and
+  every mistyped command exits 2, as the help page says.
+- Panel: a command in quotes stays one argument (`sh -c 'ls -la'`); a
+  long line in the permission preview wraps instead of being cut, and its
+  last line can be reached on a small terminal; a long path on the store
+  tab no longer pushes the other columns out; roles that can start are no
+  longer drawn in red; `n` where there is nothing to start from says so
+  and stays; a secrets file that cannot be read or written is said on
+  the panel instead of closing it.
 - `wormhole gc` now lists the commits of fetched roles too. One no role
   is pinned to any more is `unreferenced`, and `--unreferenced` takes it
   with its approval.
@@ -77,7 +96,8 @@ true.
 - A manifest that still names a removed key is refused like any unknown
   key.
 - The test suite runs on every push, and the kernel tests start real
-  boxes.
+  boxes. Where user namespaces are denied, `tools/kernel-tests-in-vm.sh`
+  runs them in a small VM.
 
 ### The network and the login
 

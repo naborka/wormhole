@@ -511,14 +511,13 @@ it shows what the start will be, as the command line it is:
 ```
 start a box with:
 
-> recipe               alphaca
-  product              grok
-  name                 none; the id names it
-  login                what the recipe says
-  variable             only what the recipe declares
-  instead of the agent nothing; the agent runs
-
-  wormhole box --new --role alphaca --run grok
+> recipe                alphaca
+  product               grok
+  name                  none; the id names it
+  login                 what the recipe says
+  variable              only what the recipe declares
+  instead of the agent  nothing; the agent runs
+  start                 wormhole box --new --role alphaca --run grok
 ```
 
 Enter on a line sets it; enter on the last line goes on to the permission
@@ -526,7 +525,9 @@ preview, where enter starts the box. The login cycles
 through `none`, `copy` and `share` rather than being typed. What is unset
 reads as what leaving it unset means, the same way the permission preview
 reads. The last line is the command, and it is the command that runs, so
-the screen cannot promise an argument the start would refuse.
+the screen cannot promise an argument the start would refuse. A command
+typed in place of the agent is split as a shell splits it: quotes group
+words, and nothing is expanded.
 
 ### The other tabs
 
