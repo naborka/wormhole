@@ -226,8 +226,8 @@ PANEL   (bare `wormhole`)
   Enter joins a running box, or asks an idle one which folder to start in.
 
 MANIFEST
-  ./wormhole.toml is the whole recipe; nothing reaches the box unless it
-  names it. Only changing an [image] key makes the next start rebuild.
+  ./wormhole.toml is the whole recipe: the box gets only what it names.
+  A new or changed one asks once. An [image] change rebuilds on start.
 
   version = 1
 

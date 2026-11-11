@@ -69,8 +69,16 @@ impl Sandbox {
         a_dir(&self.root, name)
     }
 
-    /// `wormhole <args>` in the workspace, not yet run.
+    /// `wormhole <args>` in the workspace, not yet run. Every recipe the
+    /// sandbox holds is approved first, as a person at a terminal would
+    /// have: most tests are not about approval.
     pub fn command(&self, args: &[&str]) -> Command {
+        approve_under(&self.root, &self.data);
+        self.command_unapproved(args)
+    }
+
+    /// The same, with nothing approved on the way.
+    pub fn command_unapproved(&self, args: &[&str]) -> Command {
         let mut command = binary();
         command
             .args(args)
@@ -179,6 +187,31 @@ impl Sandbox {
         })
         .expect("a pointer");
         std::fs::write(role.join(source::POINTER), text).expect("pointer written");
+    }
+}
+
+/// Approves every `wormhole.toml` under `root` as it now reads, into the
+/// data home at `data`, which is not walked.
+pub fn approve_under(root: &Path, data: &Path) {
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path == data {
+            continue;
+        }
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        if kind.is_dir() {
+            approve_under(&path, data);
+        } else if kind.is_file() && entry.file_name() == "wormhole.toml" {
+            let text = std::fs::read(&path).expect("manifest");
+            let approval = paths::recipe_approval(data, &wormhole_core::sha256_hex(&text));
+            std::fs::create_dir_all(approval.parent().expect("approvals dir")).expect("dir");
+            std::fs::write(approval, path.display().to_string()).expect("approval");
+        }
     }
 }
 

@@ -51,6 +51,12 @@ wormhole box
 The agent starts as PID 1 of a fresh copy of the image, in your workspace,
 holding your terminal. When it exits, the copy is deleted.
 
+The first start of a recipe shows what the box will be handed and asks
+you to agree. It asks again only when `wormhole.toml` changes: the box
+can write that file, so a change is never taken unread. A recipe written
+by `wormhole init` is already approved. Off a terminal an unapproved
+recipe is refused.
+
 Type it again later and you get the same box back, with its history and
 whatever it installed. A folder holds as many boxes as you make: see
 [boxes](boxes.md).

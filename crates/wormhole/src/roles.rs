@@ -392,6 +392,56 @@ pub(crate) struct Resolved {
     pub(crate) dir: PathBuf,
     /// `None` for the workspace's own manifest.
     pub(crate) role: Option<Role>,
+    pub(crate) approval: Approval,
+}
+
+/// What a person must have agreed to before this recipe runs: the text of
+/// every manifest on this machine the start read, by digest. A box can
+/// write its workspace, and a role kept in a directory can change at any
+/// time. A pinned role was approved by its commit and adds nothing here.
+pub(crate) struct Approval {
+    digests: Vec<String>,
+    recipe: PathBuf,
+    label: String,
+}
+
+impl Approval {
+    fn missing(&self, data_home: &Path) -> Vec<PathBuf> {
+        self.digests
+            .iter()
+            .map(|digest| paths::recipe_approval(data_home, digest))
+            .filter(|approval| !approval.is_file())
+            .collect()
+    }
+
+    /// Records that the recipe was read and agreed to, as it now reads.
+    pub(crate) fn record(&self, data_home: &Path) -> Result<(), String> {
+        self.missing(data_home).iter().try_for_each(|approval| {
+            replace_file(approval, self.recipe.display().to_string())
+                .map_err(|e| format!("cannot record the approval: {e}"))
+        })
+    }
+
+    /// Asks where somebody can be asked, refuses where nobody can: a
+    /// start that prompted off a terminal would hang on a question nobody
+    /// sees.
+    pub(crate) fn ask(&self, data_home: &Path) -> Result<(), String> {
+        if self.missing(data_home).is_empty() {
+            return Ok(());
+        }
+        if !someone_is_present() {
+            return Err(format!(
+                "{} has not been approved as it now reads; start it once on a \
+                 terminal, where wormhole shows what it grants and asks",
+                self.recipe.display()
+            ));
+        }
+        let dir = self.recipe.parent().unwrap_or(Path::new("."));
+        if !panel::confirm(&preview_of(dir, &self.label)?)? {
+            return Err("not approved; nothing was started".to_owned());
+        }
+        self.record(data_home)
+    }
 }
 
 pub(crate) struct Role {
@@ -432,45 +482,61 @@ pub(crate) fn try_resolve_manifest_in(
     fetch: Fetch,
 ) -> Result<Resolved, String> {
     let workspace_manifest = workspace.join(MANIFEST);
-    let named = match role {
-        Some(role) => Some(role.to_owned()),
-        None => workspace_role(&workspace_manifest)?,
+    let read = |path: &Path| {
+        std::fs::read_to_string(path).map_err(|e| format!("cannot read {}: {e}", path.display()))
     };
-    let (dir, role) = if let Some(typed) = named {
-        let at = role_at(&typed, fetch)?;
-        let role = Role {
-            source: at.source,
-            typed,
-            label: at.label,
-        };
-        (at.dir, Some(role))
-    } else if workspace_manifest.is_file() {
-        (workspace.to_path_buf(), None)
-    } else {
-        return Err(format!(
-            "no {MANIFEST} in this workspace; write one or pick a role with --role"
-        ));
+    let digest = |text: &str| wormhole_core::sha256_hex(text.as_bytes());
+    // The workspace's own file is read only when no `--role` was typed,
+    // and then it is part of what is approved, whether it is a recipe or
+    // one line naming a role: which role a workspace runs is policy too.
+    let own = match role {
+        None if workspace_manifest.is_file() => Some(read(&workspace_manifest)?),
+        _ => None,
     };
-    let path = dir.join(MANIFEST);
-    let text = std::fs::read_to_string(&path)
-        .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    // Asked before the manifest is parsed: one that names a role carries
+    // no `[image]`, so it would not parse.
+    let named = match (role, &own) {
+        (Some(role), _) => Some(role.to_owned()),
+        (None, Some(text)) => manifest::names_a_role(text).map_err(|e| e.to_string())?,
+        (None, None) => None,
+    };
+    let mut digests: Vec<String> = own.iter().map(|text| digest(text)).collect();
+    let (dir, role, text) = match (named, own) {
+        (Some(typed), _) => {
+            let at = role_at(&typed, fetch)?;
+            let text = read(&at.dir.join(MANIFEST))?;
+            if !at.pinned {
+                digests.push(digest(&text));
+            }
+            let role = Role {
+                source: at.source,
+                typed,
+                label: at.label,
+            };
+            (at.dir, Some(role), text)
+        }
+        (None, Some(text)) => (workspace.to_path_buf(), None, text),
+        (None, None) => {
+            return Err(format!(
+                "no {MANIFEST} in this workspace; write one or pick a role with --role"
+            ));
+        }
+    };
     let manifest = manifest::parse(&text).map_err(|e| e.to_string())?;
+    let approval = Approval {
+        digests,
+        recipe: dir.join(MANIFEST),
+        label: role.as_ref().map_or_else(
+            || crate::WORKSPACE_LABEL.to_owned(),
+            |role| role.label.clone(),
+        ),
+    };
     Ok(Resolved {
         manifest,
         dir,
         role,
+        approval,
     })
-}
-
-/// Read before the manifest is parsed: a manifest that names a role
-/// carries no `[image]`, so it would not parse.
-pub(crate) fn workspace_role(manifest: &Path) -> Result<Option<String>, String> {
-    if !manifest.is_file() {
-        return Ok(None);
-    }
-    let text = std::fs::read_to_string(manifest)
-        .map_err(|e| format!("cannot read {}: {e}", manifest.display()))?;
-    manifest::names_a_role(&text).map_err(|e| e.to_string())
 }
 
 /// Always the directory of a role's files, never a pointer to one.
@@ -491,6 +557,7 @@ fn role_at(role: &str, fetch: Fetch) -> Result<RoleAt, String> {
                 source: source::dir_source(&canonical(&dir)),
                 label: format!("role at {role}"),
                 dir,
+                pinned: false,
             })
         }
         source::Names::Installed(_) => {
@@ -504,6 +571,7 @@ fn role_at(role: &str, fetch: Fetch) -> Result<RoleAt, String> {
                     source: source::dir_source(&canonical(&dir)),
                     label: format!("role {role} ({})", dir.display()),
                     dir,
+                    pinned: false,
                 }),
                 source::RoleKind::Absent => Err(source::no_such_role(
                     role,
@@ -519,6 +587,8 @@ pub(crate) struct RoleAt {
     pub(crate) dir: PathBuf,
     pub(crate) source: String,
     pub(crate) label: String,
+    /// A fetched commit, approved when it was added.
+    pinned: bool,
 }
 
 fn pinned_at(name: &str, pinned: &source::Source, dir: PathBuf) -> RoleAt {
@@ -526,6 +596,7 @@ fn pinned_at(name: &str, pinned: &source::Source, dir: PathBuf) -> RoleAt {
         dir,
         source: source::repo_source(&pinned.url),
         label: format!("role {name} pinned to {}", source::describe(pinned)),
+        pinned: true,
     }
 }
 

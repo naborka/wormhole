@@ -152,7 +152,7 @@ The fetched commit on disk, under `checkouts/<sha>` in the data home. Named by a
 _Avoid_: clone, cache
 
 **Approval**:
-The yes given at `wormhole role add`, after the whole recipe has been shown. Per commit and host-wide: a different commit is a different pin with no approval at all. A launch does not ask: it refuses and names the `role add` that fixes it. The one exception is a pinned ref typed straight at `--role` on a terminal, where the person is there to answer.
+The yes given after the whole recipe has been shown. For a pinned role it is given at `wormhole role add`, per commit and host-wide: a different commit is a different pin with no approval at all. For a recipe on this machine it is given at the first start, for the manifest's text: a changed manifest has no approval. A launch does not ask: it refuses and names the `role add` that fixes it. The one exception is a pinned ref typed straight at `--role` on a terminal, where the person is there to answer.
 _Avoid_: trust, consent, permission
 
 ### Safety

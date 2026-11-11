@@ -120,6 +120,13 @@ pub fn checkout_dir(data_home: &Path, sha: &str) -> PathBuf {
     checkouts_dir(data_home).join(sha)
 }
 
+/// That a person read what a recipe on this machine grants and agreed
+/// to it, by the digest of the manifest's text: a recipe that changes by
+/// one byte has no approval.
+pub fn recipe_approval(data_home: &Path, digest: &str) -> PathBuf {
+    data_home.join("wormhole/approved").join(digest)
+}
+
 /// Beside the checkout, never inside it: the checkout is the fetched repository byte for byte.
 pub fn approval_file(data_home: &Path, sha: &str) -> PathBuf {
     checkouts_dir(data_home).join(format!("{sha}{APPROVED}"))

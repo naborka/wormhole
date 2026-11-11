@@ -201,8 +201,13 @@ the whole recipe, build lines included, and asks. Approval is per commit
 and host-wide. Fetching and asking happen at install, never at launch: a
 scripted start must not wait on a question nobody sees.
 
-**A local role is not approved.** A directory can change one second after
-any answer, so a gate would be a promise wormhole cannot keep.
+**A recipe on this machine is approved by its text.** The workspace's own
+`wormhole.toml` sits where the box can write it, and a role kept in a
+directory can change at any time. So what is approved is the manifest as
+it reads, by digest: the first start shows what it grants and asks, and a
+manifest that changes by one byte is asked about again. Off a terminal an
+unapproved recipe is refused. `wormhole init` approves the recipe it
+writes, and the panel's preview screen is the same approval.
 
 ## 6. Boxes
 
@@ -240,11 +245,11 @@ Accepted risks, said plainly.
    it at the provider.
 4. **The host kernel.** A kernel bug reachable through an allowed syscall
    defeats the box.
-5. **The workspace's own `wormhole.toml`.** It sits in the workspace, so
-   the agent in the box can rewrite it, and a repository you clone brings
-   its own. A start reads it without asking. A changed file can add grants
-   or share your login on the next start. The banner and the preview are
-   the only signal.
+5. **The files a manifest names.** The manifest's own text is approved
+   before it runs (section 5), but the instructions, the preflight hook
+   and the rules it names are read fresh at every start, and in a
+   workspace the box can rewrite them. They run and are read inside the
+   box only, so they cannot widen what the box is handed.
 6. **What a role asks for.** Nothing bounds it. A grant is checked for
    shape only: absolute, no `..`, no symlink, no overlap with the
    workspace. A role that asks for `~` gets your home, read-write, once you

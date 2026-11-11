@@ -20,6 +20,14 @@ true.
   /some/dir` deleted that folder, and `role remove ..` deleted wormhole's
   whole settings folder with the kept secrets. It now refuses anything
   that is not a role's name, and never deletes a role you wrote by hand.
+- **A box cannot widen itself.** `wormhole.toml` sits in the workspace,
+  where the box can write it, and the next start read it without a
+  question: an agent could add a grant or ask for your login. A recipe on
+  this machine now runs only once you have approved its text. The first
+  start shows what it grants and asks; a changed manifest is asked about
+  again; off a terminal an unapproved one is refused. The same holds for
+  a role kept in a directory, and for the one line by which a workspace
+  names its role.
 - **`gc` removes nothing a running box or a running build is using.** It
   could delete the home of a running box whose folder had moved, and an
   image that was still being built. It now holds the box's or the build's

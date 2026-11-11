@@ -405,9 +405,9 @@ read and diff. The fetched commit itself goes under
 is exactly like: named by a digest, never modified, shared by every role
 pinned to it.
 
-**A launch never fetches and never asks.** If the checkout or the approval
-is missing, `wormhole box --role <name>` refuses and names the `role add`
-that fixes it. That is what lets a role from a repository be used from a
+**A launch of a pinned role never fetches and never asks.** If the
+checkout or the approval is missing, `wormhole box --role <name>` refuses
+and names the `role add` that fixes it. That is what lets a role from a repository be used from a
 script or a scheduled run: by the time anything launches, the network and
 the human decision are already behind it.
 
@@ -447,10 +447,11 @@ directory you edit stays the role: a copy would leave the name quietly
 running whatever the recipe said on the day you installed it. The name
 defaults to the directory's; `--as <name>` overrides it.
 
-Nothing is fetched and nothing is approved. There is no commit here to
-approve, and a directory can change a second after any answer, so a gate
-would be a promise wormhole cannot keep. `role add` prints the recipe
-instead, and `wormhole role show` prints it again whenever you want it.
+Nothing is fetched. `role add` prints the recipe, and `wormhole role show`
+prints it again whenever you want it. The approval comes at the first
+start: a role kept in a directory is approved by the text of its
+manifest, so the first `wormhole box --role <name>` on a terminal shows
+what it grants and asks, and asks again only when the manifest changes.
 
 Either way, the first start builds the role's image. `wormhole build
 --role alphaca` does the same thing ahead of time, if you would rather

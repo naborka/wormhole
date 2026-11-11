@@ -373,6 +373,7 @@ fn widening(data_home: &Path, record: &home::Record, here: &Path) -> bool {
     // Reachable: a role edited to drop the product this box records
     // still lists and still has a home. One unstartable box must not take
     // the list of every other one with it.
+    let approval = resolved.approval;
     let shown = match product::bound(resolved.manifest, record.agent.as_deref()) {
         Ok(shown) => shown,
         Err(why) => {
@@ -388,7 +389,16 @@ fn widening(data_home: &Path, record: &home::Record, here: &Path) -> bool {
             role.as_deref().unwrap_or(WORKSPACE_LABEL),
             image.is_dir(),
         );
-    panel::confirm(&text).unwrap_or_else(|e| fail(&e))
+    if !panel::confirm(&text).unwrap_or_else(|e| fail(&e)) {
+        return false;
+    }
+    match approval.record(data_home) {
+        Ok(()) => true,
+        Err(why) => {
+            say(&why);
+            false
+        }
+    }
 }
 
 /// One sentence on a screen of its own, for a refusal the panel has to
@@ -447,6 +457,7 @@ fn new_box_from_panel(data_home: &Path) {
         } else {
             None
         };
+        let approval = resolved.approval;
         let shown = product::bound(resolved.manifest, run.as_deref())
             .unwrap_or_else(|e| fail(&e.to_string()));
         let digest = recipe::digest(&shown.image);
@@ -461,6 +472,12 @@ fn new_box_from_panel(data_home: &Path) {
         };
         let text = wormhole_core::tui::preview(&shown, &labels[index], image.is_dir());
         if panel::confirm(&text).unwrap_or_else(|e| fail(&e)) {
+            // The preview just agreed to is the approval: the start it
+            // leads to must not ask again.
+            if let Err(why) = approval.record(data_home) {
+                say(&why);
+                continue;
+            }
             let mut argv = vec!["box".to_owned()];
             argv.extend(args);
             return session(&argv, None);

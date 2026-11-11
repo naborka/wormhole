@@ -30,7 +30,12 @@ pub(crate) fn build(args: &[String]) -> ! {
         _ => usage(&help::usage("build")),
     };
     let resolved = roles::resolve_manifest(role);
-    let image = ensure_image(&resolved.manifest, &data_home());
+    let data_home = data_home();
+    resolved
+        .approval
+        .ask(&data_home)
+        .unwrap_or_else(|e| fail(&e));
+    let image = ensure_image(&resolved.manifest, &data_home);
     println!("image ready: {}", image.display());
     std::process::exit(0);
 }
@@ -50,6 +55,10 @@ pub(crate) fn init_cmd(args: &[String]) -> ! {
     }
     std::fs::write(&path, STARTER)
         .unwrap_or_else(|e| fail(&format!("cannot write {MANIFEST}: {e}")));
+    // Whoever ran `init` asked for exactly this recipe.
+    let approval =
+        paths::recipe_approval(&data_home(), &wormhole_core::sha256_hex(STARTER.as_bytes()));
+    crate::replace_file(&approval, MANIFEST).unwrap_or_else(|e| fail(&e));
     // The starter runs shell on this machine when the image is built, so
     // its preview is printed here, not left for somebody to find.
     let preview = roles::preview_of(Path::new("."), WORKSPACE_LABEL).unwrap_or_else(|e| fail(&e));
@@ -175,7 +184,9 @@ pub(crate) fn run_box(args: &[String]) -> ! {
         manifest,
         dir: manifest_dir,
         role,
+        approval,
     } = roles::resolve_manifest(role.as_deref());
+    approval.ask(&data_home).unwrap_or_else(|e| fail(&e));
     let (role_source, role_typed) = match role {
         Some(role) => (Some(role.source), Some(role.typed)),
         None => (None, None),
