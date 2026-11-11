@@ -86,6 +86,62 @@ pub fn shown(drawn: &str) -> String {
     said.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// Every screen the stream drew, as the rows a terminal was showing each
+/// time the program left the alternate screen. Where [`shown`] gives the
+/// words, this gives the places: which row, which column, what was cut.
+pub fn screens(drawn: &str) -> Vec<Vec<String>> {
+    let mut grid: Vec<Vec<char>> = Vec::new();
+    let (mut row, mut column) = (0usize, 0usize);
+    let mut left = Vec::new();
+    let mut rest = drawn.chars().peekable();
+    while let Some(c) = rest.next() {
+        match c {
+            '\u{1b}' => {
+                if rest.next_if_eq(&'[').is_none() {
+                    continue;
+                }
+                let mut sequence = String::new();
+                for byte in rest.by_ref() {
+                    sequence.push(byte);
+                    if ('@'..='~').contains(&byte) {
+                        break;
+                    }
+                }
+                match sequence.as_str() {
+                    "?1049l" => left.push(rows_of(&std::mem::take(&mut grid))),
+                    "?1049h" | "2J" => grid.clear(),
+                    moved if moved.ends_with('H') => {
+                        let mut at = moved[..moved.len() - 1]
+                            .split(';')
+                            .map(|n| n.parse::<usize>().unwrap_or(1).saturating_sub(1));
+                        (row, column) = (at.next().unwrap_or(0), at.next().unwrap_or(0));
+                    }
+                    _ => {}
+                }
+            }
+            '\r' => column = 0,
+            '\n' => row += 1,
+            c => {
+                if grid.len() <= row {
+                    grid.resize(row + 1, Vec::new());
+                }
+                if grid[row].len() <= column {
+                    grid[row].resize(column + 1, ' ');
+                }
+                grid[row][column] = c;
+                column += 1;
+            }
+        }
+    }
+    left
+}
+
+fn rows_of(grid: &[Vec<char>]) -> Vec<String> {
+    grid.iter()
+        .map(|row| row.iter().collect::<String>().trim_end().to_owned())
+        .collect()
+}
+
 /// The size every test terminal has.
 ///
 /// Given rather than left unset: `openpty(None, ..)` makes a terminal that

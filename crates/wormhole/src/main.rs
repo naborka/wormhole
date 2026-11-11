@@ -147,13 +147,12 @@ pub(crate) fn now_unix() -> u64 {
 /// for an entry.
 const DEAD: &str = "dead";
 
-/// The control surface: bare `wormhole`. Every box this host keeps, not
-/// only the running ones. Enter joins a running box's agent or starts an
-/// idle one again, `n` starts another box here, `d` stops, `q` quits.
+/// The panel: bare `wormhole`. Leaves it to run what was picked on the
+/// terminal it gave back, and draws it again when that ends.
 fn tui() -> ! {
     // Held across the loop, so a trip through the role list or the
     // workspace picker comes back to the row it was opened from.
-    let mut panel = tui::Tui::default();
+    let mut panel = tui::Panel::default();
     let mut machine = Machine {
         data_home: data_home(),
     };
@@ -197,9 +196,10 @@ fn session(argv: &[String], cwd: Option<&Path>) {
         Err(e) => panel::pause(&format!("cannot run {line}: {e}")),
     }
 }
-/// Every kept box with the pid running it, most recently used first —
-/// which is resume order, so the list reads top-down as the boxes a bare
-/// `wormhole box` would pick — and everything the scan could not read.
+
+/// Every kept box with the pid running it, most recently used first,
+/// which is resume order: the list reads top-down as the boxes a bare
+/// `wormhole box` would pick. And everything the scan could not read.
 fn box_listings(data_home: &Path) -> Result<home::Scan, String> {
     let (live, mut problems) = live_boxes(data_home)?;
     let kept = kept_boxes(data_home)?;
@@ -210,9 +210,8 @@ fn box_listings(data_home: &Path) -> Result<home::Scan, String> {
     })
 }
 
-/// What the panel asks this host for. Every method is I/O — reading the
-/// store, walking the data home, probing the kernel — which is why the
-/// panel takes it as an interface rather than doing any of it.
+/// What the panel asks this host for. Every method is I/O: reading the
+/// store, walking the data home, probing the kernel.
 struct Machine {
     data_home: PathBuf,
 }
@@ -287,9 +286,9 @@ impl panel::Host for Machine {
     /// printed.
     ///
     /// As itself, in a child: the palette shows the command line, so
-    /// running anything other than that line would make the line a lie —
-    /// and every one of these commands already ends in `exit`, which is
-    /// not something a panel can do in the middle of its own loop.
+    /// running anything other than that line would make the line a lie,
+    /// and every one of these commands ends in `exit`, which a panel
+    /// cannot do in the middle of its own loop.
     fn run(&mut self, argv: &[String]) -> Result<String, String> {
         let me = std::env::current_exe()
             .map_err(|e| format!("cannot find this wormhole to run: {e}"))?;
@@ -324,14 +323,9 @@ fn start_in(id: &str, workspace: &Path) {
     );
 }
 
-/// `w` in the panel: which workspace to start this box in.
-///
-/// The gap this closes: a box's record has always carried every workspace
-/// it served, `ps` said `+N` about them, and nothing could name one. The
-/// answer was to quit, `cd` there and retype the id.
-///
-/// Returns to the panel on any refusal or back-out, because one box that
-/// cannot be started somewhere is no reason to lose the list.
+/// Enter on an idle box: asks which workspace to start it in, and starts
+/// it there. Returns to the panel on any refusal or back-out: one box
+/// that cannot be started somewhere is no reason to lose the list.
 fn start_somewhere(data_home: &Path, id: &str) {
     let Some(record) = panel_record(data_home, id) else {
         return;
@@ -347,9 +341,8 @@ fn start_somewhere(data_home: &Path, id: &str) {
         return;
     }
     let items: Vec<String> = choices.list.iter().map(home::Choice::line).collect();
-    let Some(at) =
-        panel::choose_at(tui::WHERE_HEADING, &items, choices.at).unwrap_or_else(|e| fail(&e))
-    else {
+    let places = tui::Picker::new(tui::WHERE_HEADING, items).starting_at(choices.at);
+    let Some(at) = panel::show(places).unwrap_or_else(|e| fail(&e)) else {
         return;
     };
     let chosen = &choices.list[at];
@@ -373,10 +366,9 @@ fn widening(data_home: &Path, record: &home::Record, here: &Path) -> bool {
             return false;
         }
     };
-    // A role edited to drop the product this box records still lists and
-    // still has a home, so this is reachable — and it is a sentence on a
-    // screen, never the end of the panel. One unstartable box must not
-    // take the list of every other one with it.
+    // Reachable: a role edited to drop the product this box records
+    // still lists and still has a home. One unstartable box must not take
+    // the list of every other one with it.
     let shown = match product::bound(resolved.manifest, record.agent.as_deref()) {
         Ok(shown) => shown,
         Err(why) => {
@@ -399,11 +391,11 @@ fn widening(data_home: &Path, record: &home::Record, here: &Path) -> bool {
 /// hand back rather than print: it owns the terminal, and anything
 /// written to it draws over the box list.
 fn say(what: &str) {
-    panel::message(what).unwrap_or_else(|e| fail(&e));
+    panel::show(tui::Reader::message(what)).unwrap_or_else(|e| fail(&e));
 }
 
-/// `n` in the panel: pick what the new box starts from — the workspace's
-/// own manifest or an installed role — see everything it will share, then
+/// `n` in the panel: pick what the new box starts from, the workspace's
+/// own manifest or an installed role, see everything it will share, then
 /// start it. Backing out at any screen returns to the panel.
 fn new_box_from_panel(data_home: &Path) {
     let workspace_manifest = PathBuf::from(MANIFEST).is_file();
@@ -425,15 +417,14 @@ fn new_box_from_panel(data_home: &Path) {
     };
     let labels: Vec<String> = sources.iter().map(label).collect();
     loop {
-        let Some(index) = panel::choose(&labels).unwrap_or_else(|e| fail(&e)) else {
+        let recipes = tui::Picker::new(tui::NEW_HEADING, labels.clone());
+        let Some(index) = panel::show(recipes).unwrap_or_else(|e| fail(&e)) else {
             return;
         };
         let role = sources[index].as_deref();
-        // A role the panel can list is not a role it can always start —
-        // one pinned to a commit this host has not fetched is listed,
-        // startable by name, and needs `wormhole role add` first. Shown on
-        // a screen and returned from, because taking the whole panel down
-        // over one unready row would lose every other one with it.
+        // A role the panel can list is not a role it can always start:
+        // one pinned to a commit this host has not fetched needs
+        // `wormhole role add` first. Said on a screen and returned from.
         let resolved = match roles::try_resolve_manifest(role) {
             Ok(resolved) => resolved,
             Err(why) => {
@@ -461,7 +452,7 @@ fn new_box_from_panel(data_home: &Path) {
         // an idle box is resumed with Enter on its own row, where you can
         // see which one you are getting.
         let form = tui::Form::new(role, run.as_deref());
-        let Some(args) = panel::fill(form).unwrap_or_else(|e| fail(&e)) else {
+        let Some(args) = panel::show(form).unwrap_or_else(|e| fail(&e)) else {
             continue;
         };
         let text = wormhole_core::tui::preview(&shown, &labels[index], image.is_dir());
@@ -538,7 +529,7 @@ mod tests {
     #[test]
     fn every_command_the_dispatch_answers_is_in_the_palette() {
         use wormhole_core::home;
-        use wormhole_core::tui::{Press, Tui, Viewport};
+        use wormhole_core::tui::{Panel, Press, Seen};
 
         let record = |id: &str| {
             let toml =
@@ -549,7 +540,7 @@ mod tests {
         // offered in that state, so what the palette reaches is the union
         // of both — and offering `stop` on an idle box would be offering
         // a key that does nothing.
-        let mut panel = Tui::default();
+        let mut panel = Panel::default();
         panel.refresh(home::Scan {
             boxes: vec![
                 home::Listing {
@@ -569,7 +560,7 @@ mod tests {
                 offered.push_str(&entry.command);
                 offered.push('\n');
             }
-            panel.update(Press::Typed('j'), Viewport::FALLBACK);
+            panel.update(Press::Typed('j'), Seen::default());
         }
 
         for (name, _) in COMMANDS {

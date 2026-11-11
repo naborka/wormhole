@@ -1,10 +1,9 @@
-//! Terminal shell around the pure TUI: raw mode, key decoding, drawing.
-//!
-//! Every decision — what a key means, what is on the screen, how much of
-//! it fits the terminal — lives in `wormhole_core::tui`. This file turns
-//! a `Screen` into cells and reads keys back, and decides nothing: the
-//! widths, the window, the cuts and the words all arrive made.
+//! The terminal side of the screens `wormhole_core::tui` decides: raw
+//! mode, keys in, and where each part of a view lands. ratatui lays out;
+//! written here is what it does not do: which columns go on a narrow
+//! terminal, cutting a cell with a mark, packing the hints into lines.
 
+use std::borrow::Cow;
 use std::io::{Stdout, stdout};
 use std::path::Path;
 use std::sync::OnceLock;
@@ -17,11 +16,13 @@ use ratatui::backend::CrosstermBackend;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Paragraph, Row as Cells, Table, TableState};
-use ratatui::{Terminal, TerminalOptions};
+use ratatui::widgets::{HighlightSpacing, Paragraph, Row as Cells, Table, TableState, Wrap};
+use ratatui::{Frame, Terminal, TerminalOptions, Viewport};
 use wormhole_core::home::Scan;
+use wormhole_core::table::display_width;
 use wormhole_core::tui::{
-    self, Act, Action, Hint, Key, Level, Page, Press, Screen, Tone, Tui, Viewport,
+    self, Act, Action, Ask, Column, Fit, Hint, Keeps, Level, ListView, Panel, Picker, Press,
+    Reader, Row, Screen, Seen, Step, Tab, Tone, View,
 };
 
 /// What the user chose in the panel. The terminal is already restored
@@ -37,18 +38,14 @@ pub enum Pick {
     Quit,
 }
 
-/// Everything the panel needs from the host it is running on.
-///
-/// One interface rather than a closure per verb: the panel gained four
-/// tabs and the argument list was becoming the interface without being
-/// written down as one. Every method here is I/O, which is why none of
-/// it is in `wormhole-core`.
+/// Everything the panel needs from the host it is running on. Every
+/// method is I/O, which is why none of it is in `wormhole-core`.
 pub trait Host {
     /// Every box this host keeps, and what the scan could not read.
     fn boxes(&mut self) -> Scan;
-    /// The rows of a tab, gathered when it is opened. `widened` is the
-    /// store tab's view state, which only matters to what is gathered.
-    fn gather(&mut self, tab: tui::Tab, widened: bool) -> tui::Sheet;
+    /// The rows of a tab that is not the box list. `widened` is the store
+    /// tab's view state.
+    fn gather(&mut self, tab: Tab, widened: bool) -> tui::Sheet;
     /// Something done without leaving the screen, reported back.
     fn act(&mut self, what: &Act) -> Result<(), String>;
     /// The whole recipe a role would run, or why it cannot be read.
@@ -60,46 +57,64 @@ pub trait Host {
     fn run(&mut self, argv: &[String]) -> Result<String, String>;
 }
 
-pub fn run(tui: &mut Tui, host: &mut dyn Host) -> Result<Pick, String> {
+pub fn run(panel: &mut Panel, host: &mut dyn Host) -> Result<Pick, String> {
     let mut raw = Raw::enter()?;
-    let scan = host.boxes();
-    tui.refresh(scan);
+    panel.refresh(host.boxes());
     loop {
-        let viewport = raw.viewport();
-        let screen = tui.screen(viewport, crate::now_unix(), &|path: &Path| path.is_dir());
-        raw.draw(&screen)?;
-        // A key, or a second's timeout — only the timeout rescans, and
-        // only the box list: a cursor move cannot have changed what is
-        // running, and walking the store or probing the host once a
-        // second would be its own defect.
-        if !event::poll(Duration::from_secs(1)).map_err(|e| format!("cannot poll keys: {e}"))? {
-            let scan = host.boxes();
-            tui.refresh(scan);
-            continue;
-        }
-        let press = match next_input()? {
-            // The draw at the top of the loop is the redraw, and ratatui
-            // has resized its own buffers by then. Without this the panel
-            // kept whatever the old geometry left on the screen until
-            // something else changed the text.
-            Input::Resized | Input::Ignored => continue,
-            Input::Press(press) => press,
+        let mut live = Live {
+            panel: &mut *panel,
+            host: &mut *host,
         };
-        let action = tui.update(press, viewport);
-        if let Some(pick) = perform(&mut raw, tui, host, action)? {
+        let action = drive(&mut raw, &mut live)?;
+        if let Some(pick) = perform(&mut raw, panel, host, action)? {
             return Ok(pick);
         }
     }
 }
 
-/// Does one thing the screen asked for, or says which way to leave.
-///
-/// One body, because a palette entry is the same act a key is: the list
-/// of commands would otherwise be a second, drifting way to do what the
-/// keys already do.
+/// The panel as a screen: the box list is scanned again every second a
+/// key does not come. Only the box list: walking the store or probing the
+/// host that often would be its own defect.
+struct Live<'a> {
+    panel: &'a mut Panel,
+    host: &'a mut dyn Host,
+}
+
+impl Screen for Live<'_> {
+    type Done = Action;
+
+    fn view(&self) -> View<'_> {
+        let exists = |path: &Path| path.is_dir();
+        View::List(self.panel.view(crate::now_unix(), &exists))
+    }
+
+    fn update(&mut self, press: Press, seen: Seen) -> Step<Action> {
+        match self.panel.update(press, seen) {
+            Action::Redraw => Step::Stay,
+            action => Step::Done(action),
+        }
+    }
+
+    fn idle(&mut self) {
+        self.panel.refresh(self.host.boxes());
+    }
+}
+
+/// A tab's rows, read again: the box list by a scan, the rest by the host.
+fn gather(panel: &mut Panel, host: &mut dyn Host, tab: Tab) {
+    match tab {
+        Tab::Boxes => panel.refresh(host.boxes()),
+        Tab::Roles | Tab::Store | Tab::Secrets | Tab::Doctor => {
+            panel.show(tab, host.gather(tab, panel.widened()));
+        }
+    }
+}
+
+/// Does one thing the panel asked for, or says which way to leave. One
+/// body for a key and a palette entry, so the two cannot differ.
 fn perform(
     raw: &mut Raw,
-    tui: &mut Tui,
+    panel: &mut Panel,
     host: &mut dyn Host,
     action: Action,
 ) -> Result<Option<Pick>, String> {
@@ -108,213 +123,94 @@ fn perform(
         Action::Attach(id) => return Ok(Some(Pick::Attach(id))),
         Action::Workspaces(id) => return Ok(Some(Pick::Workspaces(id))),
         Action::New => return Ok(Some(Pick::New)),
-        // The panel owns this terminal, so an act that failed has
-        // nowhere else to be said. Handed back to the TUI rather than
-        // swallowed, or an act that could not happen looks exactly
-        // like one that did.
+        Action::Quit => return Ok(Some(Pick::Quit)),
         Action::Ask(what) => {
-            let next = tui.put(what);
-            return perform(raw, tui, host, next);
+            let next = panel.put(what);
+            return perform(raw, panel, host, next);
+        }
+        Action::Goto(tab) => {
+            let next = panel.goto(tab);
+            return perform(raw, panel, host, next);
         }
         Action::Do(what) => {
             let outcome = host.act(&what);
-            let scan = host.boxes();
-            tui.refresh(scan);
-            // An act on another tab changed what that tab shows, so
-            // its rows are gathered again rather than left stale.
-            if tui.tab() != tui::Tab::Boxes {
-                let sheet = host.gather(tui.tab(), tui.widened());
-                tui.show(tui.tab(), sheet);
+            panel.refresh(host.boxes());
+            if panel.tab() != Tab::Boxes {
+                gather(panel, host, panel.tab());
             }
-            tui.acted(&what, outcome);
+            panel.acted(&what, outcome);
         }
-        // Drawn on the terminal this loop already holds, rather than
-        // on one of its own: leaving the alternate screen and coming
-        // straight back flashes the shell in between.
-        Action::Read(text) => read_on(raw, &text, tui::Reading::Message).map(|_| ())?,
-        Action::Gather(tab) => {
-            let sheet = host.gather(tab, tui.widened());
-            tui.show(tab, sheet);
-        }
-        // The recipe a role would run, on the same screen `role
-        // show` prints and the approval screen draws.
-        Action::Show(name) => {
-            let text = host.recipe(&name).unwrap_or_else(|why| why);
-            read_on(raw, &text, tui::Reading::Message)?;
-        }
+        Action::Gather(tab) => gather(panel, host, tab),
+        Action::Read(text) => read(raw, text)?,
+        Action::Show(name) => read(raw, host.recipe(&name).unwrap_or_else(|why| why))?,
+        Action::Run(argv) => read(raw, host.run(&argv).unwrap_or_else(|why| why))?,
         Action::Install => {
-            let mut asking = tui::Ask::new("install the role in which directory?");
-            while let Some(reference) = ask_on(raw, &mut asking)? {
+            let mut asking = Ask::role();
+            while let Some(reference) = drive(raw, &mut asking)? {
                 match host.install(&reference) {
                     Err(why) => asking.refuse(why),
                     Ok(()) => {
-                        let sheet = host.gather(tui::Tab::Roles, tui.widened());
-                        tui.show(tui::Tab::Roles, sheet);
+                        gather(panel, host, Tab::Roles);
                         break;
                     }
                 }
             }
         }
         Action::Keep => {
-            let mut asking = tui::Ask::new("keep a value for which variable?");
-            let Some(name) = ask_on(raw, &mut asking)? else {
+            let Some(name) = drive(raw, &mut Ask::secret())? else {
                 return Ok(None);
             };
-            let mut value = tui::Ask::new(format!("{name}, kept for every box:")).masked();
-            if let Some(value) = ask_on(raw, &mut value)? {
+            if let Some(value) = drive(raw, &mut Ask::secret_value(&name))? {
                 let what = Act::Keep(name, value);
                 let outcome = host.act(&what);
-                let sheet = host.gather(tui::Tab::Secrets, tui.widened());
-                tui.show(tui::Tab::Secrets, sheet);
-                tui.acted(&what, outcome);
+                gather(panel, host, Tab::Secrets);
+                panel.acted(&what, outcome);
             }
         }
         Action::Name(id) => {
-            let mut ask = tui::Ask::new(format!("name box {id}:"));
-            let outcome = loop {
-                let Some(name) = ask_on(raw, &mut ask)? else {
-                    break None;
-                };
+            let mut asking = Ask::alias(&id);
+            while let Some(name) = drive(raw, &mut asking)? {
                 let what = Act::Rename(id.clone(), name);
                 match host.act(&what) {
-                    // Kept on the screen with the reason, because a
-                    // name refused for one character is not a reason
-                    // to type the whole thing again.
-                    Err(why) => ask.refuse(why),
-                    Ok(()) => break Some(what),
+                    Err(why) => asking.refuse(why),
+                    Ok(()) => {
+                        panel.refresh(host.boxes());
+                        panel.acted(&what, Ok(()));
+                        break;
+                    }
                 }
-            };
-            let scan = host.boxes();
-            tui.refresh(scan);
-            if let Some(what) = outcome {
-                tui.acted(&what, Ok(()));
             }
         }
-        Action::Quit => return Ok(Some(Pick::Quit)),
-        Action::Goto(tab) => {
-            let next = tui.goto(tab);
-            return perform(raw, tui, host, next);
-        }
-        // Run as itself, captured, and read. What the palette shows is
-        // the line, so running anything else would make the line a lie.
-        Action::Run(argv) => {
-            let text = host.run(&argv).unwrap_or_else(|why| why);
-            read_on(raw, &text, tui::Reading::Message)?;
-        }
         Action::Commands(entries) => {
-            let width = usize::from(raw.viewport().width);
-            let items: Vec<String> = entries.iter().map(|entry| entry.line(width)).collect();
-            let mut picker = tui::Picker::with_heading(tui::COMMANDS_HEADING, items);
-            if let Some(at) = choose_on(raw, &mut picker)? {
-                // The same body a key goes through, so a command run
-                // from the list and the key that runs it cannot differ.
-                return perform(raw, tui, host, entries[at].action.clone());
+            if let Some(at) = drive(raw, &mut Picker::commands(&entries))? {
+                return perform(raw, panel, host, entries[at].action.clone());
             }
         }
     }
     Ok(None)
 }
 
+/// Runs one screen on this terminal until it is over.
+pub fn show<S: Screen>(mut screen: S) -> Result<S::Done, String> {
+    let mut raw = Raw::enter()?;
+    drive(&mut raw, &mut screen)
+}
+
 /// Shows a list until the user picks an item or backs out.
-pub fn choose(items: &[String]) -> Result<Option<usize>, String> {
-    choose_from("start a new box from:", items)
-}
-
-/// Same list, with a heading that says what is being picked.
 pub fn choose_from(heading: &'static str, items: &[String]) -> Result<Option<usize>, String> {
-    choose_at(heading, items, 0)
+    show(Picker::new(heading, items.to_vec()))
 }
 
-/// The same list, with the cursor already on the item a caller that
-/// asked nobody would have taken — so agreeing with the screen costs one
-/// key rather than a search down the list.
-pub fn choose_at(
-    heading: &'static str,
-    items: &[String],
-    at: usize,
-) -> Result<Option<usize>, String> {
-    let mut picker = tui::Picker::with_heading(heading, items.to_vec()).starting_at(at);
-    let mut raw = Raw::enter()?;
-    choose_on(&mut raw, &mut picker)
-}
-
-/// Shows what a start can be told, and returns the arguments it became.
-pub fn fill(mut form: tui::Form) -> Result<Option<Vec<String>>, String> {
-    let mut raw = Raw::enter()?;
-    loop {
-        let screen = form.screen(raw.viewport());
-        raw.draw(&screen)?;
-        let Input::Press(press) = next_input()? else {
-            continue;
-        };
-        match form.update(press, raw.viewport()) {
-            tui::FormAction::Redraw => {}
-            tui::FormAction::Start(argv) => return Ok(Some(argv)),
-            tui::FormAction::Back => return Ok(None),
-            tui::FormAction::Keys => {
-                read_on(
-                    &mut raw,
-                    &tui::keys_page(tui::on::FORM),
-                    tui::Reading::Message,
-                )?;
-            }
-        }
-    }
-}
-
-/// The loops behind the screens above, on a terminal somebody else is
-/// holding. Every screen the panel opens over itself goes through these,
-/// so a nested screen never re-enters the alternate screen — which
-/// flashes the shell on the way in and on the way out.
-fn choose_on(raw: &mut Raw, picker: &mut tui::Picker) -> Result<Option<usize>, String> {
-    loop {
-        let screen = picker.screen(raw.viewport());
-        raw.draw(&screen)?;
-        let Input::Press(press) = next_input()? else {
-            continue;
-        };
-        match picker.update(press, raw.viewport()) {
-            tui::PickAction::Redraw => {}
-            tui::PickAction::Chosen(index) => return Ok(Some(index)),
-            tui::PickAction::Back => return Ok(None),
-            tui::PickAction::Keys => {
-                read_on(raw, &tui::keys_page(tui::on::PICK), tui::Reading::Message)?;
-            }
-        }
-    }
-}
-
-fn ask_on(raw: &mut Raw, asking: &mut tui::Ask) -> Result<Option<String>, String> {
-    loop {
-        let screen = asking.screen(raw.viewport());
-        raw.draw(&screen)?;
-        let Input::Press(press) = next_input()? else {
-            continue;
-        };
-        match asking.update(press) {
-            tui::AskAction::Redraw => {}
-            tui::AskAction::Given(value) => return Ok(Some(value)),
-            tui::AskAction::Back => return Ok(None),
-        }
-    }
-}
-
-/// Shows a block of text until the user confirms (enter) or backs out
-/// (q), scrolling it with the same keys the lists use.
-///
-/// Scrolling is the point rather than a comfort: the permission preview
-/// runs past forty lines, and before this the end of it — the `[image]
-/// build` lines, which are the part that executes — was drawn below the
-/// bottom of the terminal and could not be reached.
+/// Shows a block of text until the user agrees to it or backs out.
 pub fn confirm(text: &str) -> Result<bool, String> {
-    read(text, tui::Reading::Confirm)
+    show(Reader::confirm(text))
 }
 
 /// A line under whatever the terminal already shows, and a wait for any
-/// key — for a session that ended badly, whose words would otherwise be
-/// covered by the panel the moment it came back. No alternate screen, so
-/// nothing is hidden. Errors on the way are said and swallowed: there is
-/// no better place for them than this terminal.
+/// key: for a session that ended badly, whose words the panel would
+/// cover the moment it came back. No alternate screen, so nothing is
+/// hidden. Errors on the way are said and swallowed: there is no better
+/// place for them than this terminal.
 pub fn pause(text: &str) {
     use std::io::Write as _;
     let mut out = stdout();
@@ -324,100 +220,71 @@ pub fn pause(text: &str) {
         eprintln!("cannot wait for a key: {e}");
         return;
     }
-    loop {
-        match next_input() {
-            Ok(Input::Press(_)) | Err(_) => break,
-            Ok(Input::Resized | Input::Ignored) => {}
-        }
-    }
+    while let Ok(None) = next_press() {}
     let _ = terminal::disable_raw_mode();
 }
 
-/// The same screen, for something there is nothing to agree to — a
-/// refusal the panel has to hand back rather than print, because it owns
-/// the terminal and anything written there draws over the box list.
-///
-/// Offers no `enter`: a key on the screen that does nothing is a screen
-/// that lies about what can be done on it.
-pub fn message(text: &str) -> Result<(), String> {
-    read(text, tui::Reading::Message).map(|_| ())
-}
-
-fn read(text: &str, reading: tui::Reading) -> Result<bool, String> {
-    let mut raw = Raw::enter()?;
-    read_on(&mut raw, text, reading)
-}
-
-fn read_on(raw: &mut Raw, text: &str, reading: tui::Reading) -> Result<bool, String> {
-    let kind = reading.keys();
-    let mut at = 0usize;
+/// The one loop every screen runs in, on a terminal somebody else holds:
+/// a screen opened over another never enters the alternate screen again,
+/// which would flash the shell on the way in and out.
+fn drive<S: Screen>(raw: &mut Raw, screen: &mut S) -> Result<S::Done, String> {
     loop {
-        let viewport = raw.viewport();
-        let page = tui::page(text, viewport, at, reading);
-        raw.read(&page)?;
-        let Input::Press(press) = next_input()? else {
+        let seen = raw.draw(&screen.view())?;
+        if !event::poll(Duration::from_secs(1)).map_err(|e| format!("cannot poll keys: {e}"))? {
+            screen.idle();
+            continue;
+        }
+        // Anything that is not a press, a resize among them, is answered
+        // by the draw at the top of the loop.
+        let Some(press) = next_press()? else {
             continue;
         };
-        match tui::command(press, kind) {
-            Some(Key::Enter) if reading == tui::Reading::Confirm => return Ok(true),
-            Some(Key::Quit) => return Ok(false),
-            // The keys of this screen, then back to what was being read.
-            Some(Key::Help) => {
-                read_on(raw, &tui::keys_page(kind), tui::Reading::Message)?;
-            }
-            _ => at = tui::scroll_to(text, viewport, at, press),
+        match screen.update(press, seen) {
+            Step::Stay => {}
+            Step::Read(text) => read(raw, text)?,
+            Step::Done(done) => return Ok(done),
         }
     }
 }
 
-/// What came back from the terminal, once the things only a terminal can
-/// say are separated from what the screens decide about.
-enum Input {
-    Press(Press),
-    Resized,
-    Ignored,
+/// A text with nothing to agree to, over whatever screen is up.
+fn read(raw: &mut Raw, text: String) -> Result<(), String> {
+    drive(raw, &mut Reader::message(text)).map(drop)
 }
 
-/// The next event, reported rather than interpreted: the screen says
-/// whether a letter is a key or a character in a filter.
-fn next_input() -> Result<Input, String> {
-    let happening = event::read().map_err(|e| format!("cannot read keys: {e}"))?;
-    let key = match happening {
-        Event::Resize(_, _) => return Ok(Input::Resized),
-        Event::Key(key) => key,
-        _ => return Ok(Input::Ignored),
+/// The next event when it is a press, reported and not interpreted: the
+/// screen says whether a letter is a key or a character in a filter.
+fn next_press() -> Result<Option<Press>, String> {
+    let Event::Key(key) = event::read().map_err(|e| format!("cannot read keys: {e}"))? else {
+        return Ok(None);
     };
     if key.kind == KeyEventKind::Release {
-        return Ok(Input::Ignored);
+        return Ok(None);
     }
     // A chord is not the letter under it: Ctrl-D must not be `d`, which
     // stops a box. Ctrl-C leaves whatever is up, as escape does.
     let chord = key
         .modifiers
         .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
-    Ok(match key.code {
-        KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-            Input::Press(Press::Escape)
-        }
-        KeyCode::Char(_) if chord => Input::Ignored,
-        KeyCode::Up => Input::Press(Press::Up),
-        KeyCode::Down => Input::Press(Press::Down),
-        KeyCode::Home => Input::Press(Press::Home),
-        KeyCode::End => Input::Press(Press::End),
-        KeyCode::PageUp => Input::Press(Press::PageUp),
-        KeyCode::PageDown => Input::Press(Press::PageDown),
-        KeyCode::Enter => Input::Press(Press::Enter),
-        KeyCode::Esc => Input::Press(Press::Escape),
-        KeyCode::Backspace => Input::Press(Press::Backspace),
-        KeyCode::Tab => Input::Press(Press::Tab),
-        KeyCode::Char(typed) => Input::Press(Press::Typed(typed)),
-        _ => Input::Ignored,
-    })
+    Ok(Some(match key.code {
+        KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => Press::Escape,
+        KeyCode::Char(_) if chord => return Ok(None),
+        KeyCode::Up => Press::Up,
+        KeyCode::Down => Press::Down,
+        KeyCode::Home => Press::Home,
+        KeyCode::End => Press::End,
+        KeyCode::PageUp => Press::PageUp,
+        KeyCode::PageDown => Press::PageDown,
+        KeyCode::Enter => Press::Enter,
+        KeyCode::Esc => Press::Escape,
+        KeyCode::Backspace => Press::Backspace,
+        KeyCode::Tab => Press::Tab,
+        KeyCode::Char(typed) => Press::Typed(typed),
+        _ => return Ok(None),
+    }))
 }
 
-/// Raw mode, the alternate screen and the drawing surface, undone on drop
-/// — also when a screen dies on an error, so the shell is never left with
-/// a broken terminal.
+/// Raw mode, the alternate screen and the drawing surface.
 struct Raw {
     terminal: Terminal<CrosstermBackend<Stdout>>,
     _restore: Restore,
@@ -433,6 +300,11 @@ impl Drop for Restore {
     }
 }
 
+/// What a terminal that cannot say how big it is is drawn as. A pty
+/// opened without a size reports zero by zero, and a surface of nothing
+/// draws nothing.
+const UNMEASURED: Rect = Rect::new(0, 0, 80, 24);
+
 impl Raw {
     fn enter() -> Result<Self, String> {
         terminal::enable_raw_mode().map_err(|e| format!("cannot enter raw mode: {e}"))?;
@@ -440,28 +312,18 @@ impl Raw {
         execute!(stdout(), EnterAlternateScreen, cursor::Hide)
             .map_err(|e| format!("cannot enter the alternate screen: {e}"))?;
         let backend = CrosstermBackend::new(stdout());
-        // A pty opened without a window size reports zero by zero, and a
-        // drawing surface of nothing draws nothing — a blank panel, for
-        // as long as it is up. So a terminal that cannot say how big it
-        // is is drawn at the fallback size instead: fixed, because a
-        // backend that cannot measure itself cannot be resized against
-        // either.
-        let measured = terminal::size()
-            .ok()
-            .filter(|(width, height)| *width > 0 && *height > 0);
-        let terminal = match measured {
-            Some(_) => Terminal::new(backend),
-            None => Terminal::with_options(
+        let measured = terminal::size().is_ok_and(|(width, height)| width > 0 && height > 0);
+        let terminal = if measured {
+            Terminal::new(backend)
+        } else {
+            // Fixed: a backend that cannot measure itself cannot be
+            // resized against either.
+            Terminal::with_options(
                 backend,
                 TerminalOptions {
-                    viewport: ratatui::Viewport::Fixed(Rect::new(
-                        0,
-                        0,
-                        Viewport::FALLBACK.width,
-                        Viewport::FALLBACK.height,
-                    )),
+                    viewport: Viewport::Fixed(UNMEASURED),
                 },
-            ),
+            )
         }
         .map_err(|e| format!("cannot take the terminal: {e}"))?;
         Ok(Raw {
@@ -470,57 +332,36 @@ impl Raw {
         })
     }
 
-    /// How big this terminal is, or what a terminal that cannot be
-    /// measured is taken to be — a size of zero draws nothing at all,
-    /// which is what a pty opened without one reports.
-    fn viewport(&self) -> Viewport {
+    fn draw(&mut self, view: &View) -> Result<Seen, String> {
+        let mut seen = Seen::default();
         self.terminal
-            .size()
-            .map_or(Viewport::FALLBACK, |size| Viewport {
-                width: size.width,
-                height: size.height,
+            .draw(|frame| {
+                seen = match view {
+                    View::List(list) => draw_list(frame, list),
+                    View::Text { text, at, hints } => draw_text(frame, text, *at, hints),
+                }
             })
-            .or_fallback()
-    }
-
-    fn draw(&mut self, screen: &Screen) -> Result<(), String> {
-        self.terminal
-            .draw(|frame| render(frame, screen))
-            .map(|_| ())
-            .map_err(|e| format!("cannot draw: {e}"))
-    }
-
-    fn read(&mut self, page: &Page) -> Result<(), String> {
-        self.terminal
-            .draw(|frame| render_page(frame, page))
-            .map(|_| ())
-            .map_err(|e| format!("cannot draw: {e}"))
+            .map_err(|e| format!("cannot draw: {e}"))?;
+        Ok(seen)
     }
 }
 
-/// Whether this terminal is to be coloured at all.
-///
-/// `NO_COLOR` is the convention, and a tool whose output people pipe and
-/// paste has no business ignoring it. Emphasis survives without colour:
-/// every tone is also said in words.
+/// Whether this terminal is to be coloured at all: `NO_COLOR` is the
+/// convention. Emphasis survives without colour, because every tone is
+/// also said in words.
 fn coloured() -> bool {
     static COLOURED: OnceLock<bool> = OnceLock::new();
     *COLOURED.get_or_init(|| std::env::var_os("NO_COLOR").is_none_or(|set| set.is_empty()))
 }
 
 fn tone(tone: Tone) -> Style {
-    if !coloured() {
-        return match tone {
-            Tone::Dim => Style::new().add_modifier(Modifier::DIM),
-            Tone::Bad => Style::new().add_modifier(Modifier::BOLD),
-            _ => Style::new(),
-        };
-    }
-    match tone {
-        Tone::Plain => Style::new(),
-        Tone::Dim => Style::new().fg(Color::DarkGray),
-        Tone::Good => Style::new().fg(Color::Green),
-        Tone::Bad => Style::new().fg(Color::Red),
+    match (coloured(), tone) {
+        (_, Tone::Plain) | (false, Tone::Good) => Style::new(),
+        (true, Tone::Dim) => Style::new().fg(Color::DarkGray),
+        (true, Tone::Good) => Style::new().fg(Color::Green),
+        (true, Tone::Bad) => Style::new().fg(Color::Red),
+        (false, Tone::Dim) => Style::new().add_modifier(Modifier::DIM),
+        (false, Tone::Bad) => bold(),
     }
 }
 
@@ -528,186 +369,330 @@ fn level(level: Level) -> Style {
     match level {
         Level::Info => tone(Tone::Good),
         Level::Refusal => tone(Tone::Bad),
-        Level::Question => Style::new().add_modifier(Modifier::BOLD),
+        Level::Question => bold(),
     }
 }
 
-fn lines(count: usize) -> u16 {
+fn bold() -> Style {
+    Style::new().add_modifier(Modifier::BOLD)
+}
+
+/// The cursor's mark, in a column of its own on every list.
+const MARK: &str = "> ";
+
+/// The space between two columns, and between two hints.
+const GAP: usize = 2;
+
+/// The mark a cut text carries where the rest of it was.
+const CUT: char = '…';
+
+/// How many lines of a list are kept for it before what is said under
+/// it gets any: the list is what the screen is for.
+const LIST_FLOOR: usize = 4;
+
+/// Narrower than this, a column that was cut says nothing worth a column.
+const FLEX_MIN: usize = 12;
+
+/// How many lines the hints take before their words go and the keycaps
+/// stay alone.
+const HINT_LINES: usize = 2;
+
+fn short(count: usize) -> u16 {
     u16::try_from(count).unwrap_or(u16::MAX)
 }
 
-/// Draws a screen, in the order and at the sizes it already decided.
-fn render(frame: &mut ratatui::Frame, screen: &Screen) {
-    let table = if screen.rows.is_empty() {
-        u16::from(screen.empty.is_some())
-    } else {
-        u16::from(screen.has_header()) + lines(screen.rows.len())
-    };
-    let note = screen
-        .note
+/// `area` with up to `lines` rows taken off its top: what was taken, then
+/// what is left.
+fn top(area: Rect, lines: usize) -> [Rect; 2] {
+    Layout::vertical([Constraint::Length(short(lines)), Constraint::Min(0)]).areas(area)
+}
+
+/// The same off its bottom: what is left, then what was taken.
+fn bottom(area: Rect, lines: usize) -> [Rect; 2] {
+    Layout::vertical([Constraint::Min(0), Constraint::Length(short(lines))]).areas(area)
+}
+
+/// Draws a list. On a terminal too short for all of it the parts give
+/// way in this order: the lines under the table, the table down to its
+/// floor, the note, the heading, and the hints last.
+fn draw_list(frame: &mut Frame, list: &ListView) -> Seen {
+    let width = usize::from(frame.area().width);
+    let hints = footer(&list.hints, None, width);
+    let note = list.note.as_ref().map(|note| {
+        Paragraph::new(note.text.as_str())
+            .style(level(note.level))
+            .wrap(Wrap { trim: true })
+    });
+    let note_lines = note
         .as_ref()
-        .map_or(0, |note| lines(note.lines.len()));
-    // The hints and the note sit at the bottom, so a list that grows and
-    // shrinks never moves them.
-    let [
-        heading,
-        rows,
-        scroll,
-        summary,
-        detail,
-        notices,
-        _gap,
-        said,
-        hints,
-    ] = Layout::vertical([
-        Constraint::Length(u16::from(screen.heading.is_some()) * 2),
-        Constraint::Length(table),
-        Constraint::Length(u16::from(screen.scroll.is_some())),
-        Constraint::Length(u16::from(screen.summary.is_some())),
-        Constraint::Length(lines(screen.detail.len())),
-        Constraint::Length(lines(screen.notices.len())),
-        Constraint::Min(0),
-        Constraint::Length(note),
-        Constraint::Length(lines(screen.hints.len())),
-    ])
-    .areas(frame.area());
+        .map_or(0, |note| note.line_count(short(width)));
+    let [area, hint_area] = bottom(frame.area(), hints.len());
+    let [heading_area, area] = top(area, 2);
+    let [area, note_area] = bottom(area, note_lines);
 
-    if let Some(title) = &screen.heading {
-        frame.render_widget(
-            Paragraph::new(title.as_str()).style(Style::new().add_modifier(Modifier::BOLD)),
-            heading,
-        );
-    }
-    if let Some(nothing) = &screen.empty {
-        frame.render_widget(
-            Paragraph::new(nothing.as_str()).style(tone(Tone::Dim)),
-            rows,
-        );
+    let columns = fit(&list.columns, &list.rows, width.saturating_sub(MARK.len()));
+    let titled = columns.iter().any(|one| !one.column.title.is_empty());
+    let table_lines = match list.rows.len() {
+        0 => 1,
+        some => some + usize::from(titled),
+    };
+    let under = under(list, width);
+    let room = usize::from(area.height);
+    let under_lines = under
+        .len()
+        .min(room.saturating_sub(table_lines.min(LIST_FLOOR)));
+    let [table_area, area] = top(area, table_lines.min(room - under_lines));
+    let [under_area, _] = top(area, under_lines);
+
+    let heading = Paragraph::new(cut(&list.heading, width, Keeps::Start)).style(bold());
+    frame.render_widget(heading, heading_area);
+    let page = if list.rows.is_empty() {
+        let nothing = Paragraph::new(cut(&list.empty, width, Keeps::Start));
+        frame.render_widget(nothing.style(tone(Tone::Dim)), table_area);
+        1
     } else {
-        render_table(frame, screen, rows);
+        draw_table(frame, table_area, list, &columns)
+    };
+    frame.render_widget(Paragraph::new(under), under_area);
+    if let Some(note) = note {
+        frame.render_widget(note, note_area);
     }
-    if let Some(more) = &screen.scroll {
-        frame.render_widget(Paragraph::new(more.label()).style(tone(Tone::Dim)), scroll);
-    }
-    if let Some(said) = &screen.summary {
-        frame.render_widget(Paragraph::new(said.clone()), summary);
-    }
-    frame.render_widget(
-        Paragraph::new(
-            screen
-                .detail
-                .iter()
-                .map(|field| Line::styled(field.text.clone(), tone(field.tone)))
-                .collect::<Vec<_>>(),
-        ),
-        detail,
-    );
-    frame.render_widget(
-        Paragraph::new(
-            screen
-                .notices
-                .iter()
-                .map(|notice| Line::styled(notice.clone(), tone(Tone::Bad)))
-                .collect::<Vec<_>>(),
-        ),
-        notices,
-    );
-    if let Some(note) = &screen.note {
-        frame.render_widget(
-            Paragraph::new(
-                note.lines
-                    .iter()
-                    .map(|line| Line::styled(line.clone(), level(note.level)))
-                    .collect::<Vec<_>>(),
-            ),
-            said,
-        );
-    }
-    frame.render_widget(Paragraph::new(hint_lines(&screen.hints, None)), hints);
+    frame.render_widget(Paragraph::new(hints), hint_area);
+    Seen { page, last: 0 }
 }
 
-fn render_table(frame: &mut ratatui::Frame, screen: &Screen, area: Rect) {
-    let widths: Vec<Constraint> = screen
-        .columns
+/// Draws the rows around the cursor, and under them which rows those are
+/// when not all are. Returns how many rows a page is.
+fn draw_table(frame: &mut Frame, area: Rect, list: &ListView, columns: &[Fitted]) -> usize {
+    let titles = columns.iter().map(|fitted| fitted.column.title.as_str());
+    let titled = usize::from(titles.clone().any(|title| !title.is_empty()));
+    let total = list.rows.len();
+    let scrolled = total + titled > usize::from(area.height);
+    let [area, place_area] = bottom(area, usize::from(scrolled));
+    let shown = usize::from(area.height).saturating_sub(titled).min(total);
+    // The cursor in the middle of the rows shown, wherever the list is
+    // long enough for it to be.
+    let middle = list.selected.unwrap_or(0).saturating_sub(shown / 2);
+    let first = middle.min(total - shown);
+
+    let rows = list.rows.iter().map(|row| {
+        let cells = columns.iter().map(|fitted| {
+            let cell = row.cells.get(fitted.at).map_or("", String::as_str);
+            cut(cell, fitted.wide, fitted.column.fit.keeps())
+        });
+        Cells::new(cells).style(tone(row.tone))
+    });
+    let widths = columns
         .iter()
-        .map(|column| Constraint::Length(column.width))
-        .collect();
-    let mut table = Table::new(
-        screen
-            .rows
-            .iter()
-            .map(|row| Cells::new(row.cells.clone()).style(tone(row.tone))),
-        widths,
-    )
-    .column_spacing(2)
-    .row_highlight_style(Style::new().add_modifier(Modifier::REVERSED))
-    .highlight_symbol("> ");
-    if screen.has_header() {
-        table = table.header(
-            Cells::new(
-                screen
-                    .columns
-                    .iter()
-                    .map(|column| column.title.clone())
-                    .collect::<Vec<_>>(),
-            )
-            .style(Style::new().add_modifier(Modifier::BOLD)),
-        );
+        .map(|fitted| Constraint::Length(short(fitted.wide)));
+    let mut table = Table::new(rows, widths)
+        .column_spacing(short(GAP))
+        .row_highlight_style(Style::new().add_modifier(Modifier::REVERSED))
+        .highlight_symbol(MARK)
+        .highlight_spacing(HighlightSpacing::Always);
+    if titled > 0 {
+        table = table.header(Cells::new(titles).style(bold()));
     }
-    let mut state = TableState::new().with_selected(screen.cursor);
+    let mut state = TableState::new()
+        .with_selected(list.selected)
+        .with_offset(first);
     frame.render_stateful_widget(table, area, &mut state);
+    if scrolled && shown > 0 {
+        let place = format!("{}-{} of {total}", first + 1, first + shown);
+        frame.render_widget(Paragraph::new(place).style(tone(Tone::Dim)), place_area);
+    }
+    shown.saturating_sub(1).max(1)
 }
 
-/// The hints, with each keycap picked out from what it does. One body,
-/// because two spellings of a footer drift the moment either grows.
-fn hint_lines(hints: &[Vec<Hint>], trailing: Option<Span<'static>>) -> Vec<Line<'static>> {
-    let mut lines: Vec<Line> = hints
+/// What a list says under its table: the total, the row the cursor is
+/// on, and what could not be read.
+fn under(list: &ListView, width: usize) -> Vec<Line<'_>> {
+    let names = list
+        .detail
         .iter()
-        .map(|line| {
-            let mut spans = Vec::new();
-            for hint in line {
-                if !spans.is_empty() {
-                    spans.push(Span::raw(" ".repeat(tui::GAP)));
-                }
-                spans.push(Span::styled(
-                    hint.cap,
-                    Style::new().add_modifier(Modifier::BOLD),
-                ));
-                if !hint.does.is_empty() {
-                    spans.push(Span::raw(" "));
-                    spans.push(Span::raw(hint.does));
-                }
-            }
-            Line::from(spans)
+        .map(|one| display_width(one.name))
+        .max()
+        .unwrap_or(0)
+        + GAP;
+    let summary = list
+        .summary
+        .iter()
+        .map(|said| Line::raw(cut(said, width, Keeps::Start)));
+    let detail = list.detail.iter().map(|one| {
+        let value = cut(&one.value, width.saturating_sub(names), one.keeps);
+        Line::styled(format!("{:names$}{value}", one.name), tone(one.tone))
+    });
+    let notices = list
+        .notices
+        .iter()
+        .map(|notice| Line::styled(cut(notice, width, Keeps::Start), tone(Tone::Bad)));
+    summary.chain(detail).chain(notices).collect()
+}
+
+/// Draws a text from its line `at` on, wrapped where it is too wide: a
+/// recipe is read in full before it is agreed to, so nothing is cut.
+fn draw_text(frame: &mut Frame, text: &str, at: usize, hints: &[Hint]) -> Seen {
+    let area = frame.area();
+    let width = usize::from(area.width);
+    let body = Paragraph::new(text).wrap(Wrap { trim: false });
+    let total = body.line_count(area.width);
+    let plain = footer(hints, None, width);
+    let whole = total + plain.len() <= usize::from(area.height);
+    let hint_lines = if whole {
+        plain.len()
+    } else {
+        // Room for the widest the place in the text can read, so the
+        // place drawn below never needs a line more.
+        let widest = format!("{total}-{total} of {total}");
+        footer(hints, Some(widest), width).len()
+    };
+    let [body_area, hint_area] = bottom(area, hint_lines);
+    let room = usize::from(body_area.height);
+    let last = total.saturating_sub(room);
+    let first = at.min(last);
+    let place = (!whole && room > 0).then(|| format!("{}-{} of {total}", first + 1, first + room));
+    frame.render_widget(body.scroll((short(first), 0)), body_area);
+    frame.render_widget(Paragraph::new(footer(hints, place, width)), hint_area);
+    Seen {
+        page: room.saturating_sub(1).max(1),
+        last,
+    }
+}
+
+/// A column a table shows: its place among all of them, and how wide it
+/// is drawn.
+struct Fitted<'a> {
+    at: usize,
+    column: &'a Column,
+    wide: usize,
+}
+
+/// Which columns a table `width` wide shows, and how wide each is drawn.
+///
+/// Dropping, not squeezing every column: eight columns cut to four
+/// characters each fit and say nothing.
+fn fit<'a>(columns: &'a [Column], rows: &[Row], width: usize) -> Vec<Fitted<'a>> {
+    let cells = |at: usize| rows.iter().filter_map(move |row| row.cells.get(at));
+    let mut kept: Vec<Fitted> = columns
+        .iter()
+        .enumerate()
+        .map(|(at, column)| {
+            let widest = cells(at).map(|cell| display_width(cell)).max();
+            let wide = widest.unwrap_or(0).max(display_width(&column.title));
+            Fitted { at, column, wide }
         })
         .collect();
-    if let Some(said) = trailing
-        && let Some(last) = lines.last_mut()
-    {
-        last.push_span(Span::raw(" ".repeat(tui::GAP)));
-        last.push_span(said);
+    let spread = |kept: &[Fitted]| {
+        kept.iter().map(|one| one.wide).sum::<usize>() + GAP * kept.len().saturating_sub(1)
+    };
+
+    // A column of nothing but dashes goes before one that says something.
+    let says = |at: usize| cells(at).any(|cell| !matches!(cell.as_str(), "" | "-"));
+    let mut spare: Vec<(bool, u8, usize)> = kept
+        .iter()
+        .filter_map(|one| match one.column.fit {
+            Fit::Drop(rank) => Some((says(one.at), rank, one.at)),
+            Fit::Fixed | Fit::Flex(_) => None,
+        })
+        .collect();
+    spare.sort_unstable();
+    for (_, _, dropped) in spare {
+        if spread(&kept) <= width {
+            break;
+        }
+        kept.retain(|one| one.at != dropped);
     }
-    lines
+
+    let flex = kept
+        .iter()
+        .position(|one| matches!(one.column.fit, Fit::Flex(_)));
+    if let Some(flex) = flex {
+        let room = width.saturating_sub(spread(&kept) - kept[flex].wide);
+        if room < kept[flex].wide.min(FLEX_MIN) && kept.len() > 1 {
+            kept.remove(flex);
+        } else {
+            kept[flex].wide = kept[flex].wide.min(room);
+        }
+    }
+
+    // A table of no columns says nothing at all, so one always stays.
+    while kept.len() > 1 && spread(&kept) > width {
+        kept.pop();
+    }
+    let others = kept.len().saturating_sub(1);
+    let room = width.saturating_sub(spread(&kept[..others]) + GAP * others.min(1));
+    if let Some(last) = kept.last_mut() {
+        last.wide = last.wide.min(room);
+    }
+    kept
 }
 
-fn render_page(frame: &mut ratatui::Frame, page: &Page) {
-    let [body, hints] = Layout::vertical([
-        Constraint::Min(0),
-        Constraint::Length(lines(page.hints.len())),
-    ])
-    .areas(frame.area());
-    frame.render_widget(
-        Paragraph::new(
-            page.lines
-                .iter()
-                .map(|line| Line::raw(line.clone()))
-                .collect::<Vec<_>>(),
-        ),
-        body,
-    );
-    let more = page
-        .scroll
-        .as_ref()
-        .map(|more| Span::styled(more.label(), tone(Tone::Dim)));
-    frame.render_widget(Paragraph::new(hint_lines(&page.hints, more)), hints);
+/// `text` in at most `width` columns, with a mark where the rest was.
+///
+/// By columns, not by characters: a CJK character takes two and a
+/// combining mark none.
+fn cut(text: &str, width: usize, keeps: Keeps) -> Cow<'_, str> {
+    if display_width(text) <= width {
+        return Cow::Borrowed(text);
+    }
+    let Some(room) = width.checked_sub(1) else {
+        return Cow::Borrowed("");
+    };
+    let mut used = 0;
+    let fits = |c: &char| {
+        used += display_width(c.encode_utf8(&mut [0; 4]));
+        used <= room
+    };
+    Cow::Owned(match keeps {
+        Keeps::Start => text.chars().take_while(fits).chain([CUT]).collect(),
+        Keeps::End => {
+            let end: Vec<char> = text.chars().rev().take_while(fits).collect();
+            std::iter::once(CUT).chain(end.into_iter().rev()).collect()
+        }
+    })
+}
+
+/// The hints, and after them where a reader is in a text, in lines no
+/// wider than `width`.
+///
+/// Never a cut line: a keycap with no word beside it is still a key
+/// somebody can press, and half a word is not. So where the words do not
+/// fit in [`HINT_LINES`], the keycaps stand alone.
+fn footer(hints: &[Hint], place: Option<String>, width: usize) -> Vec<Line<'static>> {
+    let pieces = |words: bool| {
+        let hints = hints.iter().map(move |hint| {
+            let mut piece = vec![Span::styled(hint.cap, bold())];
+            if words {
+                piece.push(Span::raw(format!(" {}", hint.does)));
+            }
+            piece
+        });
+        let place = place
+            .iter()
+            .map(|place| vec![Span::styled(place.clone(), tone(Tone::Dim))]);
+        hints.chain(place)
+    };
+    let whole = pack(pieces(true), width);
+    if whole.len() <= HINT_LINES {
+        return whole;
+    }
+    let mut caps = pack(pieces(false), width);
+    caps.truncate(HINT_LINES);
+    caps
+}
+
+/// `pieces` in lines, each piece whole and a gap from the one before it.
+fn pack(pieces: impl Iterator<Item = Vec<Span<'static>>>, width: usize) -> Vec<Line<'static>> {
+    let mut lines: Vec<Line> = Vec::new();
+    for piece in pieces {
+        let wide: usize = piece.iter().map(Span::width).sum();
+        match lines.last_mut() {
+            Some(line) if line.width() + GAP + wide <= width => {
+                line.push_span(Span::raw(" ".repeat(GAP)));
+                line.extend(piece);
+            }
+            _ => lines.push(Line::from(piece)),
+        }
+    }
+    lines
 }

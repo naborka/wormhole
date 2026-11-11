@@ -1,18 +1,18 @@
-//! The panel on a real pty — the only place a screen can be seen.
+//! The panel on a real pty: the only place a screen can be seen.
 //!
-//! What these read is [`common::shown`], not the raw stream: a drawn
+//! What these read is [`common::shown`] for the words and
+//! [`common::screens`] for where they are, not the raw stream: a drawn
 //! screen writes only the cells that changed and moves the cursor over
 //! the rest, so the bytes are not the words. What is asserted on the raw
 //! bytes is the one property that is about the bytes: the panel holds the
 //! terminal in raw mode, where a newline moves down without returning to
-//! the left margin, so anything else writing there — a scan reporting a
-//! home it could not read, once a second, forever — lands as a staircase
+//! the left margin, so anything else writing there lands as a staircase
 //! across the box list.
 
 use std::path::Path;
 
 mod common;
-use common::{on_a_terminal, shown};
+use common::{on_a_terminal, resized, screens, shown};
 
 /// Everything the panel wrote to a pty before quitting, keystrokes and
 /// all. `q` is sent only once the hints are on screen, which is proof the
@@ -38,12 +38,8 @@ fn one_box(data: &Path) -> (String, std::path::PathBuf) {
     (id, workspace)
 }
 
-/// The gap this closes: the panel listed every box on this host and was
-/// the one surface from which none of them could be taken away.
-///
-/// Driven end to end on a real terminal rather than through the state
-/// machine alone, because the keys, the question and the removal have to
-/// line up — `x` asks, `y` answers, and only then is the home gone.
+/// On a real terminal, because the keys, the question and the removal
+/// have to line up: `x` asks, `y` answers, and only then is the home gone.
 #[test]
 fn x_then_y_removes_the_selected_box_from_the_panel() {
     let temp = tempfile::tempdir().expect("temp dir");
@@ -62,9 +58,6 @@ fn x_then_y_removes_the_selected_box_from_the_panel() {
     assert!(!home.exists(), "the home survived the panel");
 }
 
-/// The gap this closes: a box's record has always carried every workspace
-/// it served, and the only surface that listed boxes showed `+N` and no
-/// way to see or reach one.
 #[test]
 fn the_panel_shows_the_workspaces_the_selected_box_has_served() {
     let temp = tempfile::tempdir().expect("temp dir");
@@ -108,7 +101,7 @@ fn enter_asks_where_to_start_an_idle_box() {
     // Enter opens the list, `q` backs out of it, `q` leaves the panel.
     let seen = shown(&on_a_terminal(command, "join, or start", b"\rqq"));
     // The picker's own screen, from its heading to its hints: the detail
-    // pane names the workspace that is gone, and that is right — what
+    // pane names the workspace that is gone, and that is right: what
     // must not name it is the list of places this box can be started.
     let from = seen
         .find("start this box in:")
@@ -133,10 +126,9 @@ fn enter_asks_where_to_start_an_idle_box() {
     );
 }
 
-/// Enter used to exec away, so the panel was a launcher that exited. Now
-/// the session runs on the terminal the panel gave back and the panel is
-/// drawn again when it ends. A session that failed waits for a key first,
-/// so what it printed is read before the panel covers it.
+/// A session runs on the terminal the panel gave back, and the panel is
+/// drawn again when it ends. One that failed waits for a key first, so
+/// what it printed is read before the panel covers it.
 #[test]
 fn a_session_that_ends_comes_back_to_the_panel() {
     let temp = tempfile::tempdir().expect("temp dir");
@@ -159,11 +151,6 @@ fn a_session_that_ends_comes_back_to_the_panel() {
     assert!(seen.matches("join, or start").count() >= 2, "{seen:?}");
 }
 
-/// The bug this pins: a resize was dropped on the floor. The panel read
-/// events and returned nothing for anything that was not a key, and the
-/// redraw only happened when the *text* changed — which a resize does
-/// not do. So the panel kept whatever the old geometry had left on the
-/// screen, for as long as nothing else changed.
 #[test]
 fn a_resize_redraws_the_panel_at_the_new_width() {
     let temp = tempfile::tempdir().expect("temp dir");
@@ -187,10 +174,7 @@ fn a_resize_redraws_the_panel_at_the_new_width() {
     assert!(!after.contains("architect"), "{after:?}");
 }
 
-/// The bug this pins: the scan behind the box list used to print what it
-/// could not read straight to stderr, from inside the panel's own redraw
-/// loop, once a second, in raw mode. The panel is the only thing allowed
-/// to write to the terminal it holds.
+/// The panel is the only thing allowed to write to the terminal it holds.
 #[test]
 fn a_home_the_scan_cannot_read_is_drawn_on_the_panel_not_printed_over_it() {
     let temp = tempfile::tempdir().expect("temp dir");
@@ -212,9 +196,6 @@ fn a_home_the_scan_cannot_read_is_drawn_on_the_panel_not_printed_over_it() {
     }
 }
 
-/// The gap this closes: one hint line was the whole of what the panel
-/// told anybody about itself, and the keys it did not fit were keys
-/// nobody could find.
 #[test]
 fn question_mark_puts_every_key_of_the_screen_on_a_screen() {
     let temp = tempfile::tempdir().expect("temp dir");
@@ -234,8 +215,6 @@ fn question_mark_puts_every_key_of_the_screen_on_a_screen() {
     }
 }
 
-/// The gap this closes: the panel reached boxes and nothing else. Roles,
-/// the store, secrets and the host had no screen at all.
 #[test]
 fn tab_reaches_the_rest_of_the_tool() {
     let temp = tempfile::tempdir().expect("temp dir");
@@ -257,7 +236,6 @@ fn tab_reaches_the_rest_of_the_tool() {
     assert!(seen.contains("PROBE RESULT"), "{seen:?}");
 }
 
-/// Every command this tool has, on a list, showing the line each one is.
 #[test]
 fn the_palette_lists_the_commands_with_the_lines_they_run() {
     let temp = tempfile::tempdir().expect("temp dir");
@@ -377,5 +355,242 @@ fn a_panel_that_cannot_draw_gives_the_terminal_back() {
             .contains(LocalFlags::ICANON | LocalFlags::ECHO),
         "the terminal was left in raw mode: {:?}",
         modes.local_flags
+    );
+}
+
+/// A workspace whose recipe builds its image with these commands.
+fn a_workspace_building(data: &Path, build: &[&str]) -> std::path::PathBuf {
+    let workspace = common::a_dir(data, "proj");
+    let lines: Vec<String> = build.iter().map(|line| format!("{line:?}")).collect();
+    std::fs::write(
+        workspace.join("wormhole.toml"),
+        format!(
+            "version = 1\n[agent]\nrun = \"claude\"\n\
+             [image]\nbase = \"file:///nothing/base.tar.gz\"\n\
+             base_sha256 = \"{}\"\nbuild = [{}]\n",
+            "0".repeat(64),
+            lines.join(", ")
+        ),
+    )
+    .expect("manifest");
+    workspace
+}
+
+/// The permission preview of a new box in `workspace`, as a terminal of
+/// `size` shows it once `keys` have been pressed on it.
+fn preview_on(data: &Path, workspace: &Path, size: (u16, u16), keys: &str) -> Vec<String> {
+    let mut command = common::binary();
+    command.env("XDG_DATA_HOME", data).current_dir(workspace);
+    // `n`, the only recipe, the last line of the form, then the preview:
+    // the keys, and `q` back out of each screen.
+    let answer = format!("n\rG\r{keys}qqq");
+    let (_, after) = resized(command, "quit", size, answer.as_bytes());
+    let drawn = screens(&after);
+    // The panel, the recipe list, the form, and then the preview.
+    drawn
+        .get(3)
+        .unwrap_or_else(|| panic!("no preview was drawn: {drawn:#?}"))
+        .clone()
+}
+
+#[test]
+fn the_last_line_of_a_preview_is_reachable_on_a_narrow_terminal() {
+    let temp = tempfile::tempdir().expect("temp dir");
+    let data = temp.path();
+    let workspace = a_workspace_building(data, &["sh /tmp/first", "sh /tmp/the-last-step"]);
+
+    let preview = preview_on(data, &workspace, (40, 12), "G");
+
+    // Indented as the recipe has it: that is what says which line
+    // belongs under which.
+    assert!(
+        preview
+            .iter()
+            .any(|line| line == "    sh /tmp/the-last-step"),
+        "{preview:#?}"
+    );
+    // On two lines at this width, and both are there.
+    let hints = preview.join(" ");
+    for key in ["scroll up", "scroll down", "start", "back", "keys"] {
+        assert!(hints.contains(key), "{key} is not on {preview:#?}");
+    }
+}
+
+#[test]
+fn a_token_wider_than_the_terminal_is_wrapped_not_cut() {
+    let temp = tempfile::tempdir().expect("temp dir");
+    let data = temp.path();
+    let url = format!("https://example.test/{}/install.sh", "segment/".repeat(12));
+    let workspace = a_workspace_building(data, &[&format!("wget {url}")]);
+
+    let preview = preview_on(data, &workspace, (40, 60), "");
+
+    let read: String = preview.iter().map(|line| line.trim()).collect();
+    assert!(read.contains(&url), "{preview:#?}");
+    assert!(preview.iter().all(|line| line.chars().count() <= 40));
+}
+
+#[test]
+fn a_long_path_on_the_store_tab_is_cut_at_its_head_and_keeps_its_columns() {
+    let temp = tempfile::tempdir().expect("temp dir");
+    let data = common::a_dir(
+        temp.path(),
+        "a-data-home-with-a-name-long-enough-to-crowd-a-row",
+    );
+    let (id, workspace) = one_box(&data);
+    let record = common::a_record(&workspace, &id, None);
+    common::keep_box(&data, &record);
+
+    let mut command = common::binary();
+    command.env("XDG_DATA_HOME", &data);
+    let (_, after) = resized(command, "quit", (60, 24), b"\t\tq");
+    let drawn = screens(&after);
+    let store = drawn.last().expect("the store tab");
+
+    let titles = store
+        .iter()
+        .find(|line| line.contains("WHAT"))
+        .unwrap_or_else(|| panic!("{store:#?}"));
+    assert!(
+        titles.contains("SIZE") && titles.contains("PATH"),
+        "{store:#?}"
+    );
+    assert!(
+        store
+            .iter()
+            .any(|line| line.contains('\u{2026}') && line.ends_with(&record.key)),
+        "{store:#?}"
+    );
+}
+
+#[test]
+fn the_tab_bar_and_the_empty_text_are_cut_to_a_narrow_terminal() {
+    let temp = tempfile::tempdir().expect("temp dir");
+    let mut command = common::binary();
+    command.env("XDG_DATA_HOME", temp.path());
+    let (_, after) = resized(command, "quit", (30, 24), b"\tq");
+    let drawn = screens(&after);
+    let roles = drawn.last().expect("the roles tab");
+
+    let cut = |line: &String| line.chars().count() == 30 && line.ends_with('\u{2026}');
+    assert!(roles[0].contains("[roles]") && cut(&roles[0]), "{roles:#?}");
+    assert!(
+        roles
+            .iter()
+            .any(|line| line.starts_with("no roles installed") && cut(line)),
+        "{roles:#?}"
+    );
+}
+
+/// The last screen the panel drew for `data` on a terminal resized to
+/// `size`, once `keys` were pressed on it. The key before the one that
+/// leaves is what makes that screen one drawn at the new size: the keys
+/// are sent at the first byte after the resize, which may still be the
+/// end of the screen before it.
+fn panel_at(data: &Path, size: (u16, u16), keys: &[u8]) -> Vec<String> {
+    let mut command = common::binary();
+    command.env("XDG_DATA_HOME", data);
+    let (_, after) = resized(command, "quit", size, keys);
+    screens(&after).last().expect("the panel").clone()
+}
+
+#[test]
+fn a_list_longer_than_the_terminal_shows_the_row_the_cursor_is_on() {
+    let temp = tempfile::tempdir().expect("temp dir");
+    let data = temp.path();
+    let mut oldest = String::new();
+    for n in 0..12u64 {
+        let workspace = common::a_dir(data, &format!("proj-{n}"));
+        let id = wormhole_core::paths::box_id(&workspace, 0);
+        let mut record = common::a_record(&workspace, &id, None);
+        record.started_unix = 100 - n;
+        common::keep_box(data, &record);
+        oldest = id;
+    }
+
+    let panel = panel_at(data, (80, 14), b"Gq");
+
+    assert!(
+        panel
+            .iter()
+            .any(|line| line.starts_with(&format!("> {oldest}"))),
+        "{panel:#?}"
+    );
+    assert!(
+        panel.iter().any(|line| line.ends_with("-12 of 12")),
+        "{panel:#?}"
+    );
+}
+
+#[test]
+fn a_narrow_terminal_keeps_what_identifies_a_box_and_the_end_of_its_path() {
+    let temp = tempfile::tempdir().expect("temp dir");
+    let data = temp.path();
+    let workspace = common::a_dir(
+        data,
+        "a-workspace-with-a-name-too-long-for-a-narrow-terminal",
+    );
+    let id = wormhole_core::paths::box_id(&workspace, 0);
+    common::keep_box(data, &common::a_record(&workspace, &id, None));
+
+    let panel = panel_at(data, (46, 24), b"kq");
+
+    assert_eq!(
+        panel[2].split_whitespace().collect::<Vec<_>>(),
+        ["ID", "STATE", "WORKSPACE"]
+    );
+    let row = &panel[3];
+    assert!(
+        row.starts_with(&format!("> {id}  idle   \u{2026}")),
+        "{panel:#?}"
+    );
+    assert!(row.ends_with("-for-a-narrow-terminal"), "{panel:#?}");
+    assert_eq!(row.chars().count(), 46, "{panel:#?}");
+}
+
+#[test]
+fn a_column_that_says_nothing_goes_before_one_that_does() {
+    let temp = tempfile::tempdir().expect("temp dir");
+    let data = temp.path();
+    let (id, workspace) = one_box(data);
+    let mut record = common::a_record(&workspace, &id, None);
+    record.role = Some("java".to_owned());
+    common::keep_box(data, &record);
+    // Room for every column but one: the mark, six gaps, and the cells
+    // of the id, the name, the state, the role, the product and the age.
+    let width = 2 + 6 * 2 + 12 + 9 + 5 + 4 + 6 + 9 + workspace.display().to_string().len();
+
+    let panel = panel_at(data, (u16::try_from(width).expect("a width"), 24), b"kq");
+
+    // No box here has an alias, so that column goes, though by its rank
+    // it would be the last to.
+    assert_eq!(
+        panel[2].split_whitespace().collect::<Vec<_>>(),
+        [
+            "ID",
+            "NAME",
+            "STATE",
+            "ROLE",
+            "AGENT",
+            "LAST",
+            "USED",
+            "WORKSPACE"
+        ]
+    );
+}
+
+#[test]
+fn hints_too_wide_for_the_terminal_lose_their_words_and_keep_every_key() {
+    let temp = tempfile::tempdir().expect("temp dir");
+
+    let panel = panel_at(temp.path(), (30, 24), b"kq");
+
+    let hints: Vec<&str> = panel[22..]
+        .iter()
+        .flat_map(|line| line.split_whitespace())
+        .collect();
+    assert_eq!(
+        hints,
+        ["enter", "n", "d", "N", "r", "x", "tab", "/", ":", "q", "?"]
     );
 }

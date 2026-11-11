@@ -1,64 +1,15 @@
-//! The control surface's decisions: what a key does to the box list, and
-//! what the screen shows in a terminal of a given size. Terminal I/O lives
-//! in the binary.
-//!
-//! The screen is data rather than text. A rendered string cannot be fitted
-//! to a terminal by anything that does not know how wide it is, and the
-//! renderer is not allowed to know anything else — so the size comes in
-//! here, every decision about what fits is made here, and what goes out is
-//! a [`Screen`] the binary draws without deciding anything.
+//! What the terminal screens decide: what a key means on which screen,
+//! which rows and notes a screen shows, and the words on them. Where each
+//! part lands on a terminal is the binary's to lay out.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
-use crate::home::{Listing, Scan};
+use crate::home::{self, Listing, Scan};
 use crate::manifest::Manifest;
-use crate::table;
 
-/// The terminal a screen is being drawn for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Viewport {
-    pub width: u16,
-    pub height: u16,
-}
-
-impl Viewport {
-    /// What a terminal that cannot be measured is taken to be. A size of
-    /// zero would render nothing at all, which is worse than rendering
-    /// for the size almost every terminal still is.
-    pub const FALLBACK: Viewport = Viewport {
-        width: 80,
-        height: 24,
-    };
-
-    /// The size to draw for, with anything unusable replaced.
-    #[must_use]
-    pub fn or_fallback(self) -> Viewport {
-        Viewport {
-            width: if self.width == 0 {
-                Self::FALLBACK.width
-            } else {
-                self.width
-            },
-            height: if self.height == 0 {
-                Self::FALLBACK.height
-            } else {
-                self.height
-            },
-        }
-    }
-
-    fn width(self) -> usize {
-        self.width as usize
-    }
-
-    fn height(self) -> usize {
-        self.height as usize
-    }
-}
-
-/// What a row or a field means, for a renderer that can say so with
-/// colour. Every tone is also said in words, so a screen read without
-/// colour loses nothing.
+/// What a row or a line means, for a renderer that can say so with
+/// colour. Every tone is also said in words.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Tone {
     #[default]
@@ -71,87 +22,93 @@ pub enum Tone {
     Bad,
 }
 
-/// One column of the box table, already fitted to the terminal.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Column {
-    pub title: String,
-    pub width: u16,
+/// Which end of a text survives where it does not fit.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Keeps {
+    #[default]
+    Start,
+    /// A path is told apart by its end, and a line being typed grows there.
+    End,
 }
 
-/// One row of a table, its cells already cut to their columns.
+/// How a column gives way on a terminal too narrow for the table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fit {
+    /// Stays whole for as long as anything else can give way.
+    Fixed,
+    /// Takes the width the others leave, and is cut to it.
+    Flex(Keeps),
+    /// Goes, the lowest number first.
+    Drop(u8),
+}
+
+impl Fit {
+    /// Which end of a cell of such a column survives a cut.
+    #[must_use]
+    pub fn keeps(self) -> Keeps {
+        match self {
+            Fit::Flex(keeps) => keeps,
+            Fit::Fixed | Fit::Drop(_) => Keeps::Start,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Column {
+    /// Empty on a list that has no row of titles.
+    pub title: String,
+    pub fit: Fit,
+}
+
+impl Column {
+    fn new(title: &str, fit: Fit) -> Column {
+        Column {
+            title: title.to_owned(),
+            fit,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Row {
     pub cells: Vec<String>,
     pub tone: Tone,
 }
 
-/// One line of the detail pane, already laid out and cut to the terminal.
-///
-/// A whole line rather than a name and a value: which end of a value is
-/// dropped when it does not fit is a decision — a path keeps its tail and
-/// everything else keeps its head — and decisions are not the renderer's.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Field {
-    pub text: String,
+/// One line about the row the cursor is on: a name and what it is.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Detail {
+    pub name: &'static str,
+    pub value: String,
+    pub keeps: Keeps,
     pub tone: Tone,
 }
 
-/// A field before it knows how wide the screen is.
-struct Says {
-    name: &'static str,
-    value: String,
-    /// The value is a path, so it is cut from the head when it must be.
-    path: bool,
-    tone: Tone,
-}
-
-impl Says {
-    fn said(name: &'static str, value: impl Into<String>) -> Says {
-        Says {
+impl Detail {
+    fn said(name: &'static str, value: impl Into<String>) -> Detail {
+        Detail {
             name,
             value: value.into(),
-            path: false,
-            tone: Tone::Plain,
+            ..Detail::default()
         }
     }
 
-    /// A field whose value is a dash reads as absent, and is toned as
-    /// absent too.
-    fn or_dash(name: &'static str, value: Option<&str>) -> Says {
+    fn path(name: &'static str, value: impl Into<String>) -> Detail {
+        Detail {
+            keeps: Keeps::End,
+            ..Detail::said(name, value)
+        }
+    }
+
+    fn or_dash(name: &'static str, value: Option<&str>) -> Detail {
         match value {
-            Some(value) => Says::said(name, value),
-            None => Says {
-                tone: Tone::Dim,
-                ..Says::said(name, "-")
-            },
+            Some(value) => Detail::said(name, value),
+            None => Detail::said(name, "-").toned(Tone::Dim),
         }
     }
 
-    fn toned(self, tone: Tone) -> Says {
-        Says { tone, ..self }
-    }
-}
-
-/// Which part of a list is on the screen, when not all of it is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Scroll {
-    /// Index of the first row shown.
-    pub first: usize,
-    pub shown: usize,
-    pub total: usize,
-}
-
-impl Scroll {
-    /// What the screen says about the rows it is not showing. Here rather
-    /// than in the renderer, like every other word on the screen.
-    #[must_use]
-    pub fn label(&self) -> String {
-        format!(
-            "{}-{} of {}",
-            self.first + 1,
-            self.first + self.shown,
-            self.total
-        )
+    fn toned(self, tone: Tone) -> Detail {
+        Detail { tone, ..self }
     }
 }
 
@@ -171,199 +128,84 @@ pub enum Level {
     Question,
 }
 
-/// The line under the hints, already wrapped to the terminal.
-///
-/// Wrapped here rather than by the renderer for the reason every other
-/// measurement is made here: the height this screen claims to occupy has
-/// to be the height it occupies, and a renderer that wraps is a renderer
-/// that decides how many lines something takes.
+/// What the last key came to, or what the next one has to answer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Note {
-    pub lines: Vec<String>,
+    pub text: String,
     pub level: Level,
 }
 
-impl Note {
-    /// The whole note as one string, for a caller that has no width to
-    /// wrap to — a test, or a refusal printed off a terminal.
-    #[must_use]
-    pub fn text(&self) -> String {
-        self.lines.join(" ")
-    }
-}
-
-/// What the panel has to say, before it is fitted to a terminal.
-///
-/// A [`Note`] is this wrapped to a width. Kept apart so the state machine
-/// never holds text that was fitted to a terminal size it did not choose
-/// — a resize would leave the old wrapping behind.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Said {
-    text: String,
-    level: Level,
-}
-
-/// Everything on the screen, fitted to the terminal it was asked for.
-///
-/// Nothing here exceeds the viewport: the rows are the visible ones, the
-/// cells are cut to their columns, and the line counts add up to at most
-/// the height. A renderer that draws this verbatim cannot overflow.
+/// A list on a screen: which rows, columns and lines exist and what they
+/// say. Which of them a terminal has room for is the renderer's.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Screen {
-    /// What this screen is choosing, when it is choosing something.
-    pub heading: Option<String>,
+pub struct ListView {
+    pub heading: String,
     pub columns: Vec<Column>,
+    /// Every row the filter leaves, not only the ones that fit.
     pub rows: Vec<Row>,
-    /// Index into `rows`, not into the whole list.
-    pub cursor: Option<usize>,
-    pub scroll: Option<Scroll>,
-    /// What to say when there are no rows at all.
-    pub empty: Option<String>,
-    pub detail: Vec<Field>,
-    /// One line under the table: a total, a verdict, a count.
+    /// Index into `rows`.
+    pub selected: Option<usize>,
+    /// What to say when there are no rows.
+    pub empty: String,
+    /// One line under the table: a total, a verdict.
     pub summary: Option<String>,
+    pub detail: Vec<Detail>,
+    /// What could not be read. Drawn, never printed over the screen.
     pub notices: Vec<String>,
     pub note: Option<Note>,
-    pub hints: Vec<Vec<Hint>>,
+    pub hints: Vec<Hint>,
 }
 
-/// How many lines the hints may take before the words go. Two is a
-/// footer; more is the screen becoming its own manual, which is what `?`
-/// is for.
-const HINT_LINES: usize = 2;
-
-/// The hints packed into lines of `width`: whole where they fit, keycaps
-/// alone where they do not.
-///
-/// Never a cut line, because the thing being cut is the list of what can
-/// be done here. A cap with no word beside it is still a key somebody can
-/// press; half a word is not, and a key dropped off the end is gone with
-/// nothing saying it was there.
-fn fit_hints(hints: Vec<Hint>, width: usize, room: usize) -> Vec<Vec<Hint>> {
-    if room == 0 {
-        return Vec::new();
-    }
-    let packed = pack(&hints, width, |hint| hint.cap.len() + 1 + hint.does.len());
-    if packed.len() <= room.min(HINT_LINES) {
-        return packed;
-    }
-    let caps: Vec<Hint> = hints
-        .into_iter()
-        .map(|hint| Hint { does: "", ..hint })
-        .collect();
-    let mut packed = pack(&caps, width, |hint| hint.cap.len());
-    packed.truncate(room.min(HINT_LINES));
-    packed
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum View<'a> {
+    List(ListView),
+    /// A text to read, from its drawn line `at` on. Lines are counted as
+    /// the renderer wraps them, so `at` may lie past the end.
+    Text {
+        text: &'a str,
+        at: usize,
+        hints: Vec<Hint>,
+    },
 }
 
-/// Greedily into lines no wider than `width`. A hint wider than the whole
-/// line gets a line of its own rather than being dropped.
-fn pack(hints: &[Hint], width: usize, wide: fn(&Hint) -> usize) -> Vec<Vec<Hint>> {
-    let mut lines: Vec<Vec<Hint>> = Vec::new();
-    let mut line: Vec<Hint> = Vec::new();
-    let mut used = 0usize;
-    for hint in hints {
-        let gap = if line.is_empty() { 0 } else { GAP };
-        if !line.is_empty() && used + gap + wide(hint) > width {
-            lines.push(std::mem::take(&mut line));
-            used = 0;
-        }
-        used += if line.is_empty() { 0 } else { GAP } + wide(hint);
-        line.push(*hint);
-    }
-    if !line.is_empty() {
-        lines.push(line);
-    }
-    lines
+/// What only the renderer knows about the last draw, and a key needs.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Seen {
+    /// How many rows a screenful is.
+    pub page: usize,
+    /// The furthest drawn line a text can be scrolled to.
+    pub last: usize,
 }
 
-impl Screen {
-    /// The one nameless column a picker, a form and an input all draw in.
-    #[must_use]
-    fn one_column(width: usize) -> Vec<Column> {
-        vec![Column {
-            title: String::new(),
-            width: u16::try_from(width).unwrap_or(u16::MAX),
-        }]
-    }
-
-    /// Whether the table draws a row of column titles. A picker's one
-    /// column has no title, and a blank line where a header would be is a
-    /// line spent on nothing.
-    #[must_use]
-    pub fn has_header(&self) -> bool {
-        !self.rows.is_empty() && self.columns.iter().any(|column| !column.title.is_empty())
-    }
-
-    /// How many lines this screen occupies.
-    ///
-    /// The definition of the layout, not a guess at it: this is what
-    /// [`Tui::screen`] budgets against and what the renderer draws, so a
-    /// part added to one without the other fails the height test rather
-    /// than overflowing somebody's terminal.
-    #[must_use]
-    pub fn lines(&self) -> usize {
-        // A heading and the blank line under it.
-        usize::from(self.heading.is_some()) * 2
-            + usize::from(self.has_header())
-            + if self.rows.is_empty() {
-                usize::from(self.empty.is_some())
-            } else {
-                self.rows.len()
-            }
-            + usize::from(self.scroll.is_some())
-            + self.detail.len()
-            + usize::from(self.summary.is_some())
-            + self.notices.len()
-            + self.note.as_ref().map_or(0, |note| note.lines.len())
-            + self.hints.len()
-    }
+/// What a press came to on a screen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Step<T> {
+    Stay,
+    /// Show this text, then come back to this screen.
+    Read(String),
+    /// The screen is over, with this to show for it.
+    Done(T),
 }
 
-/// How many unreadable things the panel names before it stops listing
-/// them. A store full of broken homes must not push the box list off the
-/// screen, and the count says how much was left out.
+/// One screen: what it shows, and what a press does to it.
+pub trait Screen {
+    type Done;
+
+    fn view(&self) -> View<'_>;
+
+    fn update(&mut self, press: Press, seen: Seen) -> Step<Self::Done>;
+
+    /// A second went by with no key.
+    fn idle(&mut self) {}
+}
+
+/// How many unreadable things the panel names before it counts the rest.
 const PROBLEMS_SHOWN: usize = 5;
 
-/// How many lines a note may take before it is cut. Longer and the
-/// screen is mostly note; shorter and a question about deleting an
-/// agent's history loses the half saying what it deletes.
-const NOTE_LINES: usize = 4;
-
-/// How many rows of the list are held back for, whatever else wants the
-/// screen. The list is what the panel is for; the detail pane and the
-/// problems are what it says about the list.
-const LIST_FLOOR: usize = 4;
-
-/// The space between two columns, and between two hints. Public
-/// because the renderer draws with it: a gap budgeted here and drawn
-/// wider there is exactly as much overflow as the difference.
-pub const GAP: usize = 2;
-
-/// The column the cursor marker is drawn in, on every list. Counted here
-/// rather than by the renderer, because a gutter the fitting did not know
-/// about is one column of overflow on every row.
-const GUTTER: usize = 2;
-
-/// Which column of the box table absorbs the width left over, and which
-/// columns go first when there is not enough. A path is what a person
-/// scans for and the one thing with no bound on its length, so it takes
-/// what is left; the name is dropped first because several boxes share
-/// one and the detail pane shows it anyway.
-const WORKSPACE: usize = 7;
-const DROP_ORDER: &[usize] = &[1, 4, 5, 6, 2];
-
-/// Narrower than this, a path column says nothing worth a column, so it
-/// goes the way of the others and the detail pane carries it.
-const PATH_MIN: usize = 12;
-
-/// The keys the box list offers, and the words for them. One table, so
-/// the screen cannot name a key the panel does not decode.
-/// Which screen a binding belongs to. One bit each, because most keys
-/// belong to several and a few belong to exactly one — `r` resets a box
-/// and runs the probes again, and neither screen should offer the other's
-/// word for it.
-pub mod on {
+/// Which screens a binding belongs to, one bit each: most keys belong to
+/// several, and `r` means one thing on the box list and another on the
+/// host tab.
+mod on {
     pub const BOXES: u16 = 1 << 0;
     pub const ROLES: u16 = 1 << 1;
     pub const STORE: u16 = 1 << 2;
@@ -381,16 +223,15 @@ pub mod on {
     pub const ASK: u16 = 1 << 9;
 
     pub const TABS: u16 = BOXES | ROLES | STORE | SECRETS | DOCTOR;
+    /// Every screen with a cursor on rows.
+    pub const LISTS: u16 = TABS | PICK | FORM;
     pub const PAGES: u16 = CONFIRM | MESSAGE;
-    pub const EVERY: u16 = TABS | PICK | FORM | PAGES;
+    pub const EVERY: u16 = LISTS | PAGES;
 }
 
-/// What the terminal reported. Not what it means: which command a
-/// character is depends on what the screen is doing with characters, and
-/// a filter being typed is spelled with the same letters the commands are.
-///
-/// So the binary reports presses and this module decides, which is the
-/// same division every other decision here follows.
+/// What the terminal reported. Which command a character is depends on
+/// the screen: a filter being typed is spelled with the letters the
+/// commands are.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Press {
     Typed(char),
@@ -406,21 +247,16 @@ pub enum Press {
     PageDown,
 }
 
-/// One key, where it works, and what it does there.
-///
-/// The one table. The hints render from it, `?` renders from it, and a
-/// press is decoded through it — so a keycap on a screen is a key that
-/// screen answers to, by construction rather than by a test that has to
-/// remember to check.
+/// One key, where it works, and what it does there. The hints, the keys
+/// page and the decoding all read this one table, so a keycap on a screen
+/// is a key that screen answers to.
 struct Binding {
     cap: &'static str,
     press: Press,
     key: Key,
     does: &'static str,
     on: u16,
-    /// Whether it earns a place on the hint line. Movement is every
-    /// terminal program's, and spending the hint line on it would push
-    /// off the keys that are this program's.
+    /// Whether it is on the hint line, or only on the keys page.
     hinted: bool,
 }
 
@@ -442,17 +278,23 @@ const fn quiet(cap: &'static str, press: Press, key: Key, does: &'static str, on
     }
 }
 
-use on::{ASK, BOXES, CONFIRM, DOCTOR, EVERY, FORM, PAGES, PICK, ROLES, SECRETS, STORE, TABS};
+use on::{
+    ASK, BOXES, CONFIRM, DOCTOR, EVERY, FORM, LISTS, PAGES, PICK, ROLES, SECRETS, STORE, TABS,
+};
 
+/// In the order the hint line shows them, which is the order it loses
+/// their words in.
 const BINDINGS: &[Binding] = &[
-    // Movement. Quiet where the screen's own keys are what the hint line
-    // is for, hinted on a page, where moving *is* the screen's own key.
+    // Moving is hinted where it is all a screen is for, and quiet where
+    // the hint line is for the keys that are this screen's own.
     bind("k", Press::Typed('k'), Key::Up, "scroll up", PAGES),
+    quiet("up", Press::Up, Key::Up, "scroll up", PAGES),
     bind("j", Press::Typed('j'), Key::Down, "scroll down", PAGES),
-    quiet("k", Press::Typed('k'), Key::Up, "up", EVERY),
-    quiet("up", Press::Up, Key::Up, "up", EVERY),
-    quiet("j", Press::Typed('j'), Key::Down, "down", EVERY),
-    quiet("down", Press::Down, Key::Down, "down", EVERY),
+    quiet("down", Press::Down, Key::Down, "scroll down", PAGES),
+    quiet("k", Press::Typed('k'), Key::Up, "up", LISTS),
+    quiet("up", Press::Up, Key::Up, "up", LISTS),
+    quiet("j", Press::Typed('j'), Key::Down, "down", LISTS),
+    quiet("down", Press::Down, Key::Down, "down", LISTS),
     quiet("g", Press::Typed('g'), Key::Top, "first", EVERY),
     quiet("home", Press::Home, Key::Top, "first", EVERY),
     quiet("G", Press::Typed('G'), Key::Bottom, "last", EVERY),
@@ -465,18 +307,15 @@ const BINDINGS: &[Binding] = &[
         "a screen down",
         EVERY,
     ),
-    // The box list.
     bind("enter", Press::Enter, Key::Enter, "join, or start", BOXES),
     bind("n", Press::Typed('n'), Key::New, "new", BOXES),
     bind("d", Press::Typed('d'), Key::Stop, "stop", BOXES),
     bind("N", Press::Typed('N'), Key::Rename, "rename", BOXES),
     bind("r", Press::Typed('r'), Key::Reset, "reset", BOXES),
     bind("x", Press::Typed('x'), Key::Remove, "remove", BOXES),
-    // Roles.
     bind("enter", Press::Enter, Key::Enter, "recipe", ROLES),
     bind("a", Press::Typed('a'), Key::Add, "install", ROLES),
     bind("x", Press::Typed('x'), Key::Remove, "uninstall", ROLES),
-    // The store.
     bind(
         "x",
         Press::Typed('x'),
@@ -491,23 +330,18 @@ const BINDINGS: &[Binding] = &[
         "also unreferenced",
         STORE,
     ),
-    // Secrets.
     bind("s", Press::Typed('s'), Key::Add, "keep one", SECRETS),
     bind("x", Press::Typed('x'), Key::Remove, "forget", SECRETS),
-    // The host.
     bind("r", Press::Typed('r'), Key::Reset, "probe again", DOCTOR),
-    // Everywhere there are tabs.
     bind("tab", Press::Tab, Key::NextTab, "next tab", TABS),
     bind("/", Press::Typed('/'), Key::Filter, "filter", TABS),
     bind(":", Press::Typed(':'), Key::Palette, "commands", TABS),
     bind("q", Press::Typed('q'), Key::Quit, "quit", TABS),
     quiet("esc", Press::Escape, Key::Cancel, "clear or quit", TABS),
-    // Picking one thing from a list.
     bind("enter", Press::Enter, Key::Enter, "choose", PICK),
     bind("/", Press::Typed('/'), Key::Filter, "filter", PICK),
     bind("q", Press::Typed('q'), Key::Quit, "back", PICK),
     quiet("esc", Press::Escape, Key::Cancel, "clear or back", PICK),
-    // Telling a start what it is.
     bind(
         "enter",
         Press::Enter,
@@ -517,46 +351,32 @@ const BINDINGS: &[Binding] = &[
     ),
     bind("q", Press::Typed('q'), Key::Quit, "back", FORM),
     quiet("esc", Press::Escape, Key::Cancel, "back", FORM),
-    // Typing one line.
     bind("enter", Press::Enter, Key::Enter, "give it", ASK),
     bind("esc", Press::Escape, Key::Cancel, "back", ASK),
-    // Reading a block of text.
     bind("enter", Press::Enter, Key::Enter, "start", CONFIRM),
     bind("q", Press::Typed('q'), Key::Quit, "back", PAGES),
     quiet("esc", Press::Escape, Key::Quit, "back", PAGES),
-    // The one key that answers a question, named on the question itself.
+    // Named on the question it answers, not on the hint line.
     quiet("y", Press::Typed('y'), Key::Yes, "confirm", TABS),
-    // Last, so it is the last thing the hint line loses.
     bind("?", Press::Typed('?'), Key::Help, "keys", EVERY),
 ];
 
 /// Which command this press is on this screen, if it is one.
-///
-/// Public because the binary asks: it reports what the terminal said and
-/// this says what it means, which is the same division every other
-/// decision here follows.
-///
-/// `None` for a press the screen does not answer to — which is what lets
-/// `r` mean two things on two tabs without either of them guessing.
-pub fn command(press: Press, on: u16) -> Option<Key> {
+fn command(press: Press, on: u16) -> Option<Key> {
     BINDINGS
         .iter()
         .find(|binding| binding.press == press && binding.on & on != 0)
         .map(|binding| binding.key)
 }
 
-/// The keycap a screen names a key by, from the one table.
-///
-/// Prose that hardcodes a letter is prose that starts lying the moment
-/// the binding moves, which is exactly what [`BINDINGS`] exists to stop.
-#[must_use]
-pub fn cap_for(key: Key, on: u16) -> &'static str {
+/// The keycap a screen names a key by.
+fn cap_for(key: Key, on: u16) -> &'static str {
     BINDINGS
         .iter()
         .find(|binding| binding.key == key && binding.on & on != 0)
         .map_or("?", |binding| binding.cap)
 }
-/// The keys this screen puts on its hint line.
+
 fn hints_for(on: u16) -> Vec<Hint> {
     BINDINGS
         .iter()
@@ -569,16 +389,11 @@ fn hints_for(on: u16) -> Vec<Hint> {
 }
 
 /// What `?` shows: every key of this screen, the quiet ones included.
-///
-/// Rendered from the same table the hint line and the decoder read, so a
-/// key that works and is not on this page cannot exist.
-#[must_use]
-pub fn keys_page(on: u16) -> String {
+fn keys_page(on: u16) -> String {
     let mut said = String::from("keys on this screen\n\n");
     let mut rows: Vec<Vec<String>> = Vec::new();
     for binding in BINDINGS.iter().filter(|binding| binding.on & on != 0) {
-        // One row per key, and a key spelled two ways — `k` and up — is
-        // one row with both caps, because it is one key.
+        // A key spelled two ways, `k` and up, is one row with both caps.
         match rows
             .iter_mut()
             .find(|row| row.get(1).is_some_and(|does| does == binding.does))
@@ -592,8 +407,7 @@ pub fn keys_page(on: u16) -> String {
     said
 }
 
-/// What the panel is looking at. The tool's own nouns, in the order the
-/// help page groups them.
+/// What the panel is looking at: the tool's own nouns.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Tab {
     #[default]
@@ -625,8 +439,7 @@ impl Tab {
     }
 
     /// Which bindings this tab answers to.
-    #[must_use]
-    pub fn keys(self) -> u16 {
+    fn keys(self) -> u16 {
         match self {
             Tab::Boxes => on::BOXES,
             Tab::Roles => on::ROLES,
@@ -637,493 +450,151 @@ impl Tab {
     }
 
     fn next(self) -> Tab {
-        let at = Tab::ALL.iter().position(|tab| *tab == self).unwrap_or(0);
-        Tab::ALL[(at + 1) % Tab::ALL.len()]
+        Tab::ALL[(self as usize + 1) % Tab::ALL.len()]
     }
 }
 
-/// One row of a tab that is not the box list: what it is keyed by, what
-/// it shows, and what the pane under the list says about it.
+/// One row of a tab that is not the box list.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SheetRow {
-    /// What acts on this row name it: a role's name, a secret's name, a
-    /// path in the store. The cursor holds this, not an index.
+    /// What an act on this row names it by: a role's name, a secret's
+    /// name, a path in the store.
     pub key: String,
     pub cells: Vec<String>,
     pub tone: Tone,
-    /// What the pane under the list says about this row, as label and
-    /// value. Laid out by the same body every other tab uses, so a label
-    /// one character longer cannot misalign one screen and not the rest.
-    pub detail: Vec<(&'static str, String)>,
+    pub detail: Vec<Detail>,
 }
 
-/// A tab's rows, gathered by the binary and rendered here.
-///
-/// The binary reads roles from disk, walks the store and runs the probes,
-/// because all three are I/O. What the rows say, how wide they are, which
-/// of them fit and what the keys do to them stays here.
+/// A tab's rows, gathered by the binary because reading roles, walking
+/// the store and probing the host are I/O.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Sheet {
-    pub columns: Vec<String>,
+    pub columns: Vec<Column>,
     pub rows: Vec<SheetRow>,
-    /// What to say when there are no rows, in this tab's own words.
+    /// What to say when there are no rows.
     pub empty: String,
-    /// One line under the table: a total, a verdict, a count.
     pub summary: Option<String>,
 }
 
-/// The box list and the cursor on it. Every box this host keeps, not only
-/// the running ones: an idle box is the thing you go back to, and one the
-/// control surface cannot show is one you cannot reach from it.
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub struct Tui {
-    pub boxes: Vec<Listing>,
-    /// What the last scan could not read, shown on the screen the panel
-    /// draws. Nothing prints these while the panel is up.
-    pub problems: Vec<String>,
-    /// Which tab is up, and what the others hold.
-    ///
-    /// The store walk and the host probes are expensive enough that
-    /// running them once a second would be its own defect, so a tab's
-    /// rows are asked for when it is opened rather than gathered with
-    /// the box list.
-    tab: Tab,
-    sheets: std::collections::BTreeMap<Tab, Sheet>,
-    /// The row the cursor is on in each tab, by that tab's row key.
-    ///
-    /// Not an index. The box list is sorted by when each box last ran and
-    /// it is rescanned once a second, so a box started in another
-    /// terminal re-sorts it under the cursor — and `d` does not ask, so
-    /// an index would stop whichever box had taken that row. One per tab,
-    /// so coming back to a tab comes back to the row you left.
-    selected: std::collections::BTreeMap<Tab, String>,
-    /// What the last key could not do here, shown under the hints and
-    /// cleared by the next key.
-    ///
-    /// Without it a key the panel understands but cannot act on — `d` on
-    /// a box that is not running — redraws an unchanged screen, which is
-    /// exactly what a key it does not understand already does. Two
-    /// different answers must not look the same.
-    note: Option<Said>,
-    /// An act waiting to be answered for. Held here rather than on a
-    /// screen of its own so the question, the keys that answer it and the
-    /// refusals around it are all one testable state machine — the panel
-    /// draws what this says and decides nothing.
-    pending: Option<Act>,
-    /// Whether the store tab counts what no box on this host references.
-    /// View state, like the filter: nothing on disk moves when it flips.
-    widened: bool,
-    /// What the list is narrowed to. Empty is every row.
+/// The cursor on one list and the filter that narrows it.
+///
+/// The cursor names its row by key, not by place: rows come, go and
+/// re-sort under it, and a key pressed after that must still act on the
+/// row it was on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct List<K> {
+    on: Option<K>,
     filter: String,
-    /// Whether the filter is being typed. While it is, a letter is a
-    /// letter rather than the key it spells.
-    typing: bool,
 }
 
-/// What the tab that is up has to show, once the filter has been applied.
-///
-/// One shape for every tab, so the cursor, the window, the fitting and
-/// the drawing are one body rather than five.
-struct Shown {
-    columns: Vec<String>,
-    cells: Vec<Vec<String>>,
-    keys: Vec<String>,
-    tones: Vec<Tone>,
-    empty: String,
-    summary: Option<String>,
-}
-
-impl Tui {
-    /// Everything a box can be searched by, which is everything about it
-    /// that a person knows.
-    ///
-    /// Read off the record rather than off the drawn row, so a filter
-    /// matches the same boxes whatever the clock says — the drawn row
-    /// carries an age, and an age changes every minute.
-    fn found(&self, entry: &Listing) -> bool {
-        // The common case, and the one on the redraw path: nothing is
-        // being searched for, so nothing has to be gathered to search.
-        if self.filter.is_empty() {
-            return true;
+impl<K> Default for List<K> {
+    fn default() -> Self {
+        List {
+            on: None,
+            filter: String::new(),
         }
-        let record = &entry.record;
-        let mut about: Vec<String> = vec![
-            record.id.clone(),
-            if entry.running.is_some() {
-                "running".to_owned()
-            } else {
-                "idle".to_owned()
-            },
-        ];
-        about.extend(
-            [
-                record.alias.as_deref(),
-                record.name.as_deref(),
-                record.role.as_deref(),
-                record.agent.as_deref(),
-            ]
-            .into_iter()
-            .flatten()
-            .map(str::to_owned),
-        );
-        about.extend(
-            record
-                .workspaces()
-                .map(|workspace| workspace.display().to_string()),
-        );
-        matches(&about, &self.filter)
-    }
-
-    /// The boxes the filter leaves.
-    fn rows(&self) -> Vec<&Listing> {
-        self.boxes
-            .iter()
-            .filter(|entry| self.found(entry))
-            .collect()
-    }
-
-    /// What the tab that is up shows, filtered.
-    fn shown(&self, now_unix: u64) -> Shown {
-        if self.tab == Tab::Boxes {
-            let rows = self.rows();
-            return Shown {
-                columns: crate::home::list_header(),
-                cells: rows
-                    .iter()
-                    .map(|entry| crate::home::list_row(entry, now_unix))
-                    .collect(),
-                keys: rows.iter().map(|entry| entry.record.id.clone()).collect(),
-                tones: rows
-                    .iter()
-                    .map(|entry| {
-                        if entry.running.is_some() {
-                            Tone::Good
-                        } else {
-                            Tone::Plain
-                        }
-                    })
-                    .collect(),
-                empty: if self.boxes.is_empty() {
-                    crate::home::NO_BOXES_YET.to_owned()
-                } else {
-                    format!("no box matches {}", self.filter)
-                },
-                summary: None,
-            };
-        }
-        let sheet = self.sheets.get(&self.tab).cloned().unwrap_or_default();
-        let rows: Vec<&SheetRow> = sheet
-            .rows
-            .iter()
-            .filter(|row| matches(&row.cells, &self.filter))
-            .collect();
-        Shown {
-            columns: sheet.columns,
-            cells: rows.iter().map(|row| row.cells.clone()).collect(),
-            keys: rows.iter().map(|row| row.key.clone()).collect(),
-            tones: rows.iter().map(|row| row.tone).collect(),
-            empty: if sheet.rows.is_empty() {
-                sheet.empty
-            } else {
-                format!("nothing matches {}", self.filter)
-            },
-            summary: sheet.summary,
-        }
-    }
-
-    /// What the cursor is on in the tab that is up.
-    fn key(&self) -> Option<&str> {
-        self.selected.get(&self.tab).map(String::as_str)
-    }
-
-    /// What the tab that is up is keyed by, filtered — and nothing else.
-    ///
-    /// Every caller that only has to find or move the cursor comes here
-    /// rather than to [`Tui::shown`], which renders every cell of every
-    /// row. A keypress asks this three or four times; rendering a table
-    /// to answer "which row is the cursor on" was the whole of the cost.
-    fn keys(&self) -> Vec<String> {
-        match self.tab {
-            Tab::Boxes => self
-                .rows()
-                .iter()
-                .map(|entry| entry.record.id.clone())
-                .collect(),
-            tab => self
-                .sheets
-                .get(&tab)
-                .into_iter()
-                .flat_map(|sheet| &sheet.rows)
-                .filter(|row| matches(&row.cells, &self.filter))
-                .map(|row| row.key.clone())
-                .collect(),
-        }
-    }
-
-    /// Hands a tab the rows the binary gathered for it.
-    pub fn show(&mut self, tab: Tab, sheet: Sheet) {
-        self.sheets.insert(tab, sheet);
-        if tab == self.tab {
-            self.anchor();
-        }
-    }
-
-    /// Whether the store tab should count what nothing references. Asked
-    /// by the caller that gathers those rows, because gathering is I/O.
-    #[must_use]
-    pub fn widened(&self) -> bool {
-        self.widened
-    }
-
-    /// Which tab the panel is on, for a caller that has to gather it.
-    #[must_use]
-    pub fn tab(&self) -> Tab {
-        self.tab
     }
 }
 
-/// One cursor on a list of `len` rows: where every screen's movement
-/// keys land, so no screen can drift on edge behavior.
-///
-/// A page is a screenful, so it is what the terminal is tall minus what
-/// the screen spends on itself — near enough that one row of overlap
-/// keeps a reader's place, which is what every pager does.
-fn moved(selected: usize, len: usize, key: Key, viewport: Viewport) -> usize {
-    let page = usize::from(viewport.or_fallback().height)
-        .saturating_sub(4)
-        .max(1);
-    step(selected, len.saturating_sub(1), page, key)
+impl<K: Clone + PartialEq> List<K> {
+    /// Whether a row that can be found by `about` is one the filter
+    /// leaves. A substring, whatever its case: a filter finds a row
+    /// already known to be there.
+    fn shows(&self, about: &[String]) -> bool {
+        let wanted = self.filter.to_lowercase();
+        self.filter.is_empty() || about.iter().any(|one| one.to_lowercase().contains(&wanted))
+    }
+
+    /// Where the cursor is among the rows the filter leaves.
+    fn at(&self, keys: &[K]) -> Option<usize> {
+        let on = self.on.as_ref()?;
+        keys.iter().position(|key| key == on)
+    }
+
+    /// Puts a cursor whose row is gone on the row now at `place`.
+    fn anchor(&mut self, keys: &[K], place: usize) {
+        if self.at(keys).is_none() {
+            self.on = keys.get(place.min(keys.len().saturating_sub(1))).cloned();
+        }
+    }
+
+    /// One press while the filter is being typed, and whether the typing
+    /// goes on. `enter` keeps what is typed, `esc` takes all of it back.
+    fn typed(&mut self, press: Press) -> bool {
+        match press {
+            Press::Enter => return false,
+            Press::Escape => {
+                self.filter.clear();
+                return false;
+            }
+            Press::Backspace => {
+                self.filter.pop();
+            }
+            Press::Typed(c) => self.filter.push(c),
+            Press::Tab
+            | Press::Up
+            | Press::Down
+            | Press::Home
+            | Press::End
+            | Press::PageUp
+            | Press::PageDown => {}
+        }
+        true
+    }
+
+    /// What is left of `key` for the screen once the list has done what
+    /// is its own: moved the cursor, or taken a filter back.
+    fn took(&mut self, key: Key, keys: &[K], page: usize) -> Option<Key> {
+        match key {
+            Key::Up | Key::Down | Key::Top | Key::Bottom | Key::PageUp | Key::PageDown => {
+                let last = keys.len().saturating_sub(1);
+                let at = step(self.at(keys).unwrap_or(0), last, page, key);
+                self.on = keys.get(at).cloned();
+                None
+            }
+            Key::Cancel if !self.filter.is_empty() => {
+                self.filter.clear();
+                None
+            }
+            other => Some(other),
+        }
+    }
+
+    /// What a heading says about the filter: rows missing for a reason
+    /// nobody can see would read as rows that are not there.
+    fn narrowed(&self, typing: bool, shown: usize, of: usize) -> String {
+        if typing {
+            format!("   /{}_", self.filter)
+        } else if self.filter.is_empty() {
+            String::new()
+        } else {
+            format!(
+                "   /{}   {shown} of {of}   {} clears",
+                self.filter,
+                cap_for(Key::Cancel, on::PICK)
+            )
+        }
+    }
 }
 
-/// The one cursor arithmetic: a row list and a block of text move the
-/// same way, and a rule written twice is an edge got wrong twice.
+/// Where a movement key takes a cursor at `at` in `0..=last`. One body,
+/// so a list and a text move the same way.
 fn step(at: usize, last: usize, page: usize, key: Key) -> usize {
+    let page = page.max(1);
     match key {
         Key::Up => at.saturating_sub(1),
-        Key::Down => (at + 1).min(last),
+        Key::Down => at.saturating_add(1).min(last),
         Key::Top => 0,
         Key::Bottom => last,
         Key::PageUp => at.saturating_sub(page),
-        Key::PageDown => (at + page).min(last),
-        _ => at,
+        Key::PageDown => at.saturating_add(page).min(last),
+        _ => at.min(last),
     }
 }
 
-/// Name-and-value lines laid out in one column and cut to `width`.
-///
-/// One body for every tab: a label column guessed per builder misaligns
-/// the moment a label gains a character, and which end of a value is
-/// dropped — a path keeps its tail, everything else its head — is a
-/// decision, not something five places should each make.
-fn laid_out(says: Vec<Says>, width: usize) -> Vec<Field> {
-    let column = says
-        .iter()
-        .map(|one| table::display_width(one.name))
-        .max()
-        .unwrap_or(0)
-        + GAP;
-    says.into_iter()
-        .map(|one| {
-            let room = width.saturating_sub(column);
-            let value = if one.path {
-                table::truncate_head(&one.value, room)
-            } else {
-                table::truncate_tail(&one.value, room)
-            };
-            Field {
-                text: format!("{:column$}{value}", one.name).trim_end().to_owned(),
-                tone: one.tone,
-            }
-        })
-        .collect()
-}
-
-/// One character of a filter being typed, wherever it is being typed.
-///
-/// The box list and every picker narrow the same way, and a rule written
-/// twice is a rule that drifts: `enter` keeps what is typed and gives the
-/// letters back to the keys, `esc` takes the whole filter back, and half
-/// a filter left behind is a list hiding rows for a reason nobody can see.
-fn typing(filter: &mut String, typing: &mut bool, press: Press) {
-    match press {
-        Press::Enter => *typing = false,
-        Press::Escape => {
-            *typing = false;
-            filter.clear();
-        }
-        Press::Backspace => {
-            filter.pop();
-        }
-        Press::Typed(c) => filter.push(c),
-        _ => {}
-    }
-}
-
-/// Whether a row's cells hold what was typed, ignoring case.
-///
-/// Substring and not a pattern language: a filter is for finding the row
-/// you already know is there, and every character of a regex is a
-/// character somebody meant to search for.
-fn matches(cells: &[String], filter: &str) -> bool {
-    if filter.is_empty() {
-        return true;
-    }
-    let wanted = filter.to_lowercase();
-    cells
-        .iter()
-        .any(|cell| cell.to_lowercase().contains(&wanted))
-}
-
-/// The rows a list shows, where its cursor lands among them, and what it
-/// is not showing.
-///
-/// One body for the box table and every picker: a picker that scrolled
-/// differently from the list it was opened over would be two answers to
-/// one question, and the arithmetic here — the window, the cursor
-/// rebased into it, whether a scroll line is owed — is that question.
-fn listed(
-    cells: Vec<Vec<String>>,
-    tones: &[Tone],
-    cursor: Option<usize>,
-    room: usize,
-) -> (Vec<Row>, Option<usize>, Option<Scroll>) {
-    let total = cells.len();
-    let window = window(total, cursor.unwrap_or(0), room);
-    let rows = window
-        .clone()
-        .zip(cells.into_iter().skip(window.start))
-        .map(|(at, cells)| Row {
-            cells,
-            tone: tones.get(at).copied().unwrap_or(Tone::Plain),
-        })
-        .collect();
-    (
-        rows,
-        cursor
-            .and_then(|at| at.checked_sub(window.start))
-            .filter(|at| *at < window.len()),
-        (!window.is_empty() && window.len() < total).then(|| Scroll {
-            first: window.start,
-            shown: window.len(),
-            total,
-        }),
-    )
-}
-
-/// Which slice of `total` rows is on screen, given `room` lines for them.
-///
-/// A pure function of the cursor, with no remembered offset: two screens
-/// drawn from one state are identical, and nothing can be left pointing
-/// at a row that has gone. The cursor sits in the middle of the window
-/// wherever the list is long enough for it to.
-fn window(total: usize, cursor: usize, room: usize) -> std::ops::Range<usize> {
-    let room = room.min(total);
-    if room == 0 {
-        return 0..0;
-    }
-    let first = cursor
-        .saturating_sub(room / 2)
-        .min(total.saturating_sub(room));
-    first..first + room
-}
-
-/// The columns of the box table that fit `width`, and the cells cut to
-/// them.
-///
-/// Columns go in [`DROP_ORDER`] until the rest fit, then the path column
-/// takes whatever is left. Dropping rather than squeezing every column:
-/// six columns cut to four characters each is a table that fits and says
-/// nothing, and the detail pane holds everything dropped here.
-fn fit_columns(rows: &[Vec<String>], width: usize) -> (Vec<Column>, Vec<Vec<String>>) {
-    let count = rows.first().map_or(0, Vec::len);
-    let natural: Vec<usize> = (0..count)
-        .map(|column| {
-            rows.iter()
-                .filter_map(|row| row.get(column))
-                .map(|cell| table::display_width(cell))
-                .max()
-                .unwrap_or(0)
-        })
-        .collect();
-    let spread = |kept: &[usize]| -> usize {
-        kept.iter().map(|&at| natural[at]).sum::<usize>() + GAP * kept.len().saturating_sub(1)
-    };
-
-    // A column whose every cell is the dash carries nothing, so it goes
-    // before one that carries something, whatever the order below says.
-    let blank = |column: usize| {
-        rows.iter()
-            .skip(1)
-            .all(|row| matches!(row.get(column).map(String::as_str), None | Some("-" | "")))
-    };
-    let order = DROP_ORDER
-        .iter()
-        .filter(|at| blank(**at))
-        .chain(DROP_ORDER.iter().filter(|at| !blank(**at)));
-
-    let mut kept: Vec<usize> = (0..count).collect();
-    for dropped in order {
-        if spread(&kept) <= width {
-            break;
-        }
-        kept.retain(|at| at != dropped);
-    }
-    // The path column is last and flexible: what it cannot have, it is
-    // cut to. Below `PATH_MIN` it is carrying nothing, so it goes too.
-    let mut widths: Vec<usize> = kept.iter().map(|&at| natural[at]).collect();
-    if let Some(flex) = kept.iter().position(|&at| at == WORKSPACE) {
-        let others = spread(&kept) - natural[WORKSPACE];
-        let room = width.saturating_sub(others);
-        if room < PATH_MIN {
-            kept.remove(flex);
-            widths.remove(flex);
-        } else {
-            widths[flex] = natural[WORKSPACE].min(room);
-        }
-    }
-    // Whatever is still too wide loses columns from the right, down to
-    // one — a table of no columns is a screen that says nothing at all.
-    while kept.len() > 1 && widths.iter().sum::<usize>() + GAP * (kept.len() - 1) > width {
-        kept.pop();
-        widths.pop();
-    }
-    let others: usize =
-        widths.iter().rev().skip(1).sum::<usize>() + GAP * kept.len().saturating_sub(1);
-    if let Some(last) = widths.last_mut() {
-        *last = (*last).min(width.saturating_sub(others));
-    }
-
-    let columns = kept
-        .iter()
-        .zip(&widths)
-        .map(|(&at, &wide)| Column {
-            title: rows
-                .first()
-                .and_then(|header| header.get(at))
-                .cloned()
-                .unwrap_or_default(),
-            width: u16::try_from(wide).unwrap_or(u16::MAX),
-        })
-        .collect();
-    let cut = |row: &Vec<String>| -> Vec<String> {
-        kept.iter()
-            .zip(&widths)
-            .map(|(&at, &wide)| {
-                let cell = row.get(at).map(String::as_str).unwrap_or_default();
-                if at == WORKSPACE {
-                    table::truncate_head(cell, wide)
-                } else {
-                    table::truncate_tail(cell, wide)
-                }
-            })
-            .collect()
-    };
-    (columns, rows.iter().skip(1).map(cut).collect())
-}
-
-/// The keys the TUI understands, already decoded from the terminal.
+/// The keys the screens understand, decoded from a press.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Key {
+enum Key {
     Up,
     Down,
     Top,
@@ -1138,82 +609,59 @@ pub enum Key {
     Remove,
     /// Reset a box, or run the probes again: what this tab starts over.
     Reset,
-    /// Name a box without starting it.
     Rename,
     /// Widen what the store would give back to what nothing references.
     Widen,
-    /// Narrow the list to what matches what you type next.
     Filter,
-    /// Every command this tool has, as a list to pick from.
     Palette,
     NextTab,
-    /// Every key of this screen, on a screen of its own.
     Help,
-    /// Take back what is up — a filter, a question — or leave.
+    /// Take back what is up, or leave when nothing is.
     Cancel,
-    /// The one key that answers a question. Anything else cancels it, so
-    /// a stray press can never delete an agent's history.
+    /// The one key that answers a question.
     Yes,
     Quit,
 }
 
-/// Something the panel does without leaving the screen, and the outcome
-/// comes back to it through [`Tui::acted`].
-///
-/// One type rather than one closure per verb: the panel hands these to a
-/// single caller, so a new in-place act is a variant here and nothing else
-/// has to change shape.
+/// Something the panel does without leaving the screen. The outcome comes
+/// back through [`Panel::acted`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Act {
     /// Kill this box's PID 1; its own `wormhole box` cleans up.
     Stop(u32),
-    /// Take this box away: its home, and everything the agent kept in it.
     Remove(String),
-    /// Take this role's name back. The directory it points at is left
-    /// alone; a name is all an install is.
+    /// Take this role's name back. What it points at is left alone.
     Uninstall(String),
     /// Keep a value the recipes ask for, for every box.
     Keep(String, String),
-    /// Forget a kept secret. The next box that asks for it asks you.
     Forget(String),
-    /// Give back what the store can prove is finished with, and — when
-    /// the store tab is widened — what no box here references either.
+    /// Give back what the store can prove is finished with and, widened,
+    /// what no box here references either.
     Sweep(bool),
-    /// Empty this box's home, keeping the box itself — same id, same
-    /// name, same workspace, nothing the agent wrote.
+    /// Empty this box's home, keeping the box itself.
     Reset(String),
-    /// Give this box a name to type instead of its id.
     Rename(String, String),
 }
 
 impl Act {
-    /// The question this has to be answered for, or `None` when it needs
-    /// no answer — which is also the note the screen shows while it is
-    /// waiting, so an act with nothing to ask puts nothing up.
-    ///
-    /// Stopping needs none: it ends a process the same row starts again,
-    /// so a confirm there would be friction over nothing. Removing and
-    /// resetting both take an agent's history, which no key press should
-    /// be able to do by accident.
+    /// What has to be answered before this is done, or `None` when it can
+    /// be undone by doing it again: a stopped box starts, a name changes.
     fn question(&self) -> Option<String> {
         match self {
-            // Naming is reversible by naming again, so it asks nothing.
             Act::Stop(_) | Act::Rename(..) | Act::Keep(..) => None,
             Act::Remove(id) => Some(format!(
                 "remove box {id}? its home goes with it — history, logins, \
-                 and whatever the agent installed. y confirm, any other key cancel"
+                 and whatever the agent installed."
             )),
             Act::Uninstall(name) => Some(format!(
                 "uninstall role {name}? the name goes; the directory or the \
-                 commit it points at is left alone. y confirm, any other key cancel"
+                 commit it points at is left alone."
             )),
             Act::Forget(name) => Some(format!(
-                "forget {name}? the next box whose recipe asks for it asks you \
-                 again. y confirm, any other key cancel"
+                "forget {name}? the next box whose recipe asks for it asks you again."
             )),
             Act::Sweep(widened) => Some(format!(
-                "give back everything the store can prove is finished with{}? \
-                 y confirm, any other key cancel",
+                "give back everything the store can prove is finished with{}?",
                 if *widened {
                     ", and everything no box here references"
                 } else {
@@ -1222,14 +670,14 @@ impl Act {
             )),
             Act::Reset(id) => Some(format!(
                 "reset box {id}? it keeps its id, name and workspace, and starts \
-                 next time with an empty home. y confirm, any other key cancel"
+                 next time with an empty home."
             )),
         }
     }
 
-    /// What the screen says once it has happened. Public because the
-    /// commands say the same thing when they do the same work, and two
-    /// sentences for one act would drift.
+    /// What the screen says once it has happened, and what the command
+    /// that does the same work prints.
+    #[must_use]
     pub fn done(&self) -> String {
         match self {
             Act::Stop(_) => "stopping that box".to_owned(),
@@ -1244,424 +692,411 @@ impl Act {
     }
 }
 
-/// What the binary must do after a key: leave the panel for something
-/// else, or do one thing here and stay.
+/// What the binary must do after a key on the panel.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
     Redraw,
-    /// Leave the TUI and join this running box (`wormhole attach <id>`).
+    /// Leave the panel and join this running box.
     Attach(String),
-    /// there. The list is the binary's to gather: which directories still
-    /// exist is not something this crate may look up.
+    /// Leave the panel and ask which workspace to start this idle box in.
     Workspaces(String),
-    /// Leave the TUI and start another box in the current workspace.
+    /// Leave the panel and start another box in the current workspace.
     New,
-    /// Put this text on a screen of its own, with nothing to agree to.
-    /// What `?` answers with, and where a report goes.
+    /// Put this text on a screen of its own.
     Read(String),
-    /// Go to this tab, and gather its rows.
+    /// Go to this tab.
     Goto(Tab),
     /// Run this command line and put what it printed on a screen.
     Run(Vec<String>),
     /// Every command this tool has, as a list to pick from.
     Commands(Vec<Entry>),
-    /// Gather this tab's rows and hand them back through `show`.
+    /// Read this tab's rows again and hand them back.
     Gather(Tab),
     /// Show this role's whole recipe.
     Show(String),
     /// Ask which role to install, then install it.
     Install,
-    /// Ask for a secret to keep, masked.
+    /// Ask for a secret to keep.
     Keep,
     /// Ask for a name for this box, then set it.
     Name(String),
     Quit,
-    /// Do this without leaving the panel, then report through
-    /// [`Tui::acted`]. Made only by [`Tui::put`], once any question the
-    /// act carries has been answered.
+    /// Do this, then report through [`Panel::acted`]. Made only by
+    /// [`Panel::put`], once any question the act carries is answered.
     Do(Act),
-    /// An act not yet asked about: goes through [`Tui::put`].
+    /// An act not yet asked about: it goes through [`Panel::put`].
     Ask(Act),
 }
 
-impl Tui {
-    /// Swaps in a fresh scan, keeping the cursor on the box it was on.
-    ///
-    /// When that box is gone the cursor stays where it was on the screen,
-    /// which is the row that took its place — the one behaviour an index
-    /// got right, kept without the one it got wrong.
+/// Who the keyboard belongs to on the panel.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Mode {
+    /// Keys are commands. With what the last one came to, when that has
+    /// to be said: a key that could not act must not look like a key the
+    /// panel does not know.
+    Keys(Option<Note>),
+    /// Letters go into the filter.
+    Filter,
+    /// A question is up, and this is its act and its words.
+    Question(Act, String),
+}
+
+impl Default for Mode {
+    fn default() -> Self {
+        Mode::Keys(None)
+    }
+}
+
+/// How each column of the box table gives way, in the order of
+/// [`home::list_header`]. The name goes first: several boxes share one,
+/// and the lines under the list show it anyway.
+const BOX_FITS: [Fit; 8] = [
+    Fit::Fixed,
+    Fit::Drop(0),
+    Fit::Drop(4),
+    Fit::Fixed,
+    Fit::Drop(1),
+    Fit::Drop(2),
+    Fit::Drop(3),
+    Fit::Flex(Keeps::End),
+];
+
+/// The panel: every box this host keeps, running or idle, and a tab for
+/// each of the tool's other nouns.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Panel {
+    boxes: Vec<Listing>,
+    /// What the last scan could not read.
+    problems: Vec<String>,
+    tab: Tab,
+    /// The rows of every tab but the box list, as last gathered.
+    sheets: BTreeMap<Tab, Sheet>,
+    /// One cursor and filter a tab, so coming back to a tab comes back to
+    /// the row it was left on.
+    lists: [List<String>; Tab::ALL.len()],
+    mode: Mode,
+    /// Whether the store tab counts what no box on this host references.
+    widened: bool,
+}
+
+/// Everything a box can be found by. Read off the record, not the drawn
+/// row: that carries an age, which changes every minute.
+fn about(entry: &Listing) -> Vec<String> {
+    let record = &entry.record;
+    let state = if entry.running.is_some() {
+        "running"
+    } else {
+        "idle"
+    };
+    [Some(record.id.as_str()), Some(state)]
+        .into_iter()
+        .chain([
+            record.alias.as_deref(),
+            record.name.as_deref(),
+            record.role.as_deref(),
+            record.agent.as_deref(),
+        ])
+        .flatten()
+        .map(str::to_owned)
+        .chain(
+            record
+                .workspaces()
+                .map(|workspace| workspace.display().to_string()),
+        )
+        .collect()
+}
+
+/// What the table has no column for: the workspaces most of all.
+fn box_detail(entry: &Listing, exists: &dyn Fn(&Path) -> bool) -> Vec<Detail> {
+    let record = &entry.record;
+    let mut detail = vec![
+        Detail::or_dash("alias", record.alias.as_deref()),
+        match entry.running {
+            Some(pid) => Detail::said("state", format!("running (pid {pid})")).toned(Tone::Good),
+            None => Detail::said("state", "idle").toned(Tone::Dim),
+        },
+        Detail::or_dash("product", record.agent.as_deref()),
+        match record.source.as_deref() {
+            Some(source) => Detail::said("role", source),
+            None => Detail::said("role", "this workspace's wormhole.toml").toned(Tone::Dim),
+        },
+        Detail::said("workspaces", ""),
+    ];
+    for one in home::served(record, exists) {
+        let mark = one.mark();
+        let path = one.path.display();
+        detail.push(
+            Detail::path(
+                "",
+                if mark.is_empty() {
+                    path.to_string()
+                } else {
+                    format!("{path}  {mark}")
+                },
+            )
+            .toned(if one.gone { Tone::Bad } else { Tone::Plain }),
+        );
+    }
+    detail
+}
+
+impl Panel {
+    fn list(&self) -> &List<String> {
+        &self.lists[self.tab as usize]
+    }
+
+    fn list_mut(&mut self) -> &mut List<String> {
+        &mut self.lists[self.tab as usize]
+    }
+
+    /// The boxes the filter leaves.
+    fn shown_boxes(&self) -> impl Iterator<Item = &Listing> {
+        let list = &self.lists[Tab::Boxes as usize];
+        self.boxes
+            .iter()
+            .filter(move |entry| list.filter.is_empty() || list.shows(&about(entry)))
+    }
+
+    /// The rows of the tab that is up, when it is not the box list.
+    fn sheet_rows(&self) -> impl Iterator<Item = &SheetRow> {
+        self.sheets
+            .get(&self.tab)
+            .into_iter()
+            .flat_map(|sheet| &sheet.rows)
+            .filter(|row| self.list().shows(&row.cells))
+    }
+
+    /// What the rows of the tab that is up are keyed by, filtered.
+    fn keys(&self) -> Vec<String> {
+        match self.tab {
+            Tab::Boxes => self
+                .shown_boxes()
+                .map(|entry| entry.record.id.clone())
+                .collect(),
+            Tab::Roles | Tab::Store | Tab::Secrets | Tab::Doctor => {
+                self.sheet_rows().map(|row| row.key.clone()).collect()
+            }
+        }
+    }
+
+    /// How many rows the tab that is up holds before the filter.
+    fn all(&self) -> usize {
+        match self.tab {
+            Tab::Boxes => self.boxes.len(),
+            Tab::Roles | Tab::Store | Tab::Secrets | Tab::Doctor => self
+                .sheets
+                .get(&self.tab)
+                .map_or(0, |sheet| sheet.rows.len()),
+        }
+    }
+
+    /// Where the cursor is among the rows shown. Derived, never stored.
+    fn row(&self) -> Option<usize> {
+        self.list().at(&self.keys())
+    }
+
+    /// Puts a cursor whose row is gone on the row now at `place`.
+    fn anchor(&mut self, place: usize) {
+        let keys = self.keys();
+        self.list_mut().anchor(&keys, place);
+    }
+
+    /// The box the cursor is on. Only the box list has one.
+    fn here(&self) -> Option<&Listing> {
+        if self.tab != Tab::Boxes {
+            return None;
+        }
+        let on = self.list().on.as_ref()?;
+        self.shown_boxes().find(|entry| entry.record.id == *on)
+    }
+
+    /// The key of the row the cursor is on.
+    fn key(&self) -> Option<&str> {
+        self.row()?;
+        self.list().on.as_deref()
+    }
+
+    /// Swaps in a fresh scan. The cursor stays on its box, and when that
+    /// box is gone, on the row that took its place.
     pub fn refresh(&mut self, scan: Scan) {
         let was = self.row();
         self.boxes = scan.boxes;
         self.problems = scan.problems;
-        if self.tab == Tab::Boxes && self.row().is_none() {
-            let rows = self.rows();
-            let at = was.unwrap_or(0).min(rows.len().saturating_sub(1));
-            match rows.get(at) {
-                Some(entry) => {
-                    self.selected.insert(Tab::Boxes, entry.record.id.clone());
-                }
-                None => {
-                    self.selected.remove(&Tab::Boxes);
-                }
-            }
+        if self.tab == Tab::Boxes {
+            self.anchor(was.unwrap_or(0));
         }
     }
 
-    /// Where the cursor is in the tab that is up, as an index into what
-    /// that tab is showing. Derived, never stored: an index kept beside
-    /// the key is a second answer to one question, and the two can
-    /// disagree.
-    fn row(&self) -> Option<usize> {
-        let wanted = self.key()?;
-        self.keys().iter().position(|key| key == wanted)
+    /// Hands a tab the rows the binary gathered for it.
+    pub fn show(&mut self, tab: Tab, sheet: Sheet) {
+        let was = self.row();
+        self.sheets.insert(tab, sheet);
+        if tab == self.tab {
+            self.anchor(was.unwrap_or(0));
+        }
     }
 
-    /// The box the cursor is on. Only the box list has one; every other
-    /// tab acts on a row key instead.
-    fn here(&self) -> Option<&Listing> {
-        let wanted = self.key()?;
-        self.rows()
-            .into_iter()
-            .find(|entry| entry.record.id == wanted)
-    }
-
-    /// The box the cursor is on, for a caller that has to look it up.
+    /// Whether the store tab should count what nothing references, for
+    /// the caller that gathers those rows.
     #[must_use]
-    pub fn selected(&self) -> Option<&str> {
-        self.here().map(|entry| entry.record.id.as_str())
+    pub fn widened(&self) -> bool {
+        self.widened
+    }
+
+    #[must_use]
+    pub fn tab(&self) -> Tab {
+        self.tab
     }
 
     fn refuse(&mut self, why: &str) -> Action {
-        self.note = Some(Said {
+        self.mode = Mode::Keys(Some(Note {
             text: why.to_owned(),
             level: Level::Refusal,
-        });
+        }));
         Action::Redraw
     }
 
-    /// Enter does the one thing that row allows: join a box that is
-    /// running, start one that is not. Nothing else could be meant, so
-    /// nothing else has to be typed.
-    pub fn update(&mut self, press: Press, viewport: Viewport) -> Action {
-        // A refusal answers one key press. Cleared here, so it can never
-        // go on describing a key the user has already moved past.
-        self.note = None;
-        // A filter being typed owns the letters. `w` is a key on this
-        // screen and a character in a search, and the only thing that can
-        // tell them apart is what the screen is doing with characters —
-        // which is why the binary reports presses and this decides.
-        if self.typing {
-            return self.filtering(press);
-        }
-        // A question owns the whole keyboard until it is answered: `y`
-        // does it, everything else — `q` included — takes it back. Taken
-        // rather than read, so no key can leave the question standing.
-        if let Some(act) = self.pending.take() {
-            return match command(press, on::BOXES) {
+    pub fn update(&mut self, press: Press, seen: Seen) -> Action {
+        // Taken, so what the last key came to never outlives the next
+        // key, and no key can leave a question standing.
+        match std::mem::take(&mut self.mode) {
+            Mode::Filter => {
+                if self.list_mut().typed(press) {
+                    self.mode = Mode::Filter;
+                }
+                self.anchor(0);
+                Action::Redraw
+            }
+            Mode::Question(act, _) => match command(press, on::TABS) {
                 Some(Key::Yes) => Action::Do(act),
-                // Saying so, because a cancelled question that redrew an
-                // unchanged screen looked exactly like a key the panel
-                // does not know.
                 _ => self.refuse("cancelled; nothing was touched"),
-            };
+            },
+            Mode::Keys(_) => match command(press, self.tab.keys()) {
+                Some(key) => self.pressed(key, seen),
+                None => Action::Redraw,
+            },
         }
-        let Some(key) = command(press, self.tab.keys()) else {
+    }
+
+    fn pressed(&mut self, key: Key, seen: Seen) -> Action {
+        let keys = self.keys();
+        let Some(key) = self.list_mut().took(key, &keys, seen.page) else {
+            self.anchor(0);
             return Action::Redraw;
         };
-        // Moving is the same on every tab: rows are rows.
-        if matches!(
-            key,
-            Key::Up | Key::Down | Key::Top | Key::Bottom | Key::PageUp | Key::PageDown
-        ) {
-            let keys = self.keys();
-            let at = moved(self.row().unwrap_or(0), keys.len(), key, viewport);
-            self.point(keys.get(at).cloned());
-            return Action::Redraw;
-        }
-        // What a key does to a row depends on which tab the row is in:
-        // `x` takes a box away, uninstalls a role, forgets a secret and
-        // gives the store back. One word each, in the hints of the tab
-        // it belongs to.
-        // Leaving, the filter, the tabs, the keys and the commands work
-        // the same wherever you are, so they are answered once.
-        if let Some(action) = self.anywhere(key) {
-            return action;
-        }
-        if self.tab != Tab::Boxes {
-            return self.on_sheet(key);
-        }
         match key {
-            Key::New => Action::New,
-            // A box that is running is already somewhere, so joining it
-            // is the one thing that row allows. A box that is not has a
-            // place to start, and which place is the next question —
-            // asked rather than guessed, because the guess was right
-            // often enough to be invisible and wrong with no way to say
-            // so.
-            Key::Enter => match self.here() {
-                Some(entry) if entry.running.is_some() => Action::Attach(entry.record.id.clone()),
-                Some(entry) => Action::Workspaces(entry.record.id.clone()),
-                None => Action::Redraw,
-            },
-            Key::Stop => match self.here().map(|entry| entry.running) {
-                Some(Some(pid)) => Action::Do(Act::Stop(pid)),
-                // Stopping an idle box would mean killing nothing — which
-                // is said, not silently done.
-                Some(None) => self.refuse("that box is not running; enter starts it again"),
-                None => Action::Redraw,
-            },
-            Key::Rename => match self.here() {
-                Some(entry) if entry.running.is_some() => self.refuse(
-                    "that box is running; a name it started under cannot be changed under it",
-                ),
-                Some(entry) => Action::Name(entry.record.id.clone()),
-                None => Action::Redraw,
-            },
-            Key::Remove => self.ask(Act::Remove),
-            Key::Reset => self.ask(Act::Reset),
-            // Keys the box list names on other tabs, movement handled
-            // above, and the one key that is only ever an answer to a
-            // question that is not up.
+            Key::Quit | Key::Cancel => Action::Quit,
+            Key::Filter => {
+                self.mode = Mode::Filter;
+                Action::Redraw
+            }
+            Key::NextTab => self.goto(self.tab.next()),
+            Key::Help => Action::Read(keys_page(self.tab.keys())),
+            Key::Palette => Action::Commands(self.commands()),
+            key if self.tab == Tab::Boxes => self.on_box(key),
+            key => self.on_sheet(key),
+        }
+    }
+
+    /// What a key does to the box the cursor is on.
+    fn on_box(&mut self, key: Key) -> Action {
+        if key == Key::New {
+            return Action::New;
+        }
+        let Some(entry) = self.here() else {
+            return Action::Redraw;
+        };
+        let id = entry.record.id.clone();
+        match (key, entry.running) {
+            (Key::Enter, Some(_)) => Action::Attach(id),
+            (Key::Enter, None) => Action::Workspaces(id),
+            (Key::Stop, Some(pid)) => Action::Do(Act::Stop(pid)),
+            (Key::Stop, None) => self.refuse(&format!(
+                "that box is not running; {} starts it again",
+                cap_for(Key::Enter, on::BOXES)
+            )),
+            (Key::Rename, Some(_)) => self
+                .refuse("that box is running; a name it started under cannot be changed under it"),
+            (Key::Rename, None) => Action::Name(id),
+            // Both touch the home a running agent is writing to.
+            (Key::Remove | Key::Reset, Some(_)) => self.refuse(&format!(
+                "that box is running; {} stops it first",
+                cap_for(Key::Stop, on::BOXES)
+            )),
+            (Key::Remove, None) => self.put(Act::Remove(id)),
+            (Key::Reset, None) => self.put(Act::Reset(id)),
             _ => Action::Redraw,
         }
     }
 
-    /// What a key does on any tab, or nothing when it is that tab's own.
-    fn anywhere(&mut self, key: Key) -> Option<Action> {
-        Some(match key {
-            Key::Quit => Action::Quit,
-            // One key for "take back what is up", and only when nothing
-            // is up does it leave. A filter typed by mistake must not
-            // cost the panel.
-            Key::Cancel if self.filter.is_empty() => Action::Quit,
-            Key::Cancel => {
-                self.filter.clear();
-                self.anchor();
-                Action::Redraw
-            }
-            Key::Filter => {
-                self.typing = true;
-                Action::Redraw
-            }
-            Key::NextTab => self.go(self.tab.next()),
-            Key::Help => Action::Read(keys_page(self.tab.keys())),
-            Key::Palette => Action::Commands(self.commands()),
-            _ => return None,
-        })
-    }
-
-    /// Moves to a tab and asks for its rows.
-    ///
-    /// Asked for rather than gathered with the box list, because walking
-    /// the store and running the host probes are seconds of work each and
-    /// the box list is rescanned every second.
-    fn go(&mut self, tab: Tab) -> Action {
-        self.tab = tab;
-        // The filter belongs to the list it was typed over. Carried to
-        // the next tab it would hide rows there for a reason typed
-        // somewhere else.
-        self.filter.clear();
-        self.typing = false;
-        self.anchor();
-        Action::Gather(tab)
-    }
-
     /// What a key does on a tab that is not the box list.
-    ///
-    /// The rows of those tabs are a name and some cells, so the acts are
-    /// the same shape as the box list's and the differences are words.
     fn on_sheet(&mut self, key: Key) -> Action {
-        let tab = self.tab;
-        match key {
-            // Probing a host is the one act that is its own refresh.
-            Key::Reset if tab == Tab::Doctor => Action::Gather(tab),
-            // A view toggle, not an act: nothing on disk changes, so it
-            // has nothing to report and nothing to ask.
-            Key::Widen if tab == Tab::Store => {
+        let row = self.key().map(str::to_owned);
+        match (self.tab, key, row) {
+            (Tab::Doctor, Key::Reset, _) => Action::Gather(Tab::Doctor),
+            (Tab::Store, Key::Widen, _) => {
                 self.widened = !self.widened;
-                Action::Gather(tab)
+                Action::Gather(Tab::Store)
             }
-            Key::Add => match tab {
-                Tab::Roles => Action::Install,
-                Tab::Secrets => Action::Keep,
-                _ => Action::Redraw,
-            },
-            // Every row of the store is a thing on disk, and what `x`
-            // gives back is what the sweep has proven, not one row.
-            Key::Remove if tab == Tab::Store => {
-                let widened = self.widened;
-                self.put(Act::Sweep(widened))
-            }
-            Key::Enter | Key::Remove => {
-                let Some(name) = self.key().map(str::to_owned) else {
-                    return Action::Redraw;
-                };
-                match (key, tab) {
-                    (Key::Enter, Tab::Roles) => Action::Show(name),
-                    (Key::Remove, Tab::Roles) => self.put(Act::Uninstall(name)),
-                    (Key::Remove, Tab::Secrets) => self.put(Act::Forget(name)),
-                    _ => Action::Redraw,
-                }
-            }
+            // What `x` gives back is what the sweep has proven, not a row.
+            (Tab::Store, Key::Remove, _) => self.put(Act::Sweep(self.widened)),
+            (Tab::Roles, Key::Add, _) => Action::Install,
+            (Tab::Roles, Key::Enter, Some(name)) => Action::Show(name),
+            (Tab::Roles, Key::Remove, Some(name)) => self.put(Act::Uninstall(name)),
+            (Tab::Secrets, Key::Add, _) => Action::Keep,
+            (Tab::Secrets, Key::Remove, Some(name)) => self.put(Act::Forget(name)),
             _ => Action::Redraw,
         }
     }
 
     /// Puts an act's question up, or does it when it asks nothing.
-    ///
-    /// A question is a note like any other. `update` clears the note on
-    /// every key, which is exactly when a question has to go — so one
-    /// field holds both and they cannot both be up by construction
-    /// rather than by comment.
     pub fn put(&mut self, act: Act) -> Action {
         match act.question() {
             None => Action::Do(act),
-            Some(text) => {
-                self.note = Some(Said {
-                    text,
-                    level: Level::Question,
-                });
-                self.pending = Some(act);
+            Some(question) => {
+                let answers = format!(
+                    "{question} {} confirm, any other key cancel",
+                    cap_for(Key::Yes, on::TABS)
+                );
+                self.mode = Mode::Question(act, answers);
                 Action::Redraw
             }
         }
     }
 
-    /// What a press does while a filter is being typed. Everything is a
-    /// character except the few keys that end the typing.
-    fn filtering(&mut self, press: Press) -> Action {
-        typing(&mut self.filter, &mut self.typing, press);
-        self.anchor();
-        Action::Redraw
-    }
-
-    /// Puts the cursor on a row that is actually shown.
-    ///
-    /// A filter can hide the box the cursor was on. Leaving it there
-    /// would leave every key acting on a row nobody can see.
-    fn anchor(&mut self) {
-        if self.row().is_none() {
-            self.point(self.keys().first().cloned());
-        }
-    }
-
-    /// Puts the cursor of the tab that is up on this row, or on nothing.
-    fn point(&mut self, key: Option<String>) {
-        match key {
-            Some(key) => {
-                self.selected.insert(self.tab, key);
-            }
-            None => {
-                self.selected.remove(&self.tab);
-            }
-        }
-    }
-
-    /// Puts a question about the selected box on the screen, or says why
-    /// there is nothing to ask.
-    ///
-    /// Both acts need the box idle for the same reason: its home is what
-    /// they touch, and a running agent is writing to it. The claim the
-    /// binary takes is what actually proves that — this only spares the
-    /// user a question whose answer was always going to be refused.
-    fn ask(&mut self, make: fn(String) -> Act) -> Action {
-        match self.here() {
-            None => Action::Redraw,
-            Some(entry) if entry.running.is_some() => {
-                self.refuse("that box is running; d stops it first")
-            }
-            Some(entry) => {
-                let id = entry.record.id.clone();
-                self.put(make(id))
-            }
-        }
-    }
-
-    /// What the stop the panel asked for came to.
-    ///
-    /// These are the acts that leave the user sitting on this screen, so
-    /// they are the ones that have to report themselves — a signal lands
-    /// when the kernel gets to it, and until then the row still reads
-    /// `running`. The words stay here rather than in the binary: what the
-    /// screen says is this module's decision.
+    /// What an act the panel asked for came to.
     pub fn acted(&mut self, act: &Act, outcome: Result<(), String>) {
-        self.note = Some(match outcome {
-            Ok(()) => Said {
+        self.mode = Mode::Keys(Some(match outcome {
+            Ok(()) => Note {
                 text: act.done(),
                 level: Level::Info,
             },
-            Err(why) => Said {
+            Err(why) => Note {
                 text: why,
                 level: Level::Refusal,
             },
-        });
+        }));
     }
 
-    /// Everything about the box under the cursor that the table has no
-    /// column for — the workspaces it has served most of all, which were
-    /// recorded, counted as `+N`, and shown nowhere.
-    fn detail(&self, width: usize, exists: &dyn Fn(&Path) -> bool) -> Vec<Field> {
-        laid_out(
-            if self.tab == Tab::Boxes {
-                self.box_says(exists)
-            } else {
-                // Every other tab's rows carry their own, gathered where
-                // the row was and laid out by the same body.
-                let here = self.key();
-                self.sheets
-                    .get(&self.tab)
-                    .into_iter()
-                    .flat_map(|sheet| &sheet.rows)
-                    .find(|row| Some(row.key.as_str()) == here)
-                    .map(|row| {
-                        row.detail
-                            .iter()
-                            .map(|(name, value)| Says::said(name, value.clone()))
-                            .collect()
-                    })
-                    .unwrap_or_default()
-            },
-            width,
-        )
+    /// Moves to a tab and asks for its rows. The filter stays behind: it
+    /// was typed over the list being left.
+    pub fn goto(&mut self, tab: Tab) -> Action {
+        self.list_mut().filter.clear();
+        self.tab = tab;
+        self.mode = Mode::default();
+        self.anchor(0);
+        Action::Gather(tab)
     }
 
-    /// Everything about the box under the cursor that the table has no
-    /// column for — the workspaces it has served most of all, which were
-    /// recorded, counted as `+N`, and shown nowhere.
-    fn box_says(&self, exists: &dyn Fn(&Path) -> bool) -> Vec<Says> {
-        let Some(entry) = self.here() else {
-            return Vec::new();
-        };
-        let record = &entry.record;
-        let mut says = vec![
-            Says::or_dash("alias", record.alias.as_deref()),
-            match entry.running {
-                Some(pid) => Says::said("state", format!("running (pid {pid})")).toned(Tone::Good),
-                None => Says::said("state", "idle").toned(Tone::Dim),
-            },
-            Says::or_dash("product", record.agent.as_deref()),
-            match record.source.as_deref() {
-                Some(source) => Says::said("role", source),
-                None => Says::said("role", "this workspace's wormhole.toml").toned(Tone::Dim),
-            },
-            Says::said("workspaces", ""),
-        ];
-        // The list the table could only say `+N` about.
-        for one in crate::home::served(record, exists) {
-            let mark = one.mark();
-            says.push(Says {
-                name: "",
-                value: if mark.is_empty() {
-                    one.path.display().to_string()
-                } else {
-                    format!("{}  {mark}", one.path.display())
-                },
-                path: true,
-                tone: if one.gone { Tone::Bad } else { Tone::Plain },
-            });
+    fn note(&self) -> Option<Note> {
+        match &self.mode {
+            Mode::Keys(note) => note.clone(),
+            Mode::Filter => None,
+            Mode::Question(_, text) => Some(Note {
+                text: text.clone(),
+                level: Level::Question,
+            }),
         }
-        says
     }
 
     /// What the scan could not read, capped, with the rest counted.
@@ -1683,112 +1118,10 @@ impl Tui {
         said
     }
 
-    /// The whole screen, fitted to this terminal.
-    ///
-    /// `exists` answers whether a workspace is still there. Asked of the
-    /// caller because this crate does no I/O, and asked at all because a
-    /// list of places to go back to that includes the ones that are gone
-    /// is a list of things that will refuse.
-    pub fn screen(
-        &self,
-        viewport: Viewport,
-        now_unix: u64,
-        exists: &dyn Fn(&Path) -> bool,
-    ) -> Screen {
-        let viewport = viewport.or_fallback();
-        let width = viewport.width();
-        let shown = self.shown(now_unix);
-        let mut table = vec![shown.columns.clone()];
-        table.extend(shown.cells.iter().cloned());
-        let (columns, cells) = fit_columns(&table, width.saturating_sub(GUTTER));
-        // Spent in the order the screen owes it. The hints first: a
-        // screen with no way off it is worse than a short list. Then the
-        // note, which answers the key just pressed and so cannot wait for
-        // the next screen.
-        let mut left = viewport.height();
-        let heading = self.banner();
-        let heading_lines = usize::from(heading.is_some()) * 2;
-        let hints = fit_hints(hints_for(self.tab.keys()), width, left);
-        left -= hints.len();
-        let heading = (left >= heading_lines).then_some(heading).flatten();
-        left -= usize::from(heading.is_some()) * 2;
-        let note = self
-            .note
-            .as_ref()
-            .map(|note| {
-                let mut lines = table::wrap(&note.text, width);
-                lines.truncate(NOTE_LINES.min(left));
-                Note {
-                    lines,
-                    level: note.level,
-                }
-            })
-            .filter(|note| !note.lines.is_empty());
-        left -= note.as_ref().map_or(0, |note| note.lines.len());
-
-        // The list before the rest, down to a floor: the panel is a box
-        // list, and a detail pane that pushed the boxes off it would have
-        // taken away more than it gave.
-        let natural = if cells.is_empty() { 1 } else { 1 + cells.len() };
-        let floor = natural.min(LIST_FLOOR).min(left);
-        left -= floor;
-
-        let mut detail = self.detail(width, exists);
-        detail.truncate(left);
-        left -= detail.len();
-
-        let summary = shown
-            .summary
-            .clone()
-            .filter(|said| left > 0 && !said.is_empty())
-            .map(|said| table::truncate_tail(&said, width));
-        left -= usize::from(summary.is_some());
-        let mut notices: Vec<String> = self
-            .notices()
-            .into_iter()
-            .map(|notice| table::truncate_tail(&notice, width))
-            .collect();
-        notices.truncate(left);
-        left -= notices.len();
-
-        // Anything nothing else wanted goes back to the list.
-        let room = floor + left;
-        // From the rows already built, rather than building them again.
-        let cursor = self
-            .key()
-            .and_then(|wanted| shown.keys.iter().position(|key| key == wanted));
-        // The header and the scroll line are the list's own overhead, and
-        // a list with no room for a row spends neither.
-        let scrolled = cells.len() + 1 > room;
-        let visible = room.saturating_sub(1 + usize::from(scrolled));
-        let (rows, cursor, scroll) = listed(cells.clone(), &shown.tones, cursor, visible);
-
-        Screen {
-            heading,
-            columns,
-            rows,
-            cursor,
-            scroll,
-            // A filter that hid every row must say so in its own words.
-            // "No boxes yet" over a store full of them would be the
-            // screen lying about what it is holding back.
-            empty: (cells.is_empty() && room > 0).then(|| shown.empty.clone()),
-            detail,
-            summary,
-            notices,
-            note,
-            hints,
-        }
-    }
-
-    /// What the screen says it is narrowed to, if it is.
-    ///
-    /// Shown rather than implied: rows missing for a reason nobody can
-    /// see is the same defect as a key that does nothing, and the caret
-    /// is what says the letters are going into the filter rather than
-    /// into the keys.
-    fn banner(&self) -> Option<String> {
-        let tabs: Vec<String> = Tab::ALL
+    /// The tabs, the one that is up marked, and what the list is
+    /// narrowed to.
+    fn heading(&self) -> String {
+        let mut bar: String = Tab::ALL
             .iter()
             .map(|tab| {
                 if *tab == self.tab {
@@ -1798,198 +1131,241 @@ impl Tui {
                 }
             })
             .collect();
-        let bar = tabs.join("");
-        if self.typing {
-            return Some(format!("{bar}   /{}_", self.filter));
-        }
-        if self.filter.is_empty() {
-            return Some(bar);
-        }
-        Some(format!(
-            "{bar}   /{}   {} of {}   esc clears",
-            self.filter,
-            self.keys().len(),
-            self.all()
-        ))
+        let typing = self.mode == Mode::Filter;
+        bar.push_str(&self.list().narrowed(typing, self.keys().len(), self.all()));
+        bar
     }
 
-    /// How many rows this tab holds before the filter.
-    fn all(&self) -> usize {
-        match self.tab {
-            Tab::Boxes => self.boxes.len(),
-            tab => self.sheets.get(&tab).map_or(0, |sheet| sheet.rows.len()),
+    /// What the panel shows. `exists` says whether a workspace is still
+    /// there, which this crate may not look up.
+    #[must_use]
+    pub fn view(&self, now_unix: u64, exists: &dyn Fn(&Path) -> bool) -> ListView {
+        let filter = &self.list().filter;
+        let table = match self.tab {
+            Tab::Boxes => ListView {
+                columns: home::list_header()
+                    .iter()
+                    .zip(BOX_FITS)
+                    .map(|(title, fit)| Column::new(title, fit))
+                    .collect(),
+                rows: self
+                    .shown_boxes()
+                    .map(|entry| Row {
+                        cells: home::list_row(entry, now_unix),
+                        tone: if entry.running.is_some() {
+                            Tone::Good
+                        } else {
+                            Tone::Plain
+                        },
+                    })
+                    .collect(),
+                empty: if self.boxes.is_empty() {
+                    home::NO_BOXES_YET.to_owned()
+                } else {
+                    format!("no box matches {filter}")
+                },
+                detail: self
+                    .here()
+                    .map(|entry| box_detail(entry, exists))
+                    .unwrap_or_default(),
+                ..ListView::default()
+            },
+            Tab::Roles | Tab::Store | Tab::Secrets | Tab::Doctor => {
+                let sheet = self.sheets.get(&self.tab);
+                let on = self.key();
+                ListView {
+                    columns: sheet.map(|sheet| sheet.columns.clone()).unwrap_or_default(),
+                    rows: self
+                        .sheet_rows()
+                        .map(|row| Row {
+                            cells: row.cells.clone(),
+                            tone: row.tone,
+                        })
+                        .collect(),
+                    empty: match sheet {
+                        Some(sheet) if !sheet.rows.is_empty() => {
+                            format!("nothing matches {filter}")
+                        }
+                        Some(sheet) => sheet.empty.clone(),
+                        None => String::new(),
+                    },
+                    summary: sheet.and_then(|sheet| sheet.summary.clone()),
+                    detail: self
+                        .sheet_rows()
+                        .find(|row| Some(row.key.as_str()) == on)
+                        .map(|row| row.detail.clone())
+                        .unwrap_or_default(),
+                    ..ListView::default()
+                }
+            }
+        };
+        ListView {
+            heading: self.heading(),
+            selected: self.row(),
+            notices: self.notices(),
+            note: self.note(),
+            hints: hints_for(self.tab.keys()),
+            ..table
         }
     }
 }
 
-/// The list a new box starts from, a product to run it as, or a workspace
-/// to start it in. The cursor on it, nothing more.
+/// What the list of a new box's recipes is choosing.
+pub const NEW_HEADING: &str = "start a new box from:";
+
+/// What the product list is choosing. One string, so the panel's `n` and
+/// `wormhole box` cannot ask the same question in two wordings.
+pub const RUN_HEADING: &str = "run as:";
+
+/// What the workspace list is choosing.
+pub const WHERE_HEADING: &str = "start this box in:";
+
+/// What the command palette is choosing.
+pub const COMMANDS_HEADING: &str = "every command, on what the cursor is on:";
+
+/// A list to pick one thing from: a recipe, a product, a workspace, a
+/// command.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Picker {
-    pub items: Vec<String>,
-    pub selected: usize,
     heading: &'static str,
-    /// What the list is narrowed to, and whether it is being typed. A
-    /// role list, a workspace list and the command palette are all this
-    /// screen, and all three are worth narrowing.
-    filter: String,
+    /// The cells of each item, in the order they were handed over.
+    items: Vec<Vec<String>>,
+    /// Keyed by the item's place in `items`, which is what is picked.
+    list: List<usize>,
     typing: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PickAction {
-    Redraw,
-    /// Show this item's permission preview.
-    Chosen(usize),
-    /// Return to the box list.
-    Back,
-    /// Show every key this screen answers to.
-    Keys,
-}
-
 impl Picker {
-    pub fn new(items: Vec<String>) -> Self {
-        Self::with_heading("start a new box from:", items)
-    }
-
-    /// The same list with the cursor already on one item.
     #[must_use]
-    pub fn starting_at(self, at: usize) -> Self {
-        Picker {
-            selected: at.min(self.items.len().saturating_sub(1)),
-            ..self
-        }
+    pub fn new(heading: &'static str, items: Vec<String>) -> Picker {
+        Picker::of(heading, items.into_iter().map(|item| vec![item]).collect())
     }
 
-    pub fn with_heading(heading: &'static str, items: Vec<String>) -> Self {
+    /// The palette: what each command does beside the line it is.
+    #[must_use]
+    pub fn commands(entries: &[Entry]) -> Picker {
+        Picker::of(
+            COMMANDS_HEADING,
+            entries
+                .iter()
+                .map(|entry| vec![entry.does.clone(), entry.command.clone()])
+                .collect(),
+        )
+    }
+
+    fn of(heading: &'static str, items: Vec<Vec<String>>) -> Picker {
         Picker {
-            items,
-            selected: 0,
             heading,
-            filter: String::new(),
+            list: List {
+                on: (!items.is_empty()).then_some(0),
+                filter: String::new(),
+            },
+            items,
             typing: false,
         }
     }
 
-    /// Which items the filter leaves, as indexes into `items` — so what
-    /// comes back from [`PickAction::Chosen`] is an index into the list
-    /// the caller handed over, whatever the screen was showing.
-    fn shown(&self) -> Vec<usize> {
+    /// The same list with the cursor already on one item.
+    #[must_use]
+    pub fn starting_at(mut self, at: usize) -> Picker {
+        self.list.on = None;
+        self.list.anchor(&self.keys(), at);
+        self
+    }
+
+    /// The items the filter leaves.
+    fn keys(&self) -> Vec<usize> {
         (0..self.items.len())
-            .filter(|at| matches(std::slice::from_ref(&self.items[*at]), &self.filter))
+            .filter(|at| self.list.shows(&self.items[*at]))
             .collect()
     }
 
-    pub fn update(&mut self, press: Press, viewport: Viewport) -> PickAction {
-        if self.typing {
-            typing(&mut self.filter, &mut self.typing, press);
-            self.anchor();
-            return PickAction::Redraw;
-        }
-        let shown = self.shown();
-        let at = shown.iter().position(|item| *item == self.selected);
-        match command(press, on::PICK) {
-            Some(
-                key @ (Key::Up | Key::Down | Key::Top | Key::Bottom | Key::PageUp | Key::PageDown),
-            ) => {
-                let next = moved(at.unwrap_or(0), shown.len(), key, viewport);
-                self.selected = shown.get(next).copied().unwrap_or(self.selected);
-                PickAction::Redraw
-            }
-            Some(Key::Enter) if at.is_some() => PickAction::Chosen(self.selected),
-            Some(Key::Quit) => PickAction::Back,
-            Some(Key::Cancel) if self.filter.is_empty() => PickAction::Back,
-            Some(Key::Cancel) => {
-                self.filter.clear();
-                self.anchor();
-                PickAction::Redraw
-            }
-            Some(Key::Filter) => {
-                self.typing = true;
-                PickAction::Redraw
-            }
-            Some(Key::Help) => PickAction::Keys,
-            // A list to pick one thing from. Nothing on it can be
-            // stopped, removed, reset or moved, and a filter that matches
-            // nothing has nothing to choose.
-            _ => PickAction::Redraw,
-        }
-    }
-
-    /// Puts the cursor on an item the filter still shows.
     fn anchor(&mut self) {
-        let shown = self.shown();
-        if !shown.contains(&self.selected) {
-            self.selected = shown.first().copied().unwrap_or(0);
-        }
+        let keys = self.keys();
+        self.list.anchor(&keys, 0);
+    }
+}
+
+impl Screen for Picker {
+    /// The place of the item picked in the list handed over, or nothing
+    /// when the list was backed out of.
+    type Done = Option<usize>;
+
+    fn view(&self) -> View<'_> {
+        let keys = self.keys();
+        let width = self.items.first().map_or(1, Vec::len);
+        View::List(ListView {
+            heading: format!(
+                "{}{}",
+                self.heading,
+                self.list
+                    .narrowed(self.typing, keys.len(), self.items.len())
+            ),
+            columns: (1..=width)
+                .map(|at| {
+                    let fit = if at == width {
+                        Fit::Flex(Keeps::Start)
+                    } else {
+                        Fit::Fixed
+                    };
+                    Column::new("", fit)
+                })
+                .collect(),
+            rows: keys
+                .iter()
+                .map(|at| Row {
+                    cells: self.items[*at].clone(),
+                    tone: Tone::Plain,
+                })
+                .collect(),
+            selected: self.list.at(&keys),
+            empty: if self.items.is_empty() {
+                "nothing to pick".to_owned()
+            } else {
+                format!("nothing matches {}", self.list.filter)
+            },
+            hints: hints_for(on::PICK),
+            ..ListView::default()
+        })
     }
 
-    /// The same screen shape the box list draws, with one column and no
-    /// detail: one renderer, so a picker cannot scroll differently from
-    /// the list it was opened over.
-    #[must_use]
-    pub fn screen(&self, viewport: Viewport) -> Screen {
-        let viewport = viewport.or_fallback();
-        // The cursor column the renderer draws, so an item is never cut
-        // to a width the row does not have.
-        let width = viewport.width().saturating_sub(GUTTER);
-        let mut left = viewport.height();
-        let hints = fit_hints(hints_for(on::PICK), width, left);
-        left -= hints.len();
-        // The heading and the blank line under it, or neither: half of
-        // that pair is a blank line saying nothing. While a filter is
-        // being typed the heading is the filter, because a list narrowed
-        // by something invisible is a list missing rows for no reason.
-        let said = if self.typing {
-            format!("{}   /{}_", self.heading, self.filter)
-        } else if self.filter.is_empty() {
-            self.heading.to_owned()
-        } else {
-            format!("{}   /{}   esc clears", self.heading, self.filter)
+    fn update(&mut self, press: Press, seen: Seen) -> Step<Option<usize>> {
+        if self.typing {
+            self.typing = self.list.typed(press);
+            self.anchor();
+            return Step::Stay;
+        }
+        let Some(key) = command(press, on::PICK) else {
+            return Step::Stay;
         };
-        let heading = (left >= 2).then(|| {
-            left -= 2;
-            table::truncate_tail(&said, width)
-        });
-        let items = self.shown();
-        let at = items.iter().position(|item| *item == self.selected);
-        let scrolled = items.len() > left;
-        let visible = left.saturating_sub(usize::from(scrolled));
-        let cells: Vec<Vec<String>> = items
-            .iter()
-            .map(|at| vec![table::truncate_tail(&self.items[*at], width)])
-            .collect();
-        let empty = items.is_empty();
-        let (rows, cursor, scroll) = listed(cells, &[], at, visible);
-        Screen {
-            heading,
-            columns: Screen::one_column(width),
-            rows,
-            cursor,
-            scroll,
-            empty: (empty && left > 0).then(|| {
-                if self.items.is_empty() {
-                    "nothing to pick".to_owned()
-                } else {
-                    format!("nothing matches {}", self.filter)
-                }
-            }),
-            hints,
-            ..Screen::default()
+        let keys = self.keys();
+        let Some(key) = self.list.took(key, &keys, seen.page) else {
+            self.anchor();
+            return Step::Stay;
+        };
+        match key {
+            Key::Enter => match self.list.at(&keys) {
+                Some(at) => Step::Done(Some(keys[at])),
+                None => Step::Stay,
+            },
+            Key::Quit | Key::Cancel => Step::Done(None),
+            Key::Filter => {
+                self.typing = true;
+                Step::Stay
+            }
+            Key::Help => Step::Read(keys_page(on::PICK)),
+            _ => Step::Stay,
         }
     }
 }
 
 /// One installed role, as the binary read it off the disk.
-///
-/// The reading is the binary's — a role is a directory, a symlink or a
-/// pointer at a commit — and what the row says about it is this crate's.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RoleRow {
     pub name: String,
     /// The directory it points at, or the pinned repository.
     pub from: String,
-    /// Whether it can start, in the words `role list` already uses.
+    /// Whether it can start, in the words `role list` uses.
     pub state: String,
 }
 
@@ -2008,11 +1384,23 @@ impl RoleRow {
     }
 }
 
+/// `titles` as the columns of a tab, each giving way as `fits` says.
+fn columns<const N: usize>(titles: [&str; N], fits: [Fit; N]) -> Vec<Column> {
+    titles
+        .into_iter()
+        .zip(fits)
+        .map(|(title, fit)| Column::new(title, fit))
+        .collect()
+}
+
 /// The roles tab: what is installed, and whether each can start.
 #[must_use]
 pub fn roles_sheet(roles: &[RoleRow], at: &str) -> Sheet {
     Sheet {
-        columns: RoleRow::COLUMNS.map(str::to_owned).to_vec(),
+        columns: columns(
+            RoleRow::COLUMNS,
+            [Fit::Fixed, Fit::Flex(Keeps::End), Fit::Fixed],
+        ),
         rows: roles
             .iter()
             .map(|role| SheetRow {
@@ -2020,9 +1408,9 @@ pub fn roles_sheet(roles: &[RoleRow], at: &str) -> Sheet {
                 cells: role.cells(),
                 tone: if role.ready() { Tone::Plain } else { Tone::Bad },
                 detail: vec![
-                    ("name", role.name.clone()),
-                    ("from", role.from.clone()),
-                    ("state", role.state.clone()),
+                    Detail::said("name", role.name.as_str()),
+                    Detail::path("from", role.from.as_str()),
+                    Detail::said("state", role.state.as_str()),
                 ],
             })
             .collect(),
@@ -2044,7 +1432,10 @@ pub fn store_sheet(items: &[crate::gc::Item], sweep: crate::gc::Sweep) -> Sheet 
         ));
     }
     Sheet {
-        columns: crate::gc::COLUMNS.map(str::to_owned).to_vec(),
+        columns: columns(
+            crate::gc::COLUMNS,
+            [Fit::Fixed, Fit::Fixed, Fit::Flex(Keeps::End)],
+        ),
         rows: items
             .iter()
             .map(|item| SheetRow {
@@ -2056,10 +1447,10 @@ pub fn store_sheet(items: &[crate::gc::Item], sweep: crate::gc::Sweep) -> Sheet 
                     Tone::Dim
                 },
                 detail: vec![
-                    ("path", item.path.display().to_string()),
-                    ("size", crate::gc::Bytes(item.bytes).to_string()),
-                    ("what", item.verdict.word().to_owned()),
-                    ("why", item.verdict.reason().to_owned()),
+                    Detail::path("path", item.path.display().to_string()),
+                    Detail::said("size", crate::gc::Bytes(item.bytes).to_string()),
+                    Detail::said("what", item.verdict.word()),
+                    Detail::said("why", item.verdict.reason()),
                 ],
             })
             .collect(),
@@ -2073,7 +1464,7 @@ pub fn store_sheet(items: &[crate::gc::Item], sweep: crate::gc::Sweep) -> Sheet 
 #[must_use]
 pub fn secrets_sheet(names: &[String]) -> Sheet {
     Sheet {
-        columns: vec!["NAME".to_owned()],
+        columns: columns(["NAME"], [Fit::Flex(Keeps::Start)]),
         rows: names
             .iter()
             .map(|name| SheetRow {
@@ -2081,9 +1472,9 @@ pub fn secrets_sheet(names: &[String]) -> Sheet {
                 cells: vec![name.clone()],
                 tone: Tone::Plain,
                 detail: vec![
-                    ("name", name.clone()),
-                    ("value", "kept, never shown".to_owned()),
-                    ("used", "by every box whose recipe asks for it".to_owned()),
+                    Detail::said("name", name.as_str()),
+                    Detail::said("value", "kept, never shown"),
+                    Detail::said("used", "by every box whose recipe asks for it"),
                 ],
             })
             .collect(),
@@ -2097,7 +1488,7 @@ pub fn secrets_sheet(names: &[String]) -> Sheet {
 pub fn doctor_sheet(verdict: &crate::doctor::Verdict) -> Sheet {
     use crate::doctor::Outcome;
     Sheet {
-        columns: ["PROBE", "RESULT"].map(str::to_owned).to_vec(),
+        columns: columns(["PROBE", "RESULT"], [Fit::Fixed, Fit::Fixed]),
         rows: verdict
             .results
             .iter()
@@ -2112,9 +1503,9 @@ pub fn doctor_sheet(verdict: &crate::doctor::Verdict) -> Sheet {
                         Outcome::Info(_) => Tone::Dim,
                     },
                     detail: vec![
-                        ("probe", name.to_owned()),
-                        ("result", word.to_owned()),
-                        ("detail", crate::table::or_dash(result.outcome.detail())),
+                        Detail::said("probe", name),
+                        Detail::said("result", word),
+                        Detail::or_dash("detail", result.outcome.detail()),
                     ],
                 }
             })
@@ -2124,14 +1515,12 @@ pub fn doctor_sheet(verdict: &crate::doctor::Verdict) -> Sheet {
     }
 }
 
-/// One line of the command palette: what it is, the command line it is,
-/// and what pressing enter does.
+/// One line of the command palette.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Entry {
     pub does: String,
-    /// The exact command line this runs. Shown, because a surface that
-    /// did the tool's work in its own words would become a second way to
-    /// describe the tool, and the two would drift.
+    /// The exact command line this is, shown so the palette is not a
+    /// second description of the tool. Empty for what no command does.
     pub command: String,
     pub action: Action,
 }
@@ -2140,216 +1529,170 @@ impl Entry {
     fn new(does: &str, command: &str, action: Action) -> Entry {
         Entry {
             does: does.to_owned(),
-            command: format!("wormhole {command}"),
+            command: if command.is_empty() {
+                String::new()
+            } else {
+                format!("wormhole {command}")
+            },
             action,
         }
     }
-
-    /// The row the palette draws.
-    #[must_use]
-    pub fn line(&self, width: usize) -> String {
-        let room = width.saturating_sub(self.does.len() + GAP);
-        format!(
-            "{:label$}{}",
-            self.does,
-            table::truncate_tail(&self.command, room),
-            label = self.does.len() + GAP
-        )
-    }
 }
 
-impl Tui {
+impl Panel {
     /// Every command this tool has, bound to what the cursor is on.
-    ///
-    /// The gap this closes: a panel with one key per verb can only ever
-    /// have as many verbs as there are letters, and the rest of the tool
-    /// stays on the command line. This is the rest of the tool.
     #[must_use]
     pub fn commands(&self) -> Vec<Entry> {
         let mut said = Vec::new();
-        let box_here = self.here();
-        let id = box_here.map(|entry| entry.record.id.clone());
-        let running = box_here.and_then(|entry| entry.running);
+        let mut add = |does: &str, command: &str, action: Action| {
+            said.push(Entry::new(does, command, action));
+        };
         let row = self.key().map(str::to_owned);
 
-        said.push(Entry::new("start a box here", "box --new", Action::New));
-        if let Some(id) = &id {
-            if let Some(pid) = running {
-                said.push(Entry::new(
+        add("start a box here", "box --new", Action::New);
+        if let Some(entry) = self.here() {
+            let id = entry.record.id.clone();
+            if let Some(pid) = entry.running {
+                add(
                     "join this box",
                     &format!("attach {id}"),
                     Action::Attach(id.clone()),
-                ));
-                said.push(Entry::new(
+                );
+                add(
                     "stop this box",
                     &format!("stop {id}"),
                     Action::Ask(Act::Stop(pid)),
-                ));
+                );
             } else {
-                said.push(Entry::new(
+                let (start, name) = (format!("box --id {id}"), format!("rename {id} NAME"));
+                let (reset, remove) = (format!("reset {id}"), format!("remove {id}"));
+                add(
                     "start this box again",
-                    &format!("box --id {id}"),
+                    &start,
                     Action::Workspaces(id.clone()),
-                ));
-                said.push(Entry::new(
-                    "name this box",
-                    &format!("rename {id} NAME"),
-                    Action::Name(id.clone()),
-                ));
-                said.push(Entry::new(
+                );
+                add("name this box", &name, Action::Name(id.clone()));
+                add(
                     "empty this box's home",
-                    &format!("reset {id}"),
+                    &reset,
                     Action::Ask(Act::Reset(id.clone())),
-                ));
-                said.push(Entry::new(
-                    "take this box away",
-                    &format!("remove {id}"),
-                    Action::Ask(Act::Remove(id.clone())),
-                ));
+                );
+                add("take this box away", &remove, Action::Ask(Act::Remove(id)));
             }
         }
-        said.push(Entry::new(
-            "every box",
-            "ps --all",
-            Action::Goto(Tab::Boxes),
-        ));
+        add("every box", "ps --all", Action::Goto(Tab::Boxes));
 
-        said.push(Entry::new(
-            "installed roles",
-            "role list",
-            Action::Goto(Tab::Roles),
-        ));
-        said.push(Entry::new(
-            "install a role",
-            "role add DIR",
-            Action::Install,
-        ));
-        if self.tab == Tab::Roles
-            && let Some(name) = &row
-        {
-            said.push(Entry::new(
+        add("installed roles", "role list", Action::Goto(Tab::Roles));
+        add("install a role", "role add DIR", Action::Install);
+        if let (Tab::Roles, Some(name)) = (self.tab, &row) {
+            let (show, remove) = (format!("role show {name}"), format!("role remove {name}"));
+            add(
                 "this role's whole recipe",
-                &format!("role show {name}"),
+                &show,
                 Action::Show(name.clone()),
-            ));
-            said.push(Entry::new(
+            );
+            add(
                 "uninstall this role",
-                &format!("role remove {name}"),
+                &remove,
                 Action::Ask(Act::Uninstall(name.clone())),
-            ));
+            );
         }
 
-        said.push(Entry::new(
-            "what the store holds",
-            "gc",
-            Action::Goto(Tab::Store),
-        ));
-        said.push(Entry::new(
-            "give back what is proven dead",
-            "gc --delete",
-            Action::Ask(Act::Sweep(self.widened)),
-        ));
-        said.push(Entry::new(
-            "kept secrets",
-            "secret list",
-            Action::Goto(Tab::Secrets),
-        ));
-        said.push(Entry::new("keep a secret", "secret set NAME", Action::Keep));
-        if self.tab == Tab::Secrets
-            && let Some(name) = &row
-        {
-            said.push(Entry::new(
-                "forget this secret",
-                &format!("secret remove {name}"),
-                Action::Ask(Act::Forget(name.clone())),
-            ));
+        add("what the store holds", "gc", Action::Goto(Tab::Store));
+        let sweep = Action::Ask(Act::Sweep(self.widened));
+        add("give back what is proven dead", "gc --delete", sweep);
+
+        add("kept secrets", "secret list", Action::Goto(Tab::Secrets));
+        add("keep a secret", "secret set NAME", Action::Keep);
+        if let (Tab::Secrets, Some(name)) = (self.tab, &row) {
+            let (remove, forget) = (format!("secret remove {name}"), Act::Forget(name.clone()));
+            add("forget this secret", &remove, Action::Ask(forget));
         }
 
-        said.push(Entry::new(
+        add(
             "can this host run boxes",
             "doctor",
             Action::Goto(Tab::Doctor),
-        ));
-        // The rest print and stop, so they are run and read rather than
-        // acted on. Run as themselves, so what the line says is what
-        // happens.
+        );
+        // Run as themselves, so what the line says is what happens.
         for (does, command) in [
             ("write a wormhole.toml here", "init"),
             ("build this recipe's image now", "build"),
         ] {
-            said.push(Entry::new(
-                does,
-                command,
-                Action::Run(vec![command.to_owned()]),
-            ));
+            add(does, command, Action::Run(vec![command.to_owned()]));
         }
-        // These two are text this crate already holds, so a child
-        // process to obtain them would be a fork to read a constant.
-        said.push(Entry::new(
+        add(
             "the whole tool on one page",
             "help",
             Action::Read(crate::help::page()),
-        ));
-        said.push(Entry::new(
-            "which wormhole this is",
-            "version",
-            Action::Read(format!("wormhole {}\n", crate::VERSION)),
-        ));
-        said.push(Entry::new(
-            "the keys of this screen",
-            "",
-            Action::Read(keys_page(self.tab.keys())),
-        ));
+        );
+        let version = format!("wormhole {}\n", crate::VERSION);
+        add("which wormhole this is", "version", Action::Read(version));
+        let keys = keys_page(self.tab.keys());
+        add("the keys of this screen", "", Action::Read(keys));
         said
-    }
-
-    /// Moves to a tab from somewhere other than the tab key.
-    pub fn goto(&mut self, tab: Tab) -> Action {
-        self.go(tab)
     }
 }
 
-/// What a start can be told, as a screen.
-///
-/// The gap this closes: the panel's `n` built exactly `--new [--role R]
-/// [--run P]` and nothing else, so every flag that changes what a start
-/// *is* — the name, the login, a variable, a command instead of the
-/// agent — was reachable only from a command line.
+/// What a start can be told, a line each, and under them the command
+/// line they add up to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Form {
-    fields: Vec<Filled>,
-    selected: usize,
+    fields: Vec<Field>,
+    /// The field the cursor is on, or `fields.len()` for the line that
+    /// starts.
+    at: usize,
     editing: Option<Ask>,
 }
 
-/// One line of a form: what it is called, what it is set to, and what it
-/// becomes on the command line.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Filled {
+struct Field {
     label: &'static str,
     flag: &'static str,
     value: String,
-    /// The values this field may take. Empty means anything typed.
-    /// The values this field cycles through, or empty for anything
-    /// typed. Borrowed, because a field with a short list of answers has
-    /// the same short list every time it is built.
-    cycle: &'static [&'static str],
-    /// What an empty value means, for the line that says so.
+    kind: Kind,
+    /// What leaving it empty means.
     absent: &'static str,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum FormAction {
-    Redraw,
-    /// Start a box with these arguments.
-    Start(Vec<String>),
-    Back,
-    /// Show every key this screen answers to.
-    Keys,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    /// One argument, as typed.
+    Typed,
+    /// One of a few answers, stepped through, not typed.
+    Cycled(&'static [&'static str]),
+    /// A command line, split into its words as a shell splits it.
+    Command,
 }
 
-/// The flag after which a start takes a command to run instead of the agent.
-const COMMAND: &str = "--";
+impl Field {
+    fn new(label: &'static str, flag: &'static str, absent: &'static str) -> Field {
+        Field {
+            label,
+            flag,
+            value: String::new(),
+            kind: Kind::Typed,
+            absent,
+        }
+    }
+
+    /// What is asked when this field is typed into.
+    fn asked(&self) -> Ask {
+        let rule = match self.kind {
+            Kind::Command => " (quotes group, nothing expands)",
+            Kind::Typed | Kind::Cycled(_) => "",
+        };
+        Ask::new(format!("{} {}{rule}:", self.flag, self.label)).filled(self.value.as_str())
+    }
+
+    /// Why this field cannot take `value`, when it cannot.
+    fn refused(&self, value: &str) -> Option<String> {
+        match self.kind {
+            Kind::Command => words(value).err(),
+            Kind::Typed | Kind::Cycled(_) => None,
+        }
+    }
+}
 
 /// `line` as the words a shell would make of it: quotes group, a backslash
 /// takes the next character as it is, and nothing is expanded.
@@ -2399,175 +1742,91 @@ fn quoted(word: &str) -> String {
 const LOGINS: &[&str] = &["", "none", "copy", "share"];
 
 impl Form {
-    /// A form for a start from `role`, running `product`.
-    ///
-    /// Both are already chosen by the time this is up — the role list and
-    /// the product list are how you got here — so they are shown and not
-    /// asked again.
+    /// A form for a start from `role`, running `product`. Both were
+    /// picked on the way here, so they are shown already filled.
     #[must_use]
     pub fn new(role: Option<&str>, product: Option<&str>) -> Form {
         Form {
             fields: vec![
-                Filled {
-                    label: "recipe",
-                    flag: "--role",
+                Field {
                     value: role.unwrap_or_default().to_owned(),
-                    cycle: &[],
-                    absent: "this workspace's wormhole.toml",
+                    ..Field::new("recipe", "--role", "this workspace's wormhole.toml")
                 },
-                Filled {
-                    label: "product",
-                    flag: "--run",
+                Field {
                     value: product.unwrap_or_default().to_owned(),
-                    cycle: &[],
-                    absent: "the recipe's own",
+                    ..Field::new("product", "--run", "the recipe's own")
                 },
-                Filled {
-                    label: "name",
-                    flag: "--as",
-                    value: String::new(),
-                    cycle: &[],
-                    absent: "none; the id names it",
+                Field::new("name", "--as", "none; the id names it"),
+                Field {
+                    kind: Kind::Cycled(LOGINS),
+                    ..Field::new("login", "--credentials", "what the recipe says")
                 },
-                Filled {
-                    label: "login",
-                    flag: "--credentials",
-                    value: String::new(),
-                    cycle: LOGINS,
-                    absent: "what the recipe says",
-                },
-                Filled {
-                    label: "variable",
-                    flag: "--env",
-                    value: String::new(),
-                    cycle: &[],
-                    absent: "only what the recipe declares",
-                },
-                Filled {
-                    label: "instead of the agent",
-                    flag: COMMAND,
-                    value: String::new(),
-                    cycle: &[],
-                    absent: "nothing; the agent runs",
+                Field::new("variable", "--env", "only what the recipe declares"),
+                Field {
+                    kind: Kind::Command,
+                    ..Field::new("instead of the agent", "--", "nothing; the agent runs")
                 },
             ],
-            selected: 0,
+            at: 0,
             editing: None,
         }
     }
 
-    /// The command line this form is. What the screen shows and what the
-    /// start is given are one string, so the screen cannot promise
-    /// something the start does not do.
-    #[must_use]
-    pub fn argv(&self) -> Vec<String> {
+    /// What the start is given.
+    fn argv(&self) -> Vec<String> {
         let mut argv = vec!["--new".to_owned()];
         for field in self.fields.iter().filter(|field| !field.value.is_empty()) {
             argv.push(field.flag.to_owned());
-            if field.flag == COMMAND {
-                argv.extend(words(&field.value).expect("split when it was typed"));
-            } else {
-                argv.push(field.value.clone());
+            match field.kind {
+                Kind::Command => {
+                    argv.extend(words(&field.value).expect("split when it was typed"));
+                }
+                Kind::Typed | Kind::Cycled(_) => argv.push(field.value.clone()),
             }
         }
         argv
     }
 
-    /// The line a shell would split into exactly [`Form::argv`].
-    #[must_use]
-    pub fn command(&self) -> String {
+    /// The line a shell would split into exactly [`Form::argv`], so the
+    /// screen cannot promise what the start is not given.
+    fn command(&self) -> String {
         let words: Vec<String> = self.argv().iter().map(|word| quoted(word)).collect();
         format!("wormhole box {}", words.join(" "))
     }
 
-    pub fn update(&mut self, press: Press, viewport: Viewport) -> FormAction {
-        if let Some(asking) = &mut self.editing {
-            match asking.update(press) {
-                AskAction::Redraw => return FormAction::Redraw,
-                AskAction::Back => self.editing = None,
-                AskAction::Given(value) => {
-                    let field = &mut self.fields[self.selected];
-                    match words(&value) {
-                        Err(why) if field.flag == COMMAND => asking.refuse(why),
-                        _ => {
-                            field.value = value;
-                            self.editing = None;
-                        }
-                    }
-                }
+    /// Enter on a field: type into it, or step it to its next answer.
+    fn set(&mut self) {
+        let field = &mut self.fields[self.at];
+        match field.kind {
+            Kind::Typed | Kind::Command => self.editing = Some(field.asked()),
+            Kind::Cycled(answers) => {
+                let at = answers.iter().position(|one| *one == field.value);
+                answers[(at.unwrap_or(0) + 1) % answers.len()].clone_into(&mut field.value);
             }
-            return FormAction::Redraw;
-        }
-        match command(press, on::FORM) {
-            Some(Key::Quit | Key::Cancel) => FormAction::Back,
-            Some(Key::Help) => FormAction::Keys,
-            Some(
-                key @ (Key::Up | Key::Down | Key::Top | Key::Bottom | Key::PageUp | Key::PageDown),
-            ) => {
-                self.selected = moved(self.selected, self.fields.len() + 1, key, viewport);
-                FormAction::Redraw
-            }
-            // The row under the fields is the line itself, and enter on
-            // it is the start.
-            Some(Key::Enter) if self.selected == self.fields.len() => {
-                FormAction::Start(self.argv())
-            }
-            Some(Key::Enter) => {
-                let field = &self.fields[self.selected];
-                if field.cycle.is_empty() {
-                    let label = if field.flag == COMMAND {
-                        format!(
-                            "{} {} (quotes group words, nothing is expanded):",
-                            field.flag, field.label
-                        )
-                    } else {
-                        format!("{} {}:", field.flag, field.label)
-                    };
-                    self.editing = Some(Ask::new(label).filled(field.value.clone()));
-                } else {
-                    // A field with a short list of answers cycles rather
-                    // than asking: three keystrokes to type `share` when
-                    // there are only three answers is friction.
-                    let at = field.cycle.iter().position(|one| *one == field.value);
-                    let next = field.cycle[(at.unwrap_or(0) + 1) % field.cycle.len()];
-                    self.fields[self.selected].value = next.to_owned();
-                }
-                FormAction::Redraw
-            }
-            _ => FormAction::Redraw,
         }
     }
+}
 
-    #[must_use]
-    pub fn screen(&self, viewport: Viewport) -> Screen {
+impl Screen for Form {
+    /// The arguments to start a box with, or nothing when backed out of.
+    type Done = Option<Vec<String>>;
+
+    fn view(&self) -> View<'_> {
         if let Some(asking) = &self.editing {
-            return asking.screen(viewport);
+            return asking.view();
         }
-        let viewport = viewport.or_fallback();
-        let width = viewport.width().saturating_sub(GUTTER);
-        let label = self
-            .fields
-            .iter()
-            .map(|field| field.label.len())
-            .max()
-            .unwrap_or(0)
-            + GAP;
         let mut rows: Vec<Row> = self
             .fields
             .iter()
             .map(|field| Row {
-                cells: vec![table::truncate_tail(
-                    &format!(
-                        "{:label$}{}",
-                        field.label,
-                        if field.value.is_empty() {
-                            field.absent
-                        } else {
-                            &field.value
-                        }
-                    ),
-                    width,
-                )],
+                cells: vec![
+                    field.label.to_owned(),
+                    if field.value.is_empty() {
+                        field.absent.to_owned()
+                    } else {
+                        field.value.clone()
+                    },
+                ],
                 tone: if field.value.is_empty() {
                     Tone::Dim
                 } else {
@@ -2576,47 +1835,69 @@ impl Form {
             })
             .collect();
         rows.push(Row {
-            cells: vec![table::truncate_tail(&self.command(), width)],
+            cells: vec!["start".to_owned(), self.command()],
             tone: Tone::Good,
         });
-        Screen {
-            heading: Some("start a box with:".to_owned()),
-            columns: Screen::one_column(width),
+        View::List(ListView {
+            heading: "start a box with:".to_owned(),
+            columns: columns(["", ""], [Fit::Fixed, Fit::Flex(Keeps::Start)]),
             rows,
-            cursor: Some(self.selected),
-            hints: fit_hints(hints_for(on::FORM), width, HINT_LINES),
-            ..Screen::default()
+            selected: Some(self.at),
+            hints: hints_for(on::FORM),
+            ..ListView::default()
+        })
+    }
+
+    fn update(&mut self, press: Press, seen: Seen) -> Step<Self::Done> {
+        if let Some(asking) = &mut self.editing {
+            match asking.update(press, seen) {
+                Step::Stay | Step::Read(_) => {}
+                Step::Done(None) => self.editing = None,
+                Step::Done(Some(value)) => {
+                    let field = &mut self.fields[self.at];
+                    match field.refused(&value) {
+                        Some(why) => asking.refuse(why),
+                        None => {
+                            field.value = value;
+                            self.editing = None;
+                        }
+                    }
+                }
+            }
+            return Step::Stay;
+        }
+        match command(press, on::FORM) {
+            Some(Key::Quit | Key::Cancel) => Step::Done(None),
+            Some(Key::Help) => Step::Read(keys_page(on::FORM)),
+            Some(Key::Enter) if self.at == self.fields.len() => Step::Done(Some(self.argv())),
+            Some(Key::Enter) => {
+                self.set();
+                Step::Stay
+            }
+            Some(key) => {
+                self.at = step(self.at, self.fields.len(), seen.page, key);
+                Step::Stay
+            }
+            None => Step::Stay,
         }
     }
 }
 
 /// One line of text being typed: a name for a box, a role to install, a
 /// secret to keep.
-///
-/// Its own screen rather than a field on another, because what it is for
-/// is always a question that has just been asked, and the answer is the
-/// only thing the keyboard is doing until it is given.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Ask {
-    pub label: String,
-    pub value: String,
-    /// Drawn as dots. A secret that appears on the screen has been
-    /// handed to whoever is looking at it.
-    pub masked: bool,
-    /// Why the value as typed cannot be used, or nothing.
+    label: String,
+    value: String,
+    /// Drawn as stars: a secret on the screen has been handed to whoever
+    /// is looking at it.
+    masked: bool,
+    /// Why the value as typed cannot be used.
     refusal: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum AskAction {
-    Redraw,
-    Given(String),
-    Back,
-}
-
 impl Ask {
-    #[must_use]
-    pub fn new(label: impl Into<String>) -> Ask {
+    fn new(label: impl Into<String>) -> Ask {
         Ask {
             label: label.into(),
             value: String::new(),
@@ -2625,18 +1906,34 @@ impl Ask {
         }
     }
 
+    /// Which role to install.
     #[must_use]
-    pub fn masked(self) -> Ask {
+    pub fn role() -> Ask {
+        Ask::new("install the role in which directory?")
+    }
+
+    /// Which variable a kept secret is for.
+    #[must_use]
+    pub fn secret() -> Ask {
+        Ask::new("keep a value for which variable?")
+    }
+
+    /// The value of the secret `name`, never drawn.
+    #[must_use]
+    pub fn secret_value(name: &str) -> Ask {
         Ask {
             masked: true,
-            ..self
+            ..Ask::new(format!("{name}, kept for every box:"))
         }
     }
 
-    /// Starts with something already in it, for a question that has an
-    /// answer to change rather than one to give.
+    /// What to call the box `id`.
     #[must_use]
-    pub fn filled(self, value: impl Into<String>) -> Ask {
+    pub fn alias(id: &str) -> Ask {
+        Ask::new(format!("name box {id}:"))
+    }
+
+    fn filled(self, value: impl Into<String>) -> Ask {
         Ask {
             value: value.into(),
             ..self
@@ -2644,62 +1941,116 @@ impl Ask {
     }
 
     /// Says why the answer just given cannot be used, and keeps it on the
-    /// screen to be edited — retyping a name because one character was
-    /// taken is the kind of friction that makes people use the CLI.
+    /// screen to be changed.
     pub fn refuse(&mut self, why: impl Into<String>) {
         self.refusal = Some(why.into());
     }
+}
 
-    pub fn update(&mut self, press: Press) -> AskAction {
-        self.refusal = None;
-        match (command(press, on::ASK), press) {
-            // An empty answer is no answer, and enter on one would look
-            // like it had been given.
-            (Some(Key::Enter), _) if !self.value.is_empty() => AskAction::Given(self.value.clone()),
-            (Some(Key::Cancel), _) => AskAction::Back,
-            (_, Press::Backspace) => {
-                self.value.pop();
-                AskAction::Redraw
-            }
-            (_, Press::Typed(c)) => {
-                self.value.push(c);
-                AskAction::Redraw
-            }
-            _ => AskAction::Redraw,
-        }
-    }
+impl Screen for Ask {
+    /// What was typed, or nothing when backed out of.
+    type Done = Option<String>;
 
-    #[must_use]
-    pub fn screen(&self, viewport: Viewport) -> Screen {
-        let viewport = viewport.or_fallback();
-        let width = viewport.width().saturating_sub(GUTTER);
+    fn view(&self) -> View<'_> {
         let shown = if self.masked {
             "*".repeat(self.value.chars().count())
         } else {
             self.value.clone()
         };
-        Screen {
-            heading: Some(table::truncate_tail(&self.label, width)),
-            columns: Screen::one_column(width),
+        View::List(ListView {
+            heading: self.label.clone(),
+            columns: columns([""], [Fit::Flex(Keeps::End)]),
             rows: vec![Row {
-                // The caret, so a screen with nothing typed yet still
-                // reads as a screen that is waiting for typing.
-                cells: vec![table::truncate_head(&format!("{shown}_"), width)],
+                cells: vec![format!("{shown}_")],
                 tone: Tone::Plain,
             }],
-            cursor: Some(0),
+            selected: Some(0),
             note: self.refusal.as_ref().map(|why| Note {
-                lines: table::wrap(why, viewport.width()),
+                text: why.clone(),
                 level: Level::Refusal,
             }),
-            hints: fit_hints(hints_for(on::ASK), width, HINT_LINES),
-            ..Screen::default()
+            hints: hints_for(on::ASK),
+            ..ListView::default()
+        })
+    }
+
+    fn update(&mut self, press: Press, _: Seen) -> Step<Self::Done> {
+        self.refusal = None;
+        match (command(press, on::ASK), press) {
+            // An empty answer is no answer.
+            (Some(Key::Enter), _) if !self.value.is_empty() => {
+                return Step::Done(Some(self.value.clone()));
+            }
+            (Some(Key::Cancel), _) => return Step::Done(None),
+            (_, Press::Backspace) => {
+                self.value.pop();
+            }
+            (_, Press::Typed(c)) => self.value.push(c),
+            _ => {}
+        }
+        Step::Stay
+    }
+}
+
+/// A block of text to read: something to agree to, or something to have
+/// read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reader {
+    text: String,
+    /// The bindings of the page: only one to agree to offers `enter`.
+    on: u16,
+    at: usize,
+}
+
+impl Reader {
+    /// A text that `enter` agrees to.
+    #[must_use]
+    pub fn confirm(text: impl Into<String>) -> Reader {
+        Reader {
+            text: text.into(),
+            on: on::CONFIRM,
+            at: 0,
+        }
+    }
+
+    /// A text with nothing to agree to.
+    #[must_use]
+    pub fn message(text: impl Into<String>) -> Reader {
+        Reader {
+            on: on::MESSAGE,
+            ..Reader::confirm(text)
+        }
+    }
+}
+
+impl Screen for Reader {
+    /// Whether what was read was agreed to.
+    type Done = bool;
+
+    fn view(&self) -> View<'_> {
+        View::Text {
+            text: &self.text,
+            at: self.at,
+            hints: hints_for(self.on),
+        }
+    }
+
+    fn update(&mut self, press: Press, seen: Seen) -> Step<bool> {
+        match command(press, self.on) {
+            Some(Key::Enter) => Step::Done(true),
+            Some(Key::Quit) => Step::Done(false),
+            Some(Key::Help) => Step::Read(keys_page(self.on)),
+            Some(key) => {
+                self.at = step(self.at.min(seen.last), seen.last, seen.page, key);
+                Step::Stay
+            }
+            None => Step::Stay,
         }
     }
 }
 
 /// Everything the box will see, on one screen, before anything starts.
-/// What is absent reads as absent — a skipped line would hide exactly
+/// What is absent reads as absent: a skipped line would hide exactly
 /// what the user came to check.
 pub fn preview(manifest: &Manifest, source: &str, image_ready: bool) -> String {
     let mut text = format!("manifest: {source}\n");
@@ -2798,7 +2149,7 @@ pub fn preview(manifest: &Manifest, source: &str, image_ready: bool) -> String {
     // What the image is made of, last because it is the longest and the
     // only part that runs commands. A preview that showed the grants and
     // hid these lines would be the shape of diligence without its
-    // substance — for a role somebody else wrote, this is the screen.
+    // substance: for a role somebody else wrote, this is the screen.
     text.push_str(&format!(
         "\nbuilt from:\n  {}\n  sha256 {}\n",
         manifest.image.base, manifest.image.base_sha256
@@ -2832,9 +2183,8 @@ pub fn preview(manifest: &Manifest, source: &str, image_ready: bool) -> String {
 }
 
 /// What a start in a workspace the box has never served has to be read
-/// before it happens: the recipe, and the tree it is about to be pointed
-/// at. Widening a box's reach is what `wormhole box --id X` does when it
-/// is typed in a new tree, and a keystroke must not do it more quietly.
+/// before it happens: `wormhole box --id X` typed in a new tree widens a
+/// box's reach, and a keystroke must not do it more quietly.
 pub fn widening(id: &str, here: &Path) -> String {
     format!(
         "box {id} has never run in {}.\n\
@@ -2844,109 +2194,6 @@ pub fn widening(id: &str, here: &Path) -> String {
         here.display()
     )
 }
-
-/// A block of text as much of it as fits, and where in it that was.
-///
-/// The permission preview is forty lines and more, and until it was
-/// paged the lines past the bottom of the terminal were drawn off the
-/// screen — including, for a role somebody else wrote, the `[image]
-/// build` lines that are the whole reason the screen exists.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Page {
-    pub lines: Vec<String>,
-    pub scroll: Option<Scroll>,
-    pub hints: Vec<Vec<Hint>>,
-}
-
-/// What a block of text is on the screen for: something to agree to, or
-/// something to have read. The keys differ, and a screen that offered
-/// `enter start` over a refusal would be offering a key that does nothing.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Reading {
-    Confirm,
-    Message,
-}
-
-impl Reading {
-    /// Which bindings this kind of page answers to. Here rather than in
-    /// the binary, so the two cannot disagree about what `enter` does.
-    #[must_use]
-    pub fn keys(self) -> u16 {
-        match self {
-            Reading::Confirm => on::CONFIRM,
-            Reading::Message => on::MESSAGE,
-        }
-    }
-}
-
-/// How many lines of `text` a terminal shows, starting at `at`.
-#[must_use]
-pub fn page(text: &str, viewport: Viewport, at: usize, reading: Reading) -> Page {
-    let viewport = viewport.or_fallback();
-    let wrapped = paged(text, viewport);
-    let room = viewport.height().saturating_sub(1); // the hints
-    let first = at.min(wrapped.len().saturating_sub(room));
-    let shown = wrapped.len().min(first + room);
-    Page {
-        lines: wrapped[first.min(shown)..shown].to_vec(),
-        scroll: (shown - first < wrapped.len()).then(|| Scroll {
-            first,
-            shown: shown - first,
-            total: wrapped.len(),
-        }),
-        hints: fit_hints(
-            hints_for(match reading {
-                Reading::Confirm => on::CONFIRM,
-                Reading::Message => on::MESSAGE,
-            }),
-            viewport.width(),
-            HINT_LINES,
-        ),
-    }
-}
-
-/// Where a scroll key moves a reader in `text`.
-#[must_use]
-pub fn scroll_to(text: &str, viewport: Viewport, at: usize, press: Press) -> usize {
-    let viewport = viewport.or_fallback();
-    let room = viewport.height().saturating_sub(1);
-    let last = paged(text, viewport).len().saturating_sub(room);
-    // A screenful, less the line that keeps a reader's place.
-    let page = room.saturating_sub(1).max(1);
-    match command(press, on::PAGES) {
-        Some(key) => step(at, last, page, key),
-        None => at,
-    }
-}
-
-/// `text` as lines that fit the terminal, keeping its own line breaks and
-/// reflowing only what is too wide for one.
-///
-/// A line that already fits is passed through untouched, indentation and
-/// all. The preview says what is inside a recipe by indenting it — a
-/// build line under `build:`, a digest under the URL it belongs to — so a
-/// wrap that reflowed every line would flatten the one thing that says
-/// which line belongs to which.
-fn paged(text: &str, viewport: Viewport) -> Vec<String> {
-    text.lines()
-        .flat_map(|line| {
-            if table::display_width(line) <= viewport.width() {
-                return vec![line.to_owned()];
-            }
-            table::wrap(line, viewport.width())
-        })
-        .collect()
-}
-
-/// What the product list is choosing. One string, so the panel's `n` and
-/// `wormhole box` cannot ask the same question in two wordings.
-pub const RUN_HEADING: &str = "run as:";
-
-/// What the workspace list is choosing.
-pub const WHERE_HEADING: &str = "start this box in:";
-
-/// What the command palette is choosing.
-pub const COMMANDS_HEADING: &str = "every command, on what the cursor is on:";
 
 /// Products a start should offer a pick for. `None` when there is
 /// nothing to choose: no agent, or only one.
@@ -2970,111 +2217,132 @@ mod tests {
         .expect("valid manifest")
     }
 
-    /// A terminal wide and tall enough that nothing has to be fitted, so
-    /// a test about what a key does is not also a test about geometry.
-    const ROOMY: Viewport = Viewport {
-        width: 200,
-        height: 60,
-    };
+    /// A draw with a screenful of rows, so a test about a key is not also
+    /// a test about how far a page moves.
+    const ROOMY: Seen = Seen { page: 56, last: 0 };
 
     fn there(_: &Path) -> bool {
         true
     }
 
-    fn screen_of(tui: &Tui) -> Screen {
-        tui.screen(ROOMY, 0, &there)
+    fn view_of(panel: &Panel) -> ListView {
+        panel.view(0, &there)
     }
 
-    fn note_of(tui: &Tui) -> String {
-        screen_of(tui)
+    fn list_of(screen: &impl Screen) -> ListView {
+        match screen.view() {
+            View::List(list) => list,
+            View::Text { .. } => panic!("a text, not a list"),
+        }
+    }
+
+    fn note_of(panel: &Panel) -> String {
+        view_of(panel)
             .note
-            .map(|note| note.text())
+            .map(|note| note.text)
             .unwrap_or_default()
     }
 
-    /// Every cell of the visible table, for the assertions that do not
-    /// care which column something landed in.
-    fn text_of(screen: &Screen) -> String {
-        let mut said = screen.heading.clone().unwrap_or_default();
-        said.push('\n');
-        said.push_str(&screen.empty.clone().unwrap_or_default());
-        for row in &screen.rows {
+    /// Every word of a list, for the assertions that do not care where on
+    /// it something is.
+    fn text_of(list: &ListView) -> String {
+        let mut said = format!("{}\n", list.heading);
+        if list.rows.is_empty() {
+            said.push_str(&list.empty);
+        }
+        for row in &list.rows {
             said.push_str(&row.cells.join(" "));
             said.push('\n');
         }
-        for field in &screen.detail {
-            said.push_str(&format!("{}\n", field.text));
+        for one in &list.detail {
+            said.push_str(&format!("{} {}\n", one.name, one.value));
         }
-        for notice in &screen.notices {
+        for notice in &list.notices {
             said.push_str(notice);
             said.push('\n');
         }
-        if let Some(note) = &screen.note {
-            said.push_str(&note.text());
+        if let Some(note) = &list.note {
+            said.push_str(&note.text);
             said.push('\n');
         }
-        for line in &screen.hints {
-            for hint in line {
-                said.push_str(&format!("{} {}  ", hint.cap, hint.does));
-            }
+        for hint in &list.hints {
+            said.push_str(&format!("{} {}  ", hint.cap, hint.does));
         }
         said
     }
 
+    fn items(names: &[&str]) -> Vec<String> {
+        names.iter().map(|name| (*name).to_owned()).collect()
+    }
+
     #[test]
     fn the_picker_moves_chooses_and_goes_back() {
-        let mut picker = Picker::new(vec!["workspace".to_owned(), "role alphaca".to_owned()]);
-        assert_eq!(picker.update(Press::Typed('j'), ROOMY), PickAction::Redraw);
-        assert_eq!(picker.update(Press::Enter, ROOMY), PickAction::Chosen(1));
-        assert_eq!(picker.update(Press::Typed('k'), ROOMY), PickAction::Redraw);
-        assert_eq!(picker.update(Press::Enter, ROOMY), PickAction::Chosen(0));
-        assert_eq!(picker.update(Press::Typed('q'), ROOMY), PickAction::Back);
+        let mut picker = Picker::new(NEW_HEADING, items(&["workspace", "role alphaca"]));
+        assert_eq!(picker.update(Press::Typed('j'), ROOMY), Step::Stay);
+        assert_eq!(picker.update(Press::Enter, ROOMY), Step::Done(Some(1)));
+        assert_eq!(picker.update(Press::Typed('k'), ROOMY), Step::Stay);
+        assert_eq!(picker.update(Press::Enter, ROOMY), Step::Done(Some(0)));
+        assert_eq!(picker.update(Press::Typed('q'), ROOMY), Step::Done(None));
     }
 
     #[test]
     fn the_picker_cursor_stays_inside_the_list() {
-        let mut picker = Picker::new(vec!["only".to_owned()]);
+        let mut picker = Picker::new(NEW_HEADING, items(&["only"]));
         picker.update(Press::Typed('j'), ROOMY);
         picker.update(Press::Typed('j'), ROOMY);
-        assert_eq!(picker.update(Press::Enter, ROOMY), PickAction::Chosen(0));
+        assert_eq!(picker.update(Press::Enter, ROOMY), Step::Done(Some(0)));
     }
 
     #[test]
-    fn the_picker_screen_marks_the_selection_and_hints() {
-        let mut picker = Picker::new(vec!["workspace".to_owned(), "role alphaca".to_owned()]);
+    fn the_picker_says_what_it_is_choosing_and_marks_the_selection() {
+        let mut picker = Picker::new(RUN_HEADING, items(&["claude", "grok"]));
         picker.update(Press::Typed('j'), ROOMY);
-        let screen = picker.screen(ROOMY);
-        assert_eq!(screen.heading.as_deref(), Some("start a new box from:"));
-        assert_eq!(screen.rows[0].cells[0], "workspace");
-        assert_eq!(screen.rows[1].cells[0], "role alphaca");
-        assert_eq!(screen.cursor, Some(1));
-        assert!(text_of(&screen).contains("enter choose"), "{screen:?}");
+        let list = list_of(&picker);
+        assert_eq!(list.heading, "run as:");
+        assert_eq!(list.rows[0].cells, ["claude"]);
+        assert_eq!(list.rows[1].cells, ["grok"]);
+        assert_eq!(list.selected, Some(1));
+        assert!(text_of(&list).contains("enter choose"), "{list:?}");
     }
 
-    /// A picker with more items than the terminal has lines must show the
-    /// one the cursor is on. A role list on a short terminal is the case.
     #[test]
-    fn a_picker_longer_than_the_terminal_shows_the_row_the_cursor_is_on() {
-        let mut picker = Picker::new((0..40).map(|n| format!("role {n}")).collect());
-        for _ in 0..30 {
-            picker.update(Press::Typed('j'), ROOMY);
+    fn a_picker_can_start_on_the_item_a_silent_choice_would_take() {
+        let mut picker =
+            Picker::new(WHERE_HEADING, items(&["/w/a", "/w/b", "/w/c"])).starting_at(1);
+        assert_eq!(list_of(&picker).selected, Some(1));
+        assert_eq!(picker.update(Press::Enter, ROOMY), Step::Done(Some(1)));
+    }
+
+    /// What is picked is a place in the list handed over, whatever the
+    /// filter left on the screen.
+    #[test]
+    fn a_filtered_picker_still_picks_by_the_place_in_the_whole_list() {
+        let mut picker = Picker::new(NEW_HEADING, items(&["workspace", "role java", "role go"]));
+        picker.update(Press::Typed('/'), ROOMY);
+        for c in "go".chars() {
+            assert_eq!(picker.update(Press::Typed(c), ROOMY), Step::Stay);
         }
-        let screen = picker.screen(Viewport {
-            width: 80,
-            height: 10,
-        });
-        let at = screen.cursor.expect("a cursor");
-        assert_eq!(screen.rows[at].cells[0], "role 30");
+        let list = list_of(&picker);
+        assert_eq!(list.rows.len(), 1);
+        assert!(list.heading.ends_with("/go_"), "{}", list.heading);
+        picker.update(Press::Enter, ROOMY);
         assert!(
-            screen.rows.len() <= 7,
-            "{} rows in 10 lines",
-            screen.rows.len()
+            list_of(&picker).heading.contains("1 of 3"),
+            "{}",
+            list_of(&picker).heading
         );
-        assert_eq!(screen.scroll.map(|s| s.total), Some(40));
+        assert_eq!(picker.update(Press::Enter, ROOMY), Step::Done(Some(2)));
     }
 
-    /// The preview is the whole point: everything the box will see, on one
-    /// screen, before anything starts.
+    #[test]
+    fn question_mark_on_a_picker_shows_its_keys() {
+        let mut picker = Picker::new(NEW_HEADING, items(&["workspace"]));
+        let Step::Read(page) = picker.update(Press::Typed('?'), ROOMY) else {
+            panic!("? did not answer with a page");
+        };
+        assert!(page.contains("choose"), "{page}");
+    }
+
     #[test]
     fn the_preview_names_everything_the_box_will_see() {
         let m = manifest(concat!(
@@ -3116,8 +2384,6 @@ mod tests {
         }
     }
 
-    /// A shared home is every project's history in reach of every other,
-    /// so the screen that asks says so.
     #[test]
     fn the_preview_says_when_one_home_serves_every_workspace() {
         let m = manifest("[agent]\nrun = \"claude\"\nresume = \"anywhere\"\n");
@@ -3139,28 +2405,10 @@ mod tests {
         let m = manifest("[agent]\nrun = [\"claude\", \"codex\", \"grok\"]\n");
         assert_eq!(
             pick_run(&m).map(<[String]>::to_vec),
-            Some(vec![
-                "claude".to_owned(),
-                "codex".to_owned(),
-                "grok".to_owned()
-            ])
+            Some(items(&["claude", "codex", "grok"]))
         );
     }
 
-    #[test]
-    fn a_product_picker_says_what_it_is_choosing() {
-        let picker =
-            Picker::with_heading(RUN_HEADING, vec!["claude".to_owned(), "grok".to_owned()]);
-        let screen = picker.screen(ROOMY);
-        assert_eq!(screen.heading.as_deref(), Some("run as:"));
-        assert_eq!(screen.rows[0].cells[0], "claude");
-        assert_eq!(screen.cursor, Some(0));
-    }
-
-    /// Pointing a box's kept home at a tree it has never seen is what
-    /// `wormhole box --id X` does when it is typed in a new tree. A key
-    /// that did it without saying so would be the quieter path to the
-    /// louder thing.
     #[test]
     fn widening_a_box_says_which_tree_and_what_it_means() {
         let said = widening("a3f9c1e40b2d", Path::new("/home/me/other"));
@@ -3177,10 +2425,7 @@ mod tests {
         assert!(!view.contains("model"), "{view}");
     }
 
-    /// The preview is what stands between a role somebody else wrote and
-    /// that role's shell running on this machine. `[image] build` is the
-    /// part that executes, so a preview that showed grants and hid the
-    /// build lines would look like diligence while omitting the point.
+    /// `[image] build` is the part of a recipe that executes.
     #[test]
     fn the_preview_shows_the_shell_the_image_is_built_by() {
         let m = crate::manifest::parse(&format!(
@@ -3210,8 +2455,8 @@ mod tests {
         }
     }
 
-    /// What is absent must read as absent, never be omitted — a preview
-    /// that skips a line hides exactly what the user came to check.
+    /// What is absent reads as absent: a skipped line would hide what
+    /// the reader came to check.
     #[test]
     fn the_preview_says_what_the_box_does_not_get() {
         let view = preview(&manifest(""), "workspace", false);
@@ -3231,11 +2476,6 @@ mod tests {
         }
     }
 
-    /// A build line that reads `tar -xzf /tmp/rtk.tar.gz` says nothing
-    /// about where those bytes came from. Hiding the URL and the digest
-    /// while showing the command that consumes them would be the shape of
-    /// diligence without its substance — this is the screen that stands
-    /// between a role somebody else wrote and this machine.
     #[test]
     fn the_preview_names_every_artifact_the_build_is_handed() {
         let manifest = crate::manifest::parse(&format!(
@@ -3255,19 +2495,19 @@ mod tests {
     }
 
     /// A scan from pids: `Some` is a running box, `None` an idle one.
-    fn scan(pids: &[Option<u32>]) -> crate::home::Scan {
+    fn scan(pids: &[Option<u32>]) -> Scan {
         scan_of(&pids.iter().map(|pid| (*pid, 0)).collect::<Vec<_>>())
     }
 
-    /// The same, where each box also has a time it last ran — which is
-    /// what the list is sorted by, and so what can move a row.
-    fn scan_of(boxes: &[(Option<u32>, u64)]) -> crate::home::Scan {
-        crate::home::Scan {
+    /// The same, where each box also has a time it last ran, which is
+    /// what the list is sorted by.
+    fn scan_of(boxes: &[(Option<u32>, u64)]) -> Scan {
+        Scan {
             boxes: boxes
                 .iter()
                 .enumerate()
                 .map(|(n, (pid, started))| Listing {
-                    record: crate::home::Record {
+                    record: home::Record {
                         key: format!("w-{n:012x}"),
                         id: format!("{n:012x}"),
                         workspace: PathBuf::from("/w"),
@@ -3287,289 +2527,267 @@ mod tests {
         }
     }
 
-    /// A box list from pids: `Some` is a running box, `None` an idle one.
-    fn boxes(pids: &[Option<u32>]) -> Tui {
-        let mut tui = Tui::default();
-        tui.refresh(scan(pids));
-        tui
+    fn boxes(pids: &[Option<u32>]) -> Panel {
+        let mut panel = Panel::default();
+        panel.refresh(scan(pids));
+        panel
     }
 
-    fn running(pids: &[u32]) -> Tui {
+    fn running(pids: &[u32]) -> Panel {
         boxes(&pids.iter().copied().map(Some).collect::<Vec<_>>())
+    }
+
+    /// The id of the box the cursor is on.
+    fn on_box(panel: &Panel) -> Option<&str> {
+        panel.here().map(|entry| entry.record.id.as_str())
+    }
+
+    #[test]
+    fn the_box_table_says_how_every_one_of_its_columns_gives_way() {
+        assert_eq!(home::list_header().len(), BOX_FITS.len());
+        let titles: Vec<String> = view_of(&running(&[1]))
+            .columns
+            .into_iter()
+            .map(|column| column.title)
+            .collect();
+        assert_eq!(titles, home::list_header());
     }
 
     #[test]
     fn no_command_on_the_palette_acts_before_it_has_asked() {
-        for tui in [running(&[1]), boxes(&[None])] {
-            for entry in tui.commands() {
+        for panel in [running(&[1]), boxes(&[None])] {
+            for entry in panel.commands() {
                 assert!(
                     !matches!(entry.action, Action::Do(_)),
                     "{} acts without asking",
-                    entry.line(80)
+                    entry.command
                 );
             }
         }
     }
 
     #[test]
-    fn the_cursor_stays_inside_the_list() {
-        let mut tui = running(&[1, 2]);
-        assert_eq!(tui.update(Press::Typed('k'), ROOMY), Action::Redraw);
-        assert_eq!(tui.selected(), Some("000000000000"));
-        tui.update(Press::Typed('j'), ROOMY);
-        tui.update(Press::Typed('j'), ROOMY);
-        tui.update(Press::Typed('j'), ROOMY);
-        assert_eq!(tui.selected(), Some("000000000001"));
+    fn the_palette_shows_each_command_beside_what_it_does() {
+        let panel = boxes(&[None]);
+        let list = list_of(&Picker::commands(&panel.commands()));
+        assert_eq!(list.heading, COMMANDS_HEADING);
+        assert!(
+            list.rows
+                .iter()
+                .any(|row| row.cells == ["take this box away", "wormhole remove 000000000000"]),
+            "{list:?}"
+        );
     }
 
-    /// The bug this pins: the cursor was an index into a list sorted by
-    /// when each box last ran, rescanned once a second. A box started in
-    /// another terminal re-sorted the list under the cursor, and `d` —
-    /// which does not ask — then stopped whichever box had taken the row.
+    #[test]
+    fn the_cursor_stays_inside_the_list() {
+        let mut panel = running(&[1, 2]);
+        assert_eq!(panel.update(Press::Typed('k'), ROOMY), Action::Redraw);
+        assert_eq!(on_box(&panel), Some("000000000000"));
+        panel.update(Press::Typed('j'), ROOMY);
+        panel.update(Press::Typed('j'), ROOMY);
+        panel.update(Press::Typed('j'), ROOMY);
+        assert_eq!(on_box(&panel), Some("000000000001"));
+    }
+
+    /// The list is sorted by when each box last ran and rescanned once a
+    /// second, and `d` does not ask: a cursor that followed its row and
+    /// not its box would stop whichever box took the row.
     #[test]
     fn a_refresh_that_reorders_the_list_keeps_the_cursor_on_the_same_box() {
-        let mut tui = Tui::default();
-        tui.refresh(scan_of(&[(Some(10), 100), (Some(20), 50)]));
-        tui.update(Press::Typed('j'), ROOMY);
-        assert_eq!(tui.selected(), Some("000000000001"));
-        // Box 0 runs again, so it sorts ahead and the rows swap.
-        tui.refresh(scan_of(&[(Some(10), 300), (Some(20), 50)]));
-        assert_eq!(tui.selected(), Some("000000000001"));
+        let mut panel = Panel::default();
+        panel.refresh(scan_of(&[(Some(10), 100), (Some(20), 50)]));
+        panel.update(Press::Typed('j'), ROOMY);
+        assert_eq!(on_box(&panel), Some("000000000001"));
+        let mut swapped = scan_of(&[(Some(10), 300), (Some(20), 50)]);
+        swapped.boxes.reverse();
+        panel.refresh(swapped);
+        assert_eq!(on_box(&panel), Some("000000000001"));
+        assert_eq!(view_of(&panel).selected, Some(0));
         assert_eq!(
-            tui.update(Press::Typed('d'), ROOMY),
+            panel.update(Press::Typed('d'), ROOMY),
             Action::Do(Act::Stop(20))
         );
     }
 
-    /// When the box under the cursor is gone there is no id to hold on
-    /// to, so the cursor holds its place on the screen instead.
     #[test]
     fn a_refresh_that_drops_the_selected_box_leaves_the_cursor_where_it_was() {
-        let mut tui = running(&[10, 20, 30]);
-        tui.update(Press::Typed('j'), ROOMY);
-        assert_eq!(tui.selected(), Some("000000000001"));
+        let mut panel = running(&[10, 20, 30]);
+        panel.update(Press::Typed('j'), ROOMY);
+        assert_eq!(on_box(&panel), Some("000000000001"));
         let mut left = scan(&[Some(10), Some(20), Some(30)]);
         left.boxes.remove(1);
-        tui.refresh(left);
-        assert_eq!(tui.selected(), Some("000000000002"));
+        panel.refresh(left);
+        assert_eq!(on_box(&panel), Some("000000000002"));
+    }
+
+    #[test]
+    fn a_refresh_that_empties_the_list_leaves_nothing_selected() {
+        let mut panel = running(&[1, 2, 3]);
+        panel.update(Press::Typed('j'), ROOMY);
+        panel.update(Press::Typed('j'), ROOMY);
+        panel.refresh(Scan::default());
+        assert_eq!(on_box(&panel), None);
     }
 
     #[test]
     fn enter_attaches_and_d_stops_the_selected_box() {
-        let mut tui = running(&[10, 20]);
-        tui.update(Press::Typed('j'), ROOMY);
+        let mut panel = running(&[10, 20]);
+        panel.update(Press::Typed('j'), ROOMY);
         assert_eq!(
-            tui.update(Press::Enter, ROOMY),
+            panel.update(Press::Enter, ROOMY),
             Action::Attach("000000000001".to_owned())
         );
         assert_eq!(
-            tui.update(Press::Typed('d'), ROOMY),
+            panel.update(Press::Typed('d'), ROOMY),
             Action::Do(Act::Stop(20))
         );
     }
 
-    /// Enter does the one thing the row allows. On an idle box that is
-    /// starting it again — the whole reason its home was kept.
-    #[test]
-    fn enter_on_an_idle_box_resumes_it_and_d_kills_nothing() {
-        let mut tui = boxes(&[Some(10), None]);
-        tui.update(Press::Typed('j'), ROOMY);
-        assert_eq!(
-            tui.update(Press::Enter, ROOMY),
-            Action::Workspaces("000000000001".to_owned())
-        );
-        assert_eq!(tui.update(Press::Typed('d'), ROOMY), Action::Redraw);
-    }
-
-    /// The gap this closes: a box's other workspaces were recorded,
-    /// shown as `+N`, and reachable from nowhere — and the panel picked
-    /// one for you, which was right often enough to be invisible and
-    /// wrong with no way to say so. Enter asks.
     #[test]
     fn enter_on_an_idle_box_asks_which_workspace_to_start_it_in() {
-        let mut tui = boxes(&[None]);
+        let mut panel = boxes(&[Some(10), None]);
+        panel.update(Press::Typed('j'), ROOMY);
         assert_eq!(
-            tui.update(Press::Enter, ROOMY),
-            Action::Workspaces("000000000000".to_owned())
+            panel.update(Press::Enter, ROOMY),
+            Action::Workspaces("000000000001".to_owned())
         );
     }
 
     #[test]
-    fn an_empty_list_only_redraws_on_enter_stop_and_workspace() {
-        let mut tui = running(&[]);
-        assert_eq!(tui.update(Press::Enter, ROOMY), Action::Redraw);
-        assert_eq!(tui.update(Press::Typed('d'), ROOMY), Action::Redraw);
-        assert_eq!(tui.update(Press::Typed('w'), ROOMY), Action::Redraw);
-        assert_eq!(tui.update(Press::Typed('q'), ROOMY), Action::Quit);
+    fn an_empty_list_only_redraws_on_keys_that_need_a_box() {
+        let mut panel = running(&[]);
+        for key in [Press::Enter, Press::Typed('d'), Press::Typed('N')] {
+            assert_eq!(panel.update(key, ROOMY), Action::Redraw);
+        }
+        for key in [Press::Typed('x'), Press::Typed('r')] {
+            assert_eq!(panel.update(key, ROOMY), Action::Redraw);
+            assert_eq!(note_of(&panel), "");
+        }
+        assert_eq!(panel.update(Press::Typed('q'), ROOMY), Action::Quit);
     }
 
-    /// The bug this pins: `d` on an idle box did the same thing as a key
-    /// the panel does not know — nothing, drawn identically. Most rows in
-    /// a panel are idle, so `d` read as broken.
+    /// A key the panel knows but cannot act on must not look like a key
+    /// it does not know.
     #[test]
-    fn d_on_an_idle_box_says_why_rather_than_nothing() {
-        let mut tui = boxes(&[None]);
-        assert_eq!(tui.update(Press::Typed('d'), ROOMY), Action::Redraw);
-        assert!(note_of(&tui).contains("not running"), "{}", note_of(&tui));
+    fn d_on_an_idle_box_says_why_and_kills_nothing() {
+        let mut panel = boxes(&[None]);
+        assert_eq!(panel.update(Press::Typed('d'), ROOMY), Action::Redraw);
+        assert!(
+            note_of(&panel).contains("not running"),
+            "{}",
+            note_of(&panel)
+        );
     }
 
-    /// The words a stop reports itself with live here, not in the panel,
-    /// so both outcomes are pinned where every other screen decision is.
     #[test]
-    fn a_stop_says_what_it_came_to() {
-        let mut tui = boxes(&[Some(7)]);
-        tui.acted(&Act::Stop(7), Ok(()));
-        assert!(note_of(&tui).contains("stopping"), "{}", note_of(&tui));
-        assert_eq!(screen_of(&tui).note.map(|n| n.level), Some(Level::Info));
-        tui.acted(
+    fn a_running_box_is_not_renamed_and_an_idle_one_is_asked_a_name() {
+        let mut panel = boxes(&[Some(7), None]);
+        assert_eq!(panel.update(Press::Typed('N'), ROOMY), Action::Redraw);
+        assert!(note_of(&panel).contains("running"), "{}", note_of(&panel));
+        panel.update(Press::Typed('j'), ROOMY);
+        assert_eq!(
+            panel.update(Press::Typed('N'), ROOMY),
+            Action::Name("000000000001".to_owned())
+        );
+    }
+
+    #[test]
+    fn an_act_says_what_it_came_to() {
+        let mut panel = boxes(&[None]);
+        for (act, word) in [
+            (Act::Stop(7), "stopping"),
+            (Act::Remove("000000000000".to_owned()), "removed"),
+            (Act::Reset("000000000000".to_owned()), "reset"),
+        ] {
+            panel.acted(&act, Ok(()));
+            let note = view_of(&panel).note.expect("a note");
+            assert!(note.text.contains(word), "{note:?}");
+            assert_eq!(note.level, Level::Info);
+        }
+        panel.acted(
             &Act::Stop(7),
             Err("cannot stop the box's init 7: EPERM".to_owned()),
         );
-        assert!(note_of(&tui).contains("EPERM"), "{}", note_of(&tui));
-        assert_eq!(screen_of(&tui).note.map(|n| n.level), Some(Level::Refusal));
+        let note = view_of(&panel).note.expect("a note");
+        assert!(note.text.contains("EPERM"), "{note:?}");
+        assert_eq!(note.level, Level::Refusal);
     }
 
-    /// The gap this closes: the panel listed every box on this host and
-    /// was the one surface from which none of them could be cleared up.
     #[test]
     fn x_asks_before_it_removes_and_y_is_what_answers() {
-        let mut tui = boxes(&[None]);
-        assert_eq!(tui.update(Press::Typed('x'), ROOMY), Action::Redraw);
-        assert!(note_of(&tui).contains("remove box 000000000000"));
-        assert!(note_of(&tui).contains("y confirm"));
-        assert_eq!(screen_of(&tui).note.map(|n| n.level), Some(Level::Question));
+        let mut panel = boxes(&[None]);
+        assert_eq!(panel.update(Press::Typed('x'), ROOMY), Action::Redraw);
+        let note = view_of(&panel).note.expect("a question");
+        assert!(note.text.contains("remove box 000000000000"), "{note:?}");
+        assert!(note.text.contains("y confirm"), "{note:?}");
+        assert_eq!(note.level, Level::Question);
         assert_eq!(
-            tui.update(Press::Typed('y'), ROOMY),
+            panel.update(Press::Typed('y'), ROOMY),
             Action::Do(Act::Remove("000000000000".to_owned()))
         );
     }
 
     #[test]
     fn r_asks_before_it_empties_a_box_and_says_what_it_keeps() {
-        let mut tui = boxes(&[None]);
-        assert_eq!(tui.update(Press::Typed('r'), ROOMY), Action::Redraw);
-        assert!(note_of(&tui).contains("reset box 000000000000"));
-        assert!(note_of(&tui).contains("keeps its id"));
+        let mut panel = boxes(&[None]);
+        assert_eq!(panel.update(Press::Typed('r'), ROOMY), Action::Redraw);
+        assert!(note_of(&panel).contains("reset box 000000000000"));
+        assert!(note_of(&panel).contains("keeps its id"));
         assert_eq!(
-            tui.update(Press::Typed('y'), ROOMY),
+            panel.update(Press::Typed('y'), ROOMY),
             Action::Do(Act::Reset("000000000000".to_owned()))
         );
     }
 
-    /// A question about deleting an agent's whole history must not be
-    /// answerable by a stray keystroke — and a cancel must say so, or it
-    /// looks exactly like a key the panel does not know.
     #[test]
     fn any_key_but_y_cancels_the_question_and_says_that_it_did() {
-        let mut tui = boxes(&[None]);
-        tui.update(Press::Typed('x'), ROOMY);
-        assert_eq!(tui.update(Press::Typed('j'), ROOMY), Action::Redraw);
-        assert!(!note_of(&tui).contains("remove box"), "{}", note_of(&tui));
-        assert!(note_of(&tui).contains("cancelled"), "{}", note_of(&tui));
-        // The question is gone, so `y` is now a key with nothing to answer.
-        assert_eq!(tui.update(Press::Typed('y'), ROOMY), Action::Redraw);
+        let mut panel = boxes(&[None]);
+        panel.update(Press::Typed('x'), ROOMY);
+        assert_eq!(panel.update(Press::Typed('j'), ROOMY), Action::Redraw);
+        assert!(note_of(&panel).contains("cancelled"), "{}", note_of(&panel));
+        assert_eq!(panel.update(Press::Typed('y'), ROOMY), Action::Redraw);
     }
 
-    /// `q` is the reflex for "no". Taking the whole panel down on it
-    /// would be the one answer nobody meant.
     #[test]
-    fn q_answers_the_question_rather_than_leaving_the_panel() {
-        let mut tui = boxes(&[None]);
-        tui.update(Press::Typed('x'), ROOMY);
-        assert_eq!(tui.update(Press::Typed('q'), ROOMY), Action::Redraw);
-        assert_eq!(tui.update(Press::Typed('q'), ROOMY), Action::Quit);
+    fn q_answers_the_question_and_does_not_leave_the_panel() {
+        let mut panel = boxes(&[None]);
+        panel.update(Press::Typed('x'), ROOMY);
+        assert_eq!(panel.update(Press::Typed('q'), ROOMY), Action::Redraw);
+        assert_eq!(panel.update(Press::Typed('q'), ROOMY), Action::Quit);
     }
 
-    /// Both acts touch the home a running agent is writing to. The claim
-    /// the binary takes is the real proof; refusing here is what spares
-    /// the user a question that was always going to be refused.
+    /// Both touch the home a running agent is writing to.
     #[test]
     fn a_running_box_is_neither_removed_nor_reset_and_the_screen_says_why() {
         for key in [Press::Typed('x'), Press::Typed('r')] {
-            let mut tui = boxes(&[Some(7)]);
-            assert_eq!(tui.update(key, ROOMY), Action::Redraw);
-            assert!(note_of(&tui).contains("running"), "{}", note_of(&tui));
-            assert!(note_of(&tui).contains("d stops it first"));
-            // Nothing was asked, so nothing can be confirmed.
-            assert_eq!(tui.update(Press::Typed('y'), ROOMY), Action::Redraw);
+            let mut panel = boxes(&[Some(7)]);
+            assert_eq!(panel.update(key, ROOMY), Action::Redraw);
+            assert!(
+                note_of(&panel).contains("running; d stops it first"),
+                "{}",
+                note_of(&panel)
+            );
+            assert_eq!(panel.update(Press::Typed('y'), ROOMY), Action::Redraw);
         }
     }
 
-    #[test]
-    fn an_empty_list_has_nothing_to_remove_or_reset() {
-        let mut tui = running(&[]);
-        assert_eq!(tui.update(Press::Typed('x'), ROOMY), Action::Redraw);
-        assert_eq!(tui.update(Press::Typed('r'), ROOMY), Action::Redraw);
-        assert!(!note_of(&tui).contains("remove box"));
-    }
+    const SCREENS: [u16; 10] = [
+        on::BOXES,
+        on::ROLES,
+        on::STORE,
+        on::SECRETS,
+        on::DOCTOR,
+        on::PICK,
+        on::CONFIRM,
+        on::MESSAGE,
+        on::FORM,
+        on::ASK,
+    ];
 
-    #[test]
-    fn a_removal_and_a_reset_say_what_they_came_to() {
-        let mut tui = boxes(&[None]);
-        tui.acted(&Act::Remove("000000000000".to_owned()), Ok(()));
-        assert!(note_of(&tui).contains("removed"), "{}", note_of(&tui));
-        tui.acted(&Act::Reset("000000000000".to_owned()), Ok(()));
-        assert!(note_of(&tui).contains("reset"), "{}", note_of(&tui));
-        tui.acted(
-            &Act::Remove("000000000000".to_owned()),
-            Err("box 000000000000 is running".to_owned()),
-        );
-        assert!(note_of(&tui).contains("is running"), "{}", note_of(&tui));
-    }
-
-    /// The hints are the list of what can be done here, so a terminal too
-    /// narrow for them wraps them, and one too narrow for that keeps
-    /// every keycap and loses the words. A key dropped off the end is
-    /// gone with nothing saying it was there.
-    #[test]
-    fn hints_too_wide_for_the_terminal_never_lose_a_key() {
-        let tui = boxes(&[None]);
-        let every = hints_for(on::BOXES).len();
-        // From the narrowest terminal that can hold every keycap on two
-        // lines. Narrower than that nothing can hold them, and what the
-        // screen owes then is only that it still fits, which the height
-        // test proves at every width down to one.
-        for width in [24u16, 40, 60, 79, 200] {
-            let screen = tui.screen(Viewport { width, height: 20 }, 0, &there);
-            let shown: Vec<&Hint> = screen.hints.iter().flatten().collect();
-            assert_eq!(shown.len(), every, "{width} dropped a key: {shown:?}");
-            assert!(screen.hints.len() <= HINT_LINES, "{width}: {shown:?}");
-            for line in &screen.hints {
-                let drawn: usize = line
-                    .iter()
-                    .map(|hint| {
-                        hint.cap.len() + usize::from(!hint.does.is_empty()) + hint.does.len()
-                    })
-                    .sum::<usize>()
-                    + GAP * line.len().saturating_sub(1);
-                // One hint wider than the whole terminal gets a line of
-                // its own and overflows it; anything else must fit.
-                assert!(
-                    drawn <= usize::from(width) || line.len() == 1,
-                    "{width}: {drawn} drawn on one line"
-                );
-            }
-        }
-    }
-
-    /// A key that is not on the screen is a key nobody presses — and a
-    /// keycap on the screen that decodes to nothing is a screen that
-    /// lies. Both come from one table now, so neither can happen; this
-    /// pins that the table is what both read.
     #[test]
     fn every_keycap_a_screen_shows_is_a_key_that_screen_answers_to() {
-        for screen in [
-            on::BOXES,
-            on::ROLES,
-            on::STORE,
-            on::SECRETS,
-            on::DOCTOR,
-            on::PICK,
-            on::CONFIRM,
-            on::MESSAGE,
-            on::FORM,
-            on::ASK,
-        ] {
+        for screen in SCREENS {
             for hint in hints_for(screen) {
                 let press = BINDINGS
                     .iter()
@@ -3581,7 +2799,6 @@ mod tests {
                     "{hint:?} decodes to nothing on {screen:b}"
                 );
             }
-            // And `?` reaches every one of them, quiet keys included.
             let page = keys_page(screen);
             for binding in BINDINGS.iter().filter(|b| b.on & screen != 0) {
                 assert!(
@@ -3593,226 +2810,213 @@ mod tests {
         }
     }
 
-    /// The confirm keycap is named on the question, not in the hints: a
-    /// key that only ever answers something has nothing to offer when
-    /// nothing was asked.
+    #[test]
+    fn every_hint_a_screen_shows_is_a_binding_of_that_screen() {
+        let panel = boxes(&[None]);
+        let ask = Ask::alias("a3f9");
+        let shown = [
+            (view_of(&panel).hints, on::BOXES),
+            (
+                list_of(&Picker::new(NEW_HEADING, Vec::new())).hints,
+                on::PICK,
+            ),
+            (list_of(&Form::new(None, None)).hints, on::FORM),
+            (list_of(&ask).hints, on::ASK),
+        ];
+        for (hints, on) in shown {
+            assert_eq!(hints, hints_for(on));
+        }
+        for (reader, on) in [
+            (Reader::confirm("x"), on::CONFIRM),
+            (Reader::message("x"), on::MESSAGE),
+        ] {
+            let View::Text { hints, .. } = reader.view() else {
+                panic!("a list, not a text");
+            };
+            assert_eq!(hints, hints_for(on));
+        }
+    }
+
+    /// The key that only ever answers a question has nothing to offer
+    /// when nothing was asked.
     #[test]
     fn the_key_that_answers_a_question_is_named_on_the_question() {
         let mut asking = boxes(&[None]);
         asking.update(Press::Typed('x'), ROOMY);
         assert!(note_of(&asking).contains("y confirm"));
         assert_eq!(command(Press::Typed('y'), on::BOXES), Some(Key::Yes));
-        assert!(
-            !hints_for(on::BOXES).iter().any(|hint| hint.cap == "y"),
-            "the hints offer a key with nothing to answer"
-        );
+        assert_eq!(command(Press::Typed('y'), on::PICK), None);
+        assert!(!hints_for(on::BOXES).iter().any(|hint| hint.cap == "y"));
     }
-    /// A character the panel does not bind must stay unbound, or a stray
-    /// keystroke starts meaning something.
+
     #[test]
     fn a_character_the_panel_does_not_bind_decodes_to_nothing() {
         assert_eq!(command(Press::Typed('z'), on::BOXES), None);
         assert_eq!(command(Press::Typed('Y'), on::BOXES), None);
         assert_eq!(command(Press::Typed('W'), on::BOXES), None);
-        // A key of one screen is not a key of another.
         assert_eq!(command(Press::Typed('w'), on::ROLES), None);
         assert_eq!(command(Press::Typed('n'), on::PICK), None);
     }
 
-    /// A refusal answers one key press. Left on the screen it would go on
-    /// describing a key the user has since moved past.
     #[test]
     fn a_refusal_is_cleared_by_the_next_key() {
-        let mut tui = boxes(&[None, Some(7)]);
-        tui.update(Press::Typed('d'), ROOMY);
-        assert!(note_of(&tui).contains("not running"));
-        tui.update(Press::Typed('j'), ROOMY);
-        assert!(note_of(&tui).is_empty(), "{}", note_of(&tui));
+        let mut panel = boxes(&[None, Some(7)]);
+        panel.update(Press::Typed('d'), ROOMY);
+        assert!(note_of(&panel).contains("not running"));
+        panel.update(Press::Typed('j'), ROOMY);
+        assert_eq!(note_of(&panel), "");
     }
 
-    /// Typing into `tui` as a person would: one press per character.
-    fn typed(tui: &mut Tui, text: &str) {
+    fn typed(panel: &mut Panel, text: &str) {
         for c in text.chars() {
-            tui.update(Press::Typed(c), ROOMY);
+            panel.update(Press::Typed(c), ROOMY);
         }
     }
 
-    /// A named box to filter for, so the filter has something to match
-    /// on besides an id.
-    fn named(pids: &[Option<u32>], names: &[&str]) -> Tui {
-        let mut tui = boxes(pids);
-        for (entry, name) in tui.boxes.iter_mut().zip(names) {
+    /// Boxes with aliases, so a filter has something to match on.
+    fn named(pids: &[Option<u32>], names: &[&str]) -> Panel {
+        let mut panel = boxes(pids);
+        for (entry, name) in panel.boxes.iter_mut().zip(names) {
             entry.record.alias = Some((*name).to_owned());
         }
-        tui
+        panel
     }
 
-    /// The gap this closes: a host with thirty boxes across ten trees is
-    /// what this tool is for, and the only way to find one was to read.
     #[test]
-    fn a_filter_narrows_the_list_to_what_matches() {
-        let mut tui = named(&[None, None, None], &["api", "web", "api-old"]);
-        tui.update(Press::Typed('/'), ROOMY);
-        typed(&mut tui, "api");
-        tui.update(Press::Enter, ROOMY);
+    fn a_filter_narrows_the_list_and_the_heading_says_to_what() {
+        let mut panel = named(&[None, None, None], &["api", "web", "api-old"]);
+        panel.update(Press::Typed('/'), ROOMY);
+        typed(&mut panel, "api");
+        panel.update(Press::Enter, ROOMY);
 
-        let screen = screen_of(&tui);
-        let said = text_of(&screen);
+        let list = view_of(&panel);
+        let said = text_of(&list);
         assert!(said.contains("api"), "{said}");
         assert!(!said.contains("web"), "{said}");
-        assert_eq!(screen.rows.len(), 2, "{said}");
-        // Rows missing for a reason nobody can see is the same defect as
-        // a key that does nothing, so the screen says what it is hiding.
+        assert_eq!(list.rows.len(), 2, "{said}");
         assert!(
-            screen
-                .heading
-                .as_deref()
-                .is_some_and(|said| said.contains("/api") && said.contains("2 of 3")),
-            "{:?}",
-            screen.heading
+            list.heading.contains("/api") && list.heading.contains("2 of 3"),
+            "{}",
+            list.heading
         );
     }
 
-    /// While a filter is being typed every letter is a letter. `w` is the
-    /// workspace key and `q` leaves the panel, and a search for `qw` must
-    /// be a search rather than two commands.
+    #[test]
+    fn a_filter_finds_a_box_by_a_workspace_the_table_has_no_cell_for() {
+        let mut panel = boxes(&[None, None]);
+        panel.boxes[1].record.earlier = vec![PathBuf::from("/w/earlier")];
+        panel.update(Press::Typed('/'), ROOMY);
+        typed(&mut panel, "EARLIER");
+        assert_eq!(on_box(&panel), Some("000000000001"));
+        assert_eq!(view_of(&panel).rows.len(), 1);
+    }
+
     #[test]
     fn a_letter_typed_into_a_filter_is_not_the_key_it_spells() {
-        let mut tui = named(&[None], &["qwerty"]);
-        tui.update(Press::Typed('/'), ROOMY);
+        let mut panel = named(&[None], &["qwerty"]);
+        panel.update(Press::Typed('/'), ROOMY);
         for c in "qw".chars() {
-            assert_eq!(tui.update(Press::Typed(c), ROOMY), Action::Redraw);
+            assert_eq!(panel.update(Press::Typed(c), ROOMY), Action::Redraw);
         }
         assert!(
-            screen_of(&tui)
-                .heading
-                .as_deref()
-                .is_some_and(|said| said.contains("/qw")),
-            "{:?}",
-            screen_of(&tui).heading
+            view_of(&panel).heading.ends_with("/qw_"),
+            "{}",
+            view_of(&panel).heading
         );
-        // And once it is kept, they are keys again.
-        tui.update(Press::Enter, ROOMY);
-        assert_eq!(tui.update(Press::Typed('q'), ROOMY), Action::Quit);
+        panel.update(Press::Enter, ROOMY);
+        assert_eq!(panel.update(Press::Typed('q'), ROOMY), Action::Quit);
     }
 
-    /// A filter can hide the row the cursor was on. Leaving it there
-    /// would leave every key acting on a box nobody can see.
     #[test]
     fn a_filter_that_hides_the_cursor_moves_it_to_a_row_that_is_shown() {
-        let mut tui = named(&[Some(7), None], &["web", "api"]);
-        assert_eq!(tui.selected(), Some("000000000000"));
-        tui.update(Press::Typed('/'), ROOMY);
-        typed(&mut tui, "api");
-        assert_eq!(tui.selected(), Some("000000000001"));
-        // And the keys act on it, not on the row that is hidden.
-        tui.update(Press::Enter, ROOMY);
+        let mut panel = named(&[Some(7), None], &["web", "api"]);
+        assert_eq!(on_box(&panel), Some("000000000000"));
+        panel.update(Press::Typed('/'), ROOMY);
+        typed(&mut panel, "api");
+        assert_eq!(on_box(&panel), Some("000000000001"));
+        panel.update(Press::Enter, ROOMY);
         assert_eq!(
-            tui.update(Press::Enter, ROOMY),
+            panel.update(Press::Enter, ROOMY),
             Action::Workspaces("000000000001".to_owned())
         );
     }
 
-    /// A filter that matches nothing must say so in its own words. "No
-    /// boxes yet" over a store full of them would be the screen lying
-    /// about what it is holding back.
     #[test]
     fn a_filter_that_matches_nothing_says_so_and_not_that_there_are_none() {
-        let mut tui = named(&[None], &["api"]);
-        tui.update(Press::Typed('/'), ROOMY);
-        typed(&mut tui, "zzz");
-        let screen = screen_of(&tui);
-        assert_eq!(screen.empty.as_deref(), Some("no box matches zzz"));
-        assert_eq!(screen.cursor, None);
-        // Nothing is selected, so nothing can be acted on by mistake.
-        assert_eq!(tui.update(Press::Escape, ROOMY), Action::Redraw);
-        assert_eq!(screen_of(&tui).empty, None);
-        // And the tab bar is still there, because it always is.
-        assert!(
-            screen_of(&tui)
-                .heading
-                .unwrap_or_default()
-                .contains("boxes")
-        );
+        let mut panel = named(&[None], &["api"]);
+        panel.update(Press::Typed('/'), ROOMY);
+        typed(&mut panel, "zzz");
+        let list = view_of(&panel);
+        assert!(list.rows.is_empty());
+        assert_eq!(list.empty, "no box matches zzz");
+        assert_eq!(list.selected, None);
+        assert_eq!(panel.update(Press::Escape, ROOMY), Action::Redraw);
+        let list = view_of(&panel);
+        assert_eq!(list.selected, Some(0));
+        assert!(list.heading.contains("[boxes]"), "{}", list.heading);
     }
 
-    /// One key for "take back what is up", and only when nothing is up
-    /// does it leave. A filter typed by mistake must not cost the panel.
     #[test]
     fn escape_clears_a_filter_before_it_leaves() {
-        let mut tui = named(&[None], &["api"]);
-        tui.update(Press::Typed('/'), ROOMY);
-        typed(&mut tui, "api");
-        tui.update(Press::Enter, ROOMY);
-        assert_eq!(tui.update(Press::Escape, ROOMY), Action::Redraw);
-        assert!(
-            !screen_of(&tui).heading.unwrap_or_default().contains("/api"),
-            "the filter is still on the screen"
-        );
-        assert_eq!(tui.update(Press::Escape, ROOMY), Action::Quit);
+        let mut panel = named(&[None], &["api"]);
+        panel.update(Press::Typed('/'), ROOMY);
+        typed(&mut panel, "api");
+        panel.update(Press::Enter, ROOMY);
+        assert_eq!(panel.update(Press::Escape, ROOMY), Action::Redraw);
+        assert!(!view_of(&panel).heading.contains("/api"));
+        assert_eq!(panel.update(Press::Escape, ROOMY), Action::Quit);
     }
 
-    /// Backspace while typing, so a mistyped filter is one key to fix
-    /// rather than an escape and a retype.
     #[test]
     fn backspace_takes_back_one_character_of_a_filter() {
-        let mut tui = named(&[None, None], &["api", "web"]);
-        tui.update(Press::Typed('/'), ROOMY);
-        typed(&mut tui, "apx");
-        assert_eq!(screen_of(&tui).rows.len(), 0);
-        tui.update(Press::Backspace, ROOMY);
-        assert_eq!(screen_of(&tui).rows.len(), 1);
+        let mut panel = named(&[None, None], &["api", "web"]);
+        panel.update(Press::Typed('/'), ROOMY);
+        typed(&mut panel, "apx");
+        assert_eq!(view_of(&panel).rows.len(), 0);
+        panel.update(Press::Backspace, ROOMY);
+        assert_eq!(view_of(&panel).rows.len(), 1);
     }
 
-    /// A list longer than one screen needs more than one row at a time.
     #[test]
     fn g_and_pages_move_the_cursor_further_than_one_row() {
-        let mut tui = boxes(&[None; 40]);
-        let small = Viewport {
-            width: 100,
-            height: 14,
-        };
-        tui.update(Press::Typed('G'), small);
-        assert_eq!(tui.selected(), Some("000000000027"));
-        tui.update(Press::Typed('g'), small);
-        assert_eq!(tui.selected(), Some("000000000000"));
-        tui.update(Press::PageDown, small);
-        let after = tui.selected().expect("a row").to_owned();
-        assert_ne!(after, "000000000000");
-        assert_ne!(after, "000000000001");
-        tui.update(Press::PageUp, small);
-        assert_eq!(tui.selected(), Some("000000000000"));
-        // Home and End are the same two keys under other names.
-        tui.update(Press::End, small);
-        assert_eq!(tui.selected(), Some("000000000027"));
-        tui.update(Press::Home, small);
-        assert_eq!(tui.selected(), Some("000000000000"));
+        let mut panel = boxes(&[None; 40]);
+        let small = Seen { page: 10, last: 0 };
+        panel.update(Press::Typed('G'), small);
+        assert_eq!(on_box(&panel), Some("000000000027"));
+        panel.update(Press::Typed('g'), small);
+        assert_eq!(on_box(&panel), Some("000000000000"));
+        panel.update(Press::PageDown, small);
+        assert_eq!(on_box(&panel), Some("00000000000a"));
+        panel.update(Press::PageUp, small);
+        assert_eq!(on_box(&panel), Some("000000000000"));
+        panel.update(Press::End, small);
+        assert_eq!(on_box(&panel), Some("000000000027"));
+        panel.update(Press::Home, small);
+        assert_eq!(on_box(&panel), Some("000000000000"));
     }
 
-    /// The gap this closes: one hint line was the whole of what the panel
-    /// told anybody about itself.
     #[test]
     fn question_mark_shows_every_key_of_this_screen() {
-        let mut tui = boxes(&[None]);
-        let Action::Read(page) = tui.update(Press::Typed('?'), ROOMY) else {
-            panic!("? did not answer with a screen");
+        let mut panel = boxes(&[None]);
+        let Action::Read(page) = panel.update(Press::Typed('?'), ROOMY) else {
+            panic!("? did not answer with a page");
         };
         for expected in ["rename", "filter", "a screen down", "first"] {
             assert!(page.contains(expected), "{page}\nmisses {expected}");
         }
     }
 
-    /// A sheet of `rows`, keyed by their first cell.
-    fn sheet(columns: &[&str], rows: &[&str]) -> Sheet {
+    /// A sheet of one-cell rows, keyed by that cell.
+    fn sheet(names: &[&str]) -> Sheet {
         Sheet {
-            columns: columns.iter().map(|c| (*c).to_owned()).collect(),
-            rows: rows
+            columns: columns(["NAME"], [Fit::Fixed]),
+            rows: names
                 .iter()
-                .map(|row| SheetRow {
-                    key: (*row).to_owned(),
-                    cells: vec![(*row).to_owned()],
+                .map(|name| SheetRow {
+                    key: (*name).to_owned(),
+                    cells: vec![(*name).to_owned()],
                     tone: Tone::Plain,
-                    detail: vec![("about", (*row).to_owned())],
+                    detail: vec![Detail::said("about", *name)],
                 })
                 .collect(),
             empty: "nothing here".to_owned(),
@@ -3820,11 +3024,9 @@ mod tests {
         }
     }
 
-    /// The gap this closes: the panel reached boxes and nothing else.
-    /// Roles, the store, secrets and the host had no screen at all.
     #[test]
     fn tab_moves_between_the_tabs_and_asks_for_the_rows_of_each() {
-        let mut tui = boxes(&[None]);
+        let mut panel = boxes(&[None]);
         for expected in [
             Tab::Roles,
             Tab::Store,
@@ -3832,148 +3034,165 @@ mod tests {
             Tab::Doctor,
             Tab::Boxes,
         ] {
-            assert_eq!(tui.update(Press::Tab, ROOMY), Action::Gather(expected));
-            assert_eq!(tui.tab(), expected);
+            assert_eq!(panel.update(Press::Tab, ROOMY), Action::Gather(expected));
+            assert_eq!(panel.tab(), expected);
         }
-        // And the bar says which one is up.
-        tui.update(Press::Tab, ROOMY);
-        let heading = screen_of(&tui).heading.unwrap_or_default();
+        panel.update(Press::Tab, ROOMY);
+        let heading = view_of(&panel).heading;
         assert!(heading.contains("[roles]"), "{heading}");
         assert!(heading.contains(" boxes "), "{heading}");
     }
 
-    /// Coming back to a tab comes back to the row you left it on.
     #[test]
     fn every_tab_keeps_its_own_cursor() {
-        let mut tui = boxes(&[None, None]);
-        tui.update(Press::Typed('j'), ROOMY);
-        assert_eq!(tui.selected(), Some("000000000001"));
+        let mut panel = boxes(&[None, None]);
+        panel.update(Press::Typed('j'), ROOMY);
+        assert_eq!(on_box(&panel), Some("000000000001"));
 
-        tui.update(Press::Tab, ROOMY);
-        tui.show(Tab::Roles, sheet(&["NAME"], &["alphaca", "java"]));
-        tui.update(Press::Typed('j'), ROOMY);
-        let screen = tui.screen(ROOMY, 0, &there);
-        assert_eq!(
-            screen.rows[screen.cursor.expect("a cursor")].cells[0],
-            "java"
-        );
+        panel.update(Press::Tab, ROOMY);
+        panel.show(Tab::Roles, sheet(&["alphaca", "java"]));
+        panel.update(Press::Typed('j'), ROOMY);
+        let list = view_of(&panel);
+        assert_eq!(list.rows[list.selected.expect("a cursor")].cells, ["java"]);
 
-        // Round the tabs and back to the boxes.
         for _ in 0..4 {
-            tui.update(Press::Tab, ROOMY);
+            panel.update(Press::Tab, ROOMY);
         }
-        assert_eq!(tui.tab(), Tab::Boxes);
-        assert_eq!(tui.selected(), Some("000000000001"));
+        assert_eq!(panel.tab(), Tab::Boxes);
+        assert_eq!(on_box(&panel), Some("000000000001"));
+        panel.update(Press::Tab, ROOMY);
+        assert_eq!(view_of(&panel).selected, Some(1));
     }
 
-    /// `x` takes a box away, uninstalls a role and forgets a secret. One
-    /// key, one meaning per tab, and the hints of each say which.
+    #[test]
+    fn a_sheet_that_loses_the_selected_row_keeps_the_cursor_in_its_place() {
+        let mut panel = boxes(&[None]);
+        panel.update(Press::Tab, ROOMY);
+        panel.show(Tab::Roles, sheet(&["alphaca", "java", "rust"]));
+        panel.update(Press::Typed('j'), ROOMY);
+        panel.show(Tab::Roles, sheet(&["alphaca", "rust"]));
+        let list = view_of(&panel);
+        assert_eq!(list.rows[list.selected.expect("a cursor")].cells, ["rust"]);
+    }
+
     #[test]
     fn a_key_does_what_the_tab_it_is_pressed_on_says() {
-        let mut tui = boxes(&[None]);
-        tui.update(Press::Tab, ROOMY);
-        tui.show(Tab::Roles, sheet(&["NAME"], &["alphaca"]));
-        assert_eq!(tui.update(Press::Typed('x'), ROOMY), Action::Redraw);
+        let mut panel = boxes(&[None]);
+        panel.update(Press::Tab, ROOMY);
+        panel.show(Tab::Roles, sheet(&["alphaca"]));
+        assert_eq!(panel.update(Press::Typed('a'), ROOMY), Action::Install);
+        assert_eq!(
+            panel.update(Press::Enter, ROOMY),
+            Action::Show("alphaca".to_owned())
+        );
+        assert_eq!(panel.update(Press::Typed('x'), ROOMY), Action::Redraw);
         assert!(
-            note_of(&tui).contains("uninstall role alphaca"),
+            note_of(&panel).contains("uninstall role alphaca"),
             "{}",
-            note_of(&tui)
+            note_of(&panel)
         );
         assert_eq!(
-            tui.update(Press::Typed('y'), ROOMY),
+            panel.update(Press::Typed('y'), ROOMY),
             Action::Do(Act::Uninstall("alphaca".to_owned()))
         );
 
-        // The same key, three tabs along.
-        tui.update(Press::Tab, ROOMY);
-        tui.update(Press::Tab, ROOMY);
-        tui.show(Tab::Secrets, sheet(&["NAME"], &["GITHUB_TOKEN"]));
-        assert_eq!(tui.update(Press::Typed('x'), ROOMY), Action::Redraw);
+        assert_eq!(panel.update(Press::Tab, ROOMY), Action::Gather(Tab::Store));
+        panel.show(Tab::Store, sheet(&["/data/images/abc"]));
+        assert_eq!(
+            panel.update(Press::Typed('u'), ROOMY),
+            Action::Gather(Tab::Store)
+        );
+        assert!(panel.widened());
+        assert_eq!(panel.update(Press::Typed('x'), ROOMY), Action::Redraw);
         assert!(
-            note_of(&tui).contains("forget GITHUB_TOKEN"),
+            note_of(&panel).contains("everything no box here references"),
             "{}",
-            note_of(&tui)
+            note_of(&panel)
         );
         assert_eq!(
-            tui.update(Press::Typed('y'), ROOMY),
+            panel.update(Press::Typed('y'), ROOMY),
+            Action::Do(Act::Sweep(true))
+        );
+
+        panel.update(Press::Tab, ROOMY);
+        panel.show(Tab::Secrets, sheet(&["GITHUB_TOKEN"]));
+        assert_eq!(panel.update(Press::Typed('s'), ROOMY), Action::Keep);
+        assert_eq!(panel.update(Press::Typed('x'), ROOMY), Action::Redraw);
+        assert!(
+            note_of(&panel).contains("forget GITHUB_TOKEN"),
+            "{}",
+            note_of(&panel)
+        );
+        assert_eq!(
+            panel.update(Press::Typed('y'), ROOMY),
             Action::Do(Act::Forget("GITHUB_TOKEN".to_owned()))
         );
+
+        assert_eq!(panel.update(Press::Tab, ROOMY), Action::Gather(Tab::Doctor));
+        assert_eq!(
+            panel.update(Press::Typed('r'), ROOMY),
+            Action::Gather(Tab::Doctor)
+        );
     }
 
-    /// The hints of a tab are that tab's keys, and no other tab's.
     #[test]
     fn each_tab_hints_its_own_keys_and_no_others() {
-        let mut tui = boxes(&[None]);
-        assert!(text_of(&screen_of(&tui)).contains("d stop"));
-        tui.update(Press::Tab, ROOMY);
-        let said = text_of(&screen_of(&tui));
+        let mut panel = boxes(&[None]);
+        assert!(text_of(&view_of(&panel)).contains("d stop"));
+        panel.update(Press::Tab, ROOMY);
+        let said = text_of(&view_of(&panel));
         assert!(said.contains("a install"), "{said}");
         assert!(!said.contains("d stop"), "{said}");
-        assert!(!said.contains("d stop"), "{said}");
     }
 
-    /// A tab's rows and its detail come from the same place, so the pane
-    /// under the list is about the row the cursor is on.
     #[test]
     fn a_tabs_detail_follows_its_cursor_and_its_summary_is_shown() {
-        let mut tui = boxes(&[None]);
-        tui.update(Press::Tab, ROOMY);
-        tui.show(Tab::Roles, sheet(&["NAME"], &["alphaca", "java"]));
-        let screen = tui.screen(ROOMY, 0, &there);
-        assert!(
-            screen.detail.iter().any(|f| f.text.contains("alphaca")),
-            "{:?}",
-            screen.detail
-        );
-        assert_eq!(screen.summary.as_deref(), Some("a summary"));
-        tui.update(Press::Typed('j'), ROOMY);
-        assert!(
-            tui.screen(ROOMY, 0, &there)
-                .detail
-                .iter()
-                .any(|f| f.text.contains("java"))
-        );
+        let mut panel = boxes(&[None]);
+        panel.update(Press::Tab, ROOMY);
+        assert_eq!(view_of(&panel).rows.len(), 0);
+        panel.show(Tab::Roles, sheet(&["alphaca", "java"]));
+        let list = view_of(&panel);
+        assert_eq!(list.detail, [Detail::said("about", "alphaca")]);
+        assert_eq!(list.summary.as_deref(), Some("a summary"));
+        panel.update(Press::Typed('j'), ROOMY);
+        assert_eq!(view_of(&panel).detail, [Detail::said("about", "java")]);
+        panel.show(Tab::Roles, sheet(&[]));
+        assert_eq!(view_of(&panel).empty, "nothing here");
     }
 
-    /// A filter belongs to the list it was typed over. Carried along it
-    /// would hide rows on the next tab for a reason typed on this one.
     #[test]
     fn moving_to_another_tab_clears_the_filter() {
-        let mut tui = named(&[None, None], &["api", "web"]);
-        tui.update(Press::Typed('/'), ROOMY);
-        typed(&mut tui, "api");
-        tui.update(Press::Enter, ROOMY);
-        assert_eq!(screen_of(&tui).rows.len(), 1);
-        tui.update(Press::Tab, ROOMY);
-        tui.show(Tab::Roles, sheet(&["NAME"], &["alphaca", "java"]));
-        assert_eq!(tui.screen(ROOMY, 0, &there).rows.len(), 2);
+        let mut panel = named(&[None, None], &["api", "web"]);
+        panel.update(Press::Typed('/'), ROOMY);
+        typed(&mut panel, "api");
+        panel.update(Press::Enter, ROOMY);
+        assert_eq!(view_of(&panel).rows.len(), 1);
+        panel.update(Press::Tab, ROOMY);
+        panel.show(Tab::Roles, sheet(&["alphaca", "java"]));
+        assert_eq!(view_of(&panel).rows.len(), 2);
+        for _ in 0..4 {
+            panel.update(Press::Tab, ROOMY);
+        }
+        assert_eq!(view_of(&panel).rows.len(), 2);
     }
 
-    /// Every tab's rows come from the same body its command prints from.
     #[test]
-    fn the_store_and_host_tabs_render_what_their_commands_report() {
+    fn the_store_and_host_tabs_show_what_their_commands_report() {
         let items = [crate::gc::Item {
-            path: std::path::PathBuf::from("/data/images/abc"),
+            path: PathBuf::from("/data/images/abc"),
             bytes: 2_000_000,
             verdict: crate::gc::Verdict::Unreferenced("no box names it".to_owned()),
             guard: None,
         }];
-        let sweep = crate::gc::Sweep {
-            delete: false,
-            unreferenced: false,
-        };
+        let sweep = crate::gc::Sweep::default();
         let store = store_sheet(&items, sweep);
         assert_eq!(store.rows[0].key, "/data/images/abc");
-        assert!(store.rows[0].cells[1].contains('M'), "{:?}", store.rows[0]);
-        // The offer `gc` makes in its report is the offer the tab makes.
-        assert!(
-            store
-                .summary
-                .as_deref()
-                .is_some_and(|said| said.contains("u takes")),
-            "{:?}",
-            store.summary
-        );
+        assert_eq!(store.rows[0].cells, items[0].cells());
+        let report = crate::gc::report(&items, sweep, &crate::gc::plan(&items, sweep));
+        let summary = store.summary.expect("a total");
+        let total = summary.split("   ").next().expect("the total");
+        assert!(report.contains(total), "{report}\nmisses {total}");
+        assert!(summary.contains("u takes"), "{summary}");
 
         let verdict = crate::doctor::evaluate(vec![crate::doctor::ProbeResult {
             probe: crate::doctor::Probe::UserNamespaces,
@@ -3985,37 +3204,55 @@ mod tests {
         assert!(
             host.rows[0]
                 .detail
-                .iter()
-                .any(|(_, value)| value.contains("blocked"))
+                .contains(&Detail::said("detail", "blocked"))
         );
-        assert_eq!(
-            host.summary.as_deref(),
-            Some("verdict: this host cannot run wormhole")
+        let printed = verdict.to_string();
+        assert!(printed.contains(&host.rows[0].cells[1]), "{printed}");
+        assert!(
+            printed.contains(&host.summary.expect("a verdict")),
+            "{printed}"
         );
     }
 
-    /// The gap this closes: `n` built `--new [--role R] [--run P]` and
-    /// nothing else, so every flag that changes what a start *is* was
-    /// reachable only from a command line.
-    ///
-    /// The proof is a round trip: what the form shows is parsed back by
-    /// the very parser `wormhole box` uses, so a screen cannot promise an
-    /// argument the start would refuse.
     #[test]
-    fn what_the_form_shows_is_what_a_start_is_given() {
-        let mut form = Form::new(Some("alphaca"), Some("grok"));
-        // name, login, variable, command — down to each and set it.
-        form.update(Press::Typed('j'), ROOMY);
-        form.update(Press::Typed('j'), ROOMY);
-        form.update(Press::Enter, ROOMY);
-        for c in "api".chars() {
+    fn only_a_role_that_cannot_start_is_toned_as_broken() {
+        let role = |state: &str| RoleRow {
+            name: "java".to_owned(),
+            from: "/roles/java".to_owned(),
+            state: state.to_owned(),
+        };
+        let ready = crate::source::Missing::Nothing.state();
+        let unfetched = crate::source::Missing::Checkout.state();
+        let sheet = roles_sheet(&[role(ready), role(unfetched)], "/config/roles");
+        assert_eq!(sheet.rows[0].tone, Tone::Plain);
+        assert_eq!(sheet.rows[1].tone, Tone::Bad);
+    }
+
+    fn press_all(form: &mut Form, keys: &[Press]) {
+        for key in keys {
+            form.update(*key, ROOMY);
+        }
+    }
+
+    fn type_in(form: &mut Form, text: &str) {
+        for c in text.chars() {
             form.update(Press::Typed(c), ROOMY);
         }
         form.update(Press::Enter, ROOMY);
-        // The login cycles rather than being typed.
-        form.update(Press::Typed('j'), ROOMY);
-        form.update(Press::Enter, ROOMY);
-        form.update(Press::Enter, ROOMY);
+    }
+
+    /// What the form shows is parsed back by the parser `wormhole box`
+    /// uses, so a screen cannot promise an argument a start would refuse.
+    #[test]
+    fn what_the_form_shows_is_what_a_start_is_given() {
+        let mut form = Form::new(Some("alphaca"), Some("grok"));
+        press_all(
+            &mut form,
+            &[Press::Typed('j'), Press::Typed('j'), Press::Enter],
+        );
+        type_in(&mut form, "api");
+        // The login steps through its answers.
+        press_all(&mut form, &[Press::Typed('j'), Press::Enter, Press::Enter]);
 
         let argv = form.argv();
         assert_eq!(
@@ -4032,9 +3269,12 @@ mod tests {
                 "copy",
             ]
         );
-        assert!(form.command().starts_with("wormhole box --new"));
+        let list = list_of(&form);
+        assert_eq!(
+            list.rows.last().expect("the line").cells,
+            ["start", form.command().as_str()]
+        );
 
-        // And the start's own parser accepts exactly that.
         let parsed = crate::run::parse_box_args(&argv).expect("a start would take this");
         assert!(parsed.new);
         assert_eq!(parsed.role.as_deref(), Some("alphaca"));
@@ -4042,416 +3282,28 @@ mod tests {
         assert_eq!(parsed.alias.as_deref(), Some("api"));
         assert_eq!(parsed.credentials, Some(crate::manifest::Credentials::Copy));
 
-        // Enter on the last line is the start.
         form.update(Press::Typed('G'), ROOMY);
-        assert_eq!(form.update(Press::Enter, ROOMY), FormAction::Start(argv));
+        assert_eq!(form.update(Press::Enter, ROOMY), Step::Done(Some(argv)));
     }
 
-    /// A command replaces the agent, and it is the rest of the line
-    /// rather than one argument.
-    #[test]
-    fn a_command_in_the_form_is_the_rest_of_the_line() {
-        let mut form = Form::new(None, None);
-        form.update(Press::Typed('G'), ROOMY);
-        form.update(Press::Typed('k'), ROOMY);
-        form.update(Press::Enter, ROOMY);
-        for c in "sh -c ls".chars() {
-            form.update(Press::Typed(c), ROOMY);
-        }
-        form.update(Press::Enter, ROOMY);
-        assert_eq!(form.argv(), ["--new", "--", "sh", "-c", "ls"]);
-        let parsed = crate::run::parse_box_args(&form.argv()).expect("a start would take this");
-        assert_eq!(
-            parsed.command,
-            Some(vec!["sh".to_owned(), "-c".to_owned(), "ls".to_owned()])
-        );
-    }
-
-    /// What is absent reads as absent, here as on the preview.
     #[test]
     fn an_unset_field_says_what_leaving_it_unset_means() {
-        let form = Form::new(None, None);
-        let said = text_of(&form.screen(ROOMY));
+        let mut form = Form::new(None, None);
+        let said = text_of(&list_of(&form));
         assert!(said.contains("this workspace's wormhole.toml"), "{said}");
         assert!(said.contains("nothing; the agent runs"), "{said}");
         assert_eq!(form.argv(), ["--new"]);
-    }
-
-    /// A new box needs no selection: it starts in the current workspace.
-    #[test]
-    fn n_starts_a_new_box_with_or_without_a_selection() {
-        assert_eq!(running(&[]).update(Press::Typed('n'), ROOMY), Action::New);
-        assert_eq!(running(&[1]).update(Press::Typed('n'), ROOMY), Action::New);
-    }
-
-    #[test]
-    fn a_refresh_that_empties_the_list_leaves_nothing_selected() {
-        let mut tui = running(&[1, 2, 3]);
-        tui.update(Press::Typed('j'), ROOMY);
-        tui.update(Press::Typed('j'), ROOMY);
-        tui.refresh(crate::home::Scan::default());
-        assert_eq!(tui.selected(), None);
-    }
-
-    /// What the scan could not read is drawn on the panel, not printed at
-    /// it: the panel owns the terminal, and a reader that writes there
-    /// draws over the screen every time the list is refreshed.
-    #[test]
-    fn what_the_scan_cannot_read_is_drawn_on_the_panel() {
-        let mut tui = Tui::default();
-        tui.refresh(crate::home::Scan {
-            problems: vec!["/data/homes/proj-1 holds no box record".to_owned()],
-            ..scan(&[Some(10)])
-        });
-        let screen = screen_of(&tui);
-        assert_eq!(screen.notices[0], "could not read:");
-        assert_eq!(
-            screen.notices[1],
-            "  /data/homes/proj-1 holds no box record"
-        );
-    }
-
-    #[test]
-    fn a_scan_with_nothing_wrong_says_nothing() {
-        assert!(screen_of(&running(&[10])).notices.is_empty());
-    }
-
-    /// A store full of unreadable homes must not push the box list off
-    /// the screen. What is left out is counted rather than dropped.
-    #[test]
-    fn a_pile_of_problems_is_capped_and_the_rest_counted() {
-        let mut tui = Tui::default();
-        tui.refresh(crate::home::Scan {
-            boxes: Vec::new(),
-            problems: (0..PROBLEMS_SHOWN + 3)
-                .map(|n| format!("home {n}"))
-                .collect(),
-        });
-        let said = text_of(&screen_of(&tui));
-        assert!(
-            said.contains(&format!("home {}", PROBLEMS_SHOWN - 1)),
-            "{said}"
-        );
-        assert!(
-            !said.contains(&format!("home {PROBLEMS_SHOWN}\n")),
-            "{said}"
-        );
-        assert!(said.contains("... and 3 more"), "{said}");
-    }
-
-    #[test]
-    fn the_screen_marks_the_selected_row_and_shows_the_hints() {
-        let mut tui = running(&[10, 20]);
-        tui.update(Press::Typed('j'), ROOMY);
-        let screen = screen_of(&tui);
-        assert_eq!(screen.columns[0].title, "ID");
-        assert_eq!(screen.cursor, Some(1));
-        assert!(text_of(&screen).contains("enter join, or start"));
-    }
-
-    #[test]
-    fn an_empty_screen_says_no_boxes_without_a_cursor() {
-        let screen = screen_of(&running(&[]));
-        assert_eq!(screen.empty.as_deref(), Some("no boxes yet"));
-        assert_eq!(screen.cursor, None);
-        assert!(screen.rows.is_empty());
-        assert!(screen.detail.is_empty());
-    }
-
-    /// The defect this closes: the box table is 135 columns wide on a
-    /// real store, and the screen had no idea how wide the terminal was.
-    /// Every row wrapped, and the cursor then marked half a row.
-    #[test]
-    fn no_row_is_ever_wider_than_the_terminal() {
-        let mut tui = running(&[10, 20]);
-        tui.boxes[0].record.workspace =
-            PathBuf::from("/home/nabor/work/very/deeply/nested/monorepo/services/checkout");
-        tui.boxes[0].record.role = Some("alphaca-java".to_owned());
-        for width in [20u16, 40, 60, 80, 120, 200] {
-            let screen = tui.screen(Viewport { width, height: 30 }, 0, &there);
-            // The cursor marker's gutter counts: a fitting that did not
-            // know about it overflows by two columns on every row.
-            let drawn: usize = GUTTER
-                + screen
-                    .columns
-                    .iter()
-                    .map(|c| usize::from(c.width))
-                    .sum::<usize>()
-                + GAP * screen.columns.len().saturating_sub(1);
-            assert!(drawn <= usize::from(width), "{width}: {drawn} drawn");
-            for row in &screen.rows {
-                for (cell, column) in row.cells.iter().zip(&screen.columns) {
-                    assert!(
-                        table::display_width(cell) <= usize::from(column.width),
-                        "{width}: {cell:?} in a column {} wide",
-                        column.width
-                    );
-                }
-            }
-        }
-    }
-
-    /// A narrow terminal drops columns rather than squeezing all of them:
-    /// eight columns cut to four characters each fits and says nothing.
-    /// The id, the state and the path are what survive.
-    #[test]
-    fn a_narrow_terminal_keeps_the_columns_that_identify_a_box() {
-        let screen = running(&[10]).screen(
-            Viewport {
-                width: 46,
-                height: 20,
-            },
-            0,
-            &there,
-        );
-        let titles: Vec<&str> = screen.columns.iter().map(|c| c.title.as_str()).collect();
-        assert!(titles.contains(&"ID"), "{titles:?}");
-        assert!(titles.contains(&"STATE"), "{titles:?}");
-        assert!(titles.contains(&"WORKSPACE"), "{titles:?}");
-        assert!(!titles.contains(&"NAME"), "{titles:?}");
-    }
-
-    /// A column of nothing but dashes costs the same width as one that
-    /// says something, so it goes first however the order reads.
-    #[test]
-    fn a_column_that_says_nothing_is_dropped_before_one_that_does() {
-        let mut tui = running(&[10, 20]);
-        // Named boxes, with no alias between them.
-        for entry in &mut tui.boxes {
-            entry.record.name = Some("Alphaca".to_owned());
-            entry.record.role = Some("alphaca".to_owned());
-        }
-        let screen = tui.screen(
-            Viewport {
-                width: 58,
-                height: 20,
-            },
-            0,
-            &there,
-        );
-        let titles: Vec<&str> = screen.columns.iter().map(|c| c.title.as_str()).collect();
-        assert!(!titles.contains(&"ALIAS"), "{titles:?}");
-        assert!(titles.contains(&"ROLE"), "{titles:?}");
-    }
-
-    /// The screen must fit the terminal it was asked for, whatever is on
-    /// it: a line over the bottom is a line nobody reads, and on a
-    /// wrapping terminal it is the hints that go.
-    ///
-    /// Every size, not a chosen one: the narrow widths are where the note
-    /// wraps into more lines than were budgeted for it, which is exactly
-    /// the arithmetic a chosen size would have missed.
-    #[test]
-    fn a_screen_never_asks_for_more_lines_than_the_terminal_has() {
-        let mut tui = Tui::default();
-        tui.refresh(crate::home::Scan {
-            boxes: scan(&[None; 30]).boxes,
-            problems: (0..9).map(|n| format!("home {n}")).collect(),
-        });
-        tui.update(Press::Typed('x'), ROOMY);
-        for width in [1u16, 8, 20, 46, 80, 200] {
-            for height in 1..40u16 {
-                let screen = tui.screen(Viewport { width, height }, 0, &there);
-                assert!(
-                    screen.lines() <= usize::from(height),
-                    "{width}x{height}: screen wants {} lines",
-                    screen.lines()
-                );
-            }
-        }
-    }
-
-    /// The same of every other screen the panel draws. A picker that
-    /// overflowed would scroll its own heading off the top.
-    #[test]
-    fn a_picker_never_asks_for_more_lines_than_the_terminal_has() {
-        for items in [0usize, 1, 40] {
-            let picker = Picker::new((0..items).map(|n| format!("role {n}")).collect());
-            for width in [1u16, 8, 80] {
-                for height in 1..20u16 {
-                    let screen = picker.screen(Viewport { width, height });
-                    assert!(
-                        screen.lines() <= usize::from(height),
-                        "{items} items at {width}x{height}: screen wants {} lines",
-                        screen.lines()
-                    );
-                }
-            }
-        }
-    }
-
-    /// A list longer than the terminal must still show the row the cursor
-    /// is on, or moving down walks the cursor off the screen.
-    #[test]
-    fn a_list_longer_than_the_terminal_shows_the_row_the_cursor_is_on() {
-        let mut tui = boxes(&[None; 40]);
-        let small = Viewport {
-            width: 100,
-            height: 12,
-        };
-        for expected in 0..40usize {
-            let screen = tui.screen(small, 0, &there);
-            let at = screen.cursor.expect("a cursor");
-            assert_eq!(screen.rows[at].cells[0], format!("{expected:012x}"));
-            tui.update(Press::Typed('j'), ROOMY);
-        }
-        let screen = tui.screen(small, 0, &there);
-        let scroll = screen.scroll.expect("a scroll line");
-        assert_eq!(scroll.total, 40);
-        assert_eq!(
-            scroll.label(),
-            format!("{}-40 of 40", 40 - scroll.shown + 1)
-        );
-    }
-
-    /// The defect this closes: the permission preview is forty lines and
-    /// the screen drew all of them, so on any ordinary terminal the
-    /// `[image] build` lines — the part that executes — were below the
-    /// bottom and could not be reached.
-    #[test]
-    fn a_preview_longer_than_the_terminal_can_be_scrolled_to_its_end() {
-        let text = preview(
-            &manifest("[agent]\nrun = \"claude\"\n"),
-            "role stranger",
-            false,
-        );
-        let small = Viewport {
-            width: 80,
-            height: 10,
-        };
-        let top = page(&text, small, 0, Reading::Confirm);
-        assert_eq!(top.lines.len(), 9);
-        assert!(top.lines[0].contains("role stranger"), "{:?}", top.lines);
-        let scroll = top.scroll.expect("more to read");
-        assert!(scroll.total > 9, "{scroll:?}");
-
-        let mut at = 0;
-        for _ in 0..scroll.total {
-            at = scroll_to(&text, small, at, Press::Typed('j'));
-        }
-        let end = page(&text, small, at, Reading::Confirm);
-        assert!(
-            end.lines
-                .iter()
-                .any(|line| line.contains("build:") || line.contains("build: nothing runs")),
-            "{:?}",
-            end.lines
-        );
-        // Scrolling past the end is not a way to reach an empty screen.
-        assert_eq!(end.lines.len(), 9);
-        assert_eq!(scroll_to(&text, small, at, Press::Typed('j')), at);
-        assert_eq!(scroll_to(&text, small, 0, Press::Typed('k')), 0);
-    }
-
-    /// The preview says which line belongs to which by indenting it. A
-    /// pager that reflowed every line would flatten exactly that.
-    #[test]
-    fn a_page_keeps_the_indentation_the_preview_reads_by() {
-        let text = crate::manifest::parse(&format!(
-            "version = {}\n[image]\nbase = \"https://x.test/r.tar.gz\"\n\
-             base_sha256 = \"{}\"\nbuild = [\"echo built-by-a-stranger\"]\n",
-            crate::manifest::VERSION,
-            "a".repeat(64),
-        ))
-        .map(|m| preview(&m, "role stranger", false))
-        .expect("valid");
-        let all: Vec<String> = (0..40)
-            .flat_map(|at| {
-                page(
-                    &text,
-                    Viewport {
-                        width: 80,
-                        height: 12,
-                    },
-                    at,
-                    Reading::Confirm,
-                )
-                .lines
-            })
-            .collect();
-        assert!(
-            all.iter()
-                .any(|line| line == "    echo built-by-a-stranger"),
-            "{all:?}"
-        );
-        assert!(all.iter().any(|line| line.is_empty()), "{all:?}");
-    }
-
-    /// A page must fit the terminal it was asked for, like every other
-    /// screen here.
-    #[test]
-    fn a_page_never_asks_for_more_lines_than_the_terminal_has() {
-        let text = preview(
-            &manifest("[agent]\nrun = \"claude\"\n"),
-            "role stranger",
-            false,
-        );
-        for width in [1u16, 20, 80] {
-            for height in 1..20u16 {
-                let viewport = Viewport { width, height };
-                let shown = page(&text, viewport, 3, Reading::Confirm);
-                assert!(
-                    shown.lines.len() < usize::from(height),
-                    "{width}x{height}: {} lines plus the hints",
-                    shown.lines.len()
-                );
-            }
-        }
-    }
-
-    /// Everything the table has no column for, on the box the cursor is
-    /// on — the workspaces most of all.
-    #[test]
-    fn the_detail_names_every_workspace_the_selected_box_has_served() {
-        let mut tui = boxes(&[None]);
-        tui.boxes[0].record.workspace = PathBuf::from("/w/a");
-        tui.boxes[0].record.earlier = vec![PathBuf::from("/w/b"), PathBuf::from("/w/gone")];
-        let screen = tui.screen(ROOMY, 0, &|path| path != Path::new("/w/gone"));
-        let said = text_of(&screen);
-        assert!(said.contains("/w/a  (last used)"), "{said}");
-        assert!(said.contains("/w/b"), "{said}");
-        assert!(said.contains("/w/gone  (gone)"), "{said}");
-        assert!(
-            screen
-                .detail
-                .iter()
-                .any(|f| f.text.contains("/w/gone") && f.tone == Tone::Bad),
-            "{screen:?}"
-        );
-    }
-
-    /// A box with no selection has nothing to detail, and a detail pane
-    /// of stale fields would be worse than none.
-    #[test]
-    fn the_detail_follows_the_cursor() {
-        let mut tui = boxes(&[Some(7), None]);
-        assert!(text_of(&screen_of(&tui)).contains("running (pid 7)"));
-        tui.update(Press::Typed('j'), ROOMY);
-        assert!(text_of(&screen_of(&tui)).contains("idle"));
-    }
-
-    #[test]
-    fn every_hint_of_the_form_and_of_a_question_is_a_binding() {
-        let screens = [
-            (Form::new(None, None).screen(ROOMY), on::FORM),
-            (Ask::new("name box a3f9:").screen(ROOMY), on::ASK),
-        ];
-        for (screen, on) in screens {
-            let shown: Vec<Hint> = screen.hints.into_iter().flatten().collect();
-            assert_eq!(shown, hints_for(on));
-        }
+        assert_eq!(form.update(Press::Typed('q'), ROOMY), Step::Done(None));
     }
 
     /// The form with `typed` given as the command that replaces the agent.
     fn form_running(typed: &str) -> Form {
         let mut form = Form::new(None, None);
-        form.update(Press::Typed('G'), ROOMY);
-        form.update(Press::Typed('k'), ROOMY);
-        form.update(Press::Enter, ROOMY);
-        for c in typed.chars() {
-            form.update(Press::Typed(c), ROOMY);
-        }
-        form.update(Press::Enter, ROOMY);
+        press_all(
+            &mut form,
+            &[Press::Typed('G'), Press::Typed('k'), Press::Enter],
+        );
+        type_in(&mut form, typed);
         form
     }
 
@@ -4460,15 +3312,20 @@ mod tests {
         let form = form_running("sh -c \"ls -la\"");
         assert_eq!(form.argv(), ["--new", "--", "sh", "-c", "ls -la"]);
         assert_eq!(form.command(), "wormhole box --new -- sh -c 'ls -la'");
+        let parsed = crate::run::parse_box_args(&form.argv()).expect("a start would take this");
+        assert_eq!(parsed.command, Some(items(&["sh", "-c", "ls -la"])));
     }
 
     #[test]
     fn a_quote_never_closed_is_refused_where_it_is_typed() {
         let form = form_running("sh -c 'ls");
         assert_eq!(form.argv(), ["--new"]);
-        let said = text_of(&form.screen(ROOMY));
-        assert!(said.contains("sh -c 'ls_"), "{said}");
-        assert!(said.contains("never closed"), "{said}");
+        let list = list_of(&form);
+        assert!(list.heading.contains("quotes group"), "{}", list.heading);
+        assert_eq!(list.rows[0].cells, ["sh -c 'ls_"]);
+        let note = list.note.expect("a refusal");
+        assert!(note.text.contains("never closed"), "{note:?}");
+        assert_eq!(note.level, Level::Refusal);
     }
 
     #[test]
@@ -4485,28 +3342,26 @@ mod tests {
             ("echo $HOME *", vec!["echo", "$HOME", "*"]),
             ("", vec![]),
         ] {
-            assert_eq!(words(line), Ok(to_owned(&expected)), "{line}");
+            assert_eq!(words(line), Ok(items(&expected)), "{line}");
         }
         for open in ["sh -c 'ls", "sh -c \"ls", "echo \\"] {
             assert!(words(open).is_err(), "{open}");
         }
     }
 
-    fn to_owned(words: &[&str]) -> Vec<String> {
-        words.iter().map(|word| (*word).to_owned()).collect()
-    }
-
     #[test]
     fn the_line_the_form_shows_splits_back_into_what_a_start_is_given() {
         let mut form = form_running("sh -c 'echo \"it'\\''s\" $HOME'");
-        form.update(Press::Typed('g'), ROOMY);
-        form.update(Press::Typed('j'), ROOMY);
-        form.update(Press::Typed('j'), ROOMY);
-        form.update(Press::Enter, ROOMY);
-        for c in "my box".chars() {
-            form.update(Press::Typed(c), ROOMY);
-        }
-        form.update(Press::Enter, ROOMY);
+        press_all(
+            &mut form,
+            &[
+                Press::Typed('g'),
+                Press::Typed('j'),
+                Press::Typed('j'),
+                Press::Enter,
+            ],
+        );
+        type_in(&mut form, "my box");
 
         let argv = form.argv();
         assert_eq!(
@@ -4527,16 +3382,168 @@ mod tests {
     }
 
     #[test]
-    fn only_a_role_that_cannot_start_is_toned_as_broken() {
-        let role = |state: &str| RoleRow {
-            name: "java".to_owned(),
-            from: "/roles/java".to_owned(),
-            state: state.to_owned(),
+    fn question_mark_on_the_form_shows_its_keys() {
+        let mut form = Form::new(None, None);
+        let Step::Read(page) = form.update(Press::Typed('?'), ROOMY) else {
+            panic!("? did not answer with a page");
         };
-        let ready = crate::source::Missing::Nothing.state();
-        let unfetched = crate::source::Missing::Checkout.state();
-        let sheet = roles_sheet(&[role(ready), role(unfetched)], "/config/roles");
-        assert_eq!(sheet.rows[0].tone, Tone::Plain);
-        assert_eq!(sheet.rows[1].tone, Tone::Bad);
+        assert!(page.contains("start on the last line"), "{page}");
+    }
+
+    #[test]
+    fn a_question_takes_what_is_typed_and_never_draws_a_secret() {
+        let mut ask = Ask::secret_value("GITHUB_TOKEN");
+        assert_eq!(ask.update(Press::Enter, ROOMY), Step::Stay);
+        for c in "hunter2x".chars() {
+            assert_eq!(ask.update(Press::Typed(c), ROOMY), Step::Stay);
+        }
+        ask.update(Press::Backspace, ROOMY);
+        let list = list_of(&ask);
+        assert_eq!(list.heading, "GITHUB_TOKEN, kept for every box:");
+        assert_eq!(list.rows[0].cells, ["*******_"]);
+        assert_eq!(
+            ask.update(Press::Enter, ROOMY),
+            Step::Done(Some("hunter2".to_owned()))
+        );
+        assert_eq!(ask.update(Press::Escape, ROOMY), Step::Done(None));
+    }
+
+    #[test]
+    fn a_refused_answer_stays_to_be_changed_and_the_reason_goes_with_the_next_key() {
+        let mut ask = Ask::alias("a3f9");
+        ask.update(Press::Typed('q'), ROOMY);
+        ask.refuse("a name may not be q");
+        let list = list_of(&ask);
+        assert_eq!(list.rows[0].cells, ["q_"]);
+        assert_eq!(
+            list.note.map(|note| note.text).as_deref(),
+            Some("a name may not be q")
+        );
+        ask.update(Press::Typed('a'), ROOMY);
+        assert_eq!(list_of(&ask).note, None);
+    }
+
+    /// The text of a reader and the line it is scrolled to.
+    fn at(reader: &Reader) -> usize {
+        match reader.view() {
+            View::Text { at, .. } => at,
+            View::List(_) => panic!("a list, not a text"),
+        }
+    }
+
+    #[test]
+    fn a_text_scrolls_to_its_last_line_and_no_further() {
+        let seen = Seen { page: 8, last: 20 };
+        let mut reader = Reader::confirm("a long text");
+        assert_eq!(reader.update(Press::Typed('k'), seen), Step::Stay);
+        assert_eq!(at(&reader), 0);
+        reader.update(Press::PageDown, seen);
+        assert_eq!(at(&reader), 8);
+        for _ in 0..30 {
+            reader.update(Press::Typed('j'), seen);
+        }
+        assert_eq!(at(&reader), 20);
+        reader.update(Press::Typed('g'), seen);
+        reader.update(Press::Typed('G'), seen);
+        assert_eq!(at(&reader), 20);
+        // A terminal grown since: the end is nearer, and up moves from it.
+        reader.update(Press::Typed('k'), Seen { page: 8, last: 5 });
+        assert_eq!(at(&reader), 4);
+    }
+
+    #[test]
+    fn only_a_text_to_agree_to_takes_enter() {
+        let mut agree = Reader::confirm("a recipe");
+        assert_eq!(agree.update(Press::Enter, ROOMY), Step::Done(true));
+        assert_eq!(agree.update(Press::Typed('q'), ROOMY), Step::Done(false));
+        let mut read = Reader::message("a refusal");
+        assert_eq!(read.update(Press::Enter, ROOMY), Step::Stay);
+        assert_eq!(read.update(Press::Escape, ROOMY), Step::Done(false));
+        let Step::Read(page) = read.update(Press::Typed('?'), ROOMY) else {
+            panic!("? did not answer with a page");
+        };
+        assert!(page.contains("scroll down"), "{page}");
+    }
+
+    #[test]
+    fn n_starts_a_new_box_with_or_without_a_selection() {
+        assert_eq!(running(&[]).update(Press::Typed('n'), ROOMY), Action::New);
+        assert_eq!(running(&[1]).update(Press::Typed('n'), ROOMY), Action::New);
+    }
+
+    #[test]
+    fn what_the_scan_cannot_read_is_a_notice_on_the_panel() {
+        let mut panel = Panel::default();
+        panel.refresh(Scan {
+            problems: vec!["/data/homes/proj-1 holds no box record".to_owned()],
+            ..scan(&[Some(10)])
+        });
+        assert_eq!(
+            view_of(&panel).notices,
+            [
+                "could not read:",
+                "  /data/homes/proj-1 holds no box record"
+            ]
+        );
+        assert!(view_of(&running(&[10])).notices.is_empty());
+    }
+
+    #[test]
+    fn a_pile_of_problems_is_capped_and_the_rest_counted() {
+        let mut panel = Panel::default();
+        panel.refresh(Scan {
+            boxes: Vec::new(),
+            problems: (0..PROBLEMS_SHOWN + 3)
+                .map(|n| format!("home {n}"))
+                .collect(),
+        });
+        let notices = view_of(&panel).notices;
+        assert_eq!(notices.len(), PROBLEMS_SHOWN + 2);
+        assert_eq!(notices.last().map(String::as_str), Some("  ... and 3 more"));
+    }
+
+    #[test]
+    fn the_panel_marks_the_selected_row_and_shows_the_hints() {
+        let mut panel = running(&[10, 20]);
+        panel.update(Press::Typed('j'), ROOMY);
+        let list = view_of(&panel);
+        assert_eq!(list.columns[0].title, "ID");
+        assert_eq!(list.selected, Some(1));
+        assert_eq!(list.rows[0].tone, Tone::Good);
+        assert!(text_of(&list).contains("enter join, or start"));
+    }
+
+    #[test]
+    fn an_empty_panel_says_no_boxes_without_a_cursor() {
+        let list = view_of(&running(&[]));
+        assert_eq!(list.empty, "no boxes yet");
+        assert_eq!(list.selected, None);
+        assert!(list.rows.is_empty());
+        assert!(list.detail.is_empty());
+    }
+
+    #[test]
+    fn the_detail_names_every_workspace_the_selected_box_has_served() {
+        let mut panel = boxes(&[None]);
+        panel.boxes[0].record.workspace = PathBuf::from("/w/a");
+        panel.boxes[0].record.earlier = vec![PathBuf::from("/w/b"), PathBuf::from("/w/gone")];
+        let list = panel.view(0, &|path| path != Path::new("/w/gone"));
+        let said = text_of(&list);
+        assert!(said.contains("/w/a  (last used)"), "{said}");
+        assert!(said.contains("/w/b"), "{said}");
+        let gone = list
+            .detail
+            .iter()
+            .find(|one| one.value == "/w/gone  (gone)")
+            .unwrap_or_else(|| panic!("{said}"));
+        assert_eq!((gone.tone, gone.keeps), (Tone::Bad, Keeps::End));
+    }
+
+    #[test]
+    fn the_detail_follows_the_cursor() {
+        let mut panel = boxes(&[Some(7), None]);
+        assert!(text_of(&view_of(&panel)).contains("running (pid 7)"));
+        panel.update(Press::Typed('j'), ROOMY);
+        assert!(text_of(&view_of(&panel)).contains("idle"));
     }
 }
