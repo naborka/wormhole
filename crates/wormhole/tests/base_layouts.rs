@@ -6,6 +6,7 @@ use std::path::Path;
 use std::process::Command;
 
 mod common;
+use common::sandbox::{Base, Sandbox, write_manifest};
 
 /// A rootfs tarball whose members are spelled `<prefix>bin/hello` and
 /// `<prefix>dev/node`, and its digest.
@@ -37,28 +38,18 @@ fn tarball(dir: &Path, members: &[&str]) -> (String, String) {
 #[test]
 fn the_archives_dev_is_skipped_with_or_without_a_leading_dot() {
     for members in [&["."][..], &["bin", "dev", "usr"]] {
-        let temp = tempfile::tempdir().expect("temp dir");
-        let (url, digest) = tarball(temp.path(), members);
-        let workspace = temp.path().join("workspace");
-        let data = temp.path().join("data");
-        std::fs::create_dir_all(&workspace).expect("workspace");
-        std::fs::write(
-            workspace.join("wormhole.toml"),
-            format!(
-                "version = {}\n[image]\nbase = \"file://{url}\"\nbase_sha256 = \"{digest}\"\n",
-                wormhole_core::manifest::VERSION
-            ),
-        )
-        .expect("manifest");
+        let host = Sandbox::new();
+        let (path, digest) = tarball(host.path(), members);
+        write_manifest(host.workspace(), &Base::file(&path, &digest), "");
 
-        let built = common::build_in(&workspace, &data);
+        let built = host.build();
 
         assert!(
             built.status.success(),
             "{members:?}: {}",
             common::said(&built)
         );
-        let base = data.join("wormhole/bases").join(&digest);
+        let base = host.data().join("wormhole/bases").join(&digest);
         assert!(base.join("bin/hello").is_file(), "{members:?}");
         assert!(base.join("usr/share/dev/kept").is_file(), "{members:?}");
         assert!(!base.join("dev/node").exists(), "{members:?} kept /dev");

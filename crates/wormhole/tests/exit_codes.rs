@@ -2,17 +2,10 @@
 //! why, 2 the command was wrong.
 
 mod common;
+use common::sandbox::Sandbox;
 
 fn code(args: &[&str]) -> Option<i32> {
-    let temp = tempfile::tempdir().expect("temp dir");
-    common::binary()
-        .args(args)
-        .current_dir(temp.path())
-        .env("XDG_DATA_HOME", temp.path().join("data"))
-        .output()
-        .expect("wormhole should spawn")
-        .status
-        .code()
+    Sandbox::new().wormhole(args).status.code()
 }
 
 #[test]
