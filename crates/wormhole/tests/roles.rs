@@ -11,8 +11,7 @@ mod common;
 use common::on_a_terminal;
 use common::sandbox::{Base, RUNS_CLAUDE, Sandbox, a_manifest, stderr, stdout, write_manifest};
 
-/// A git repository holding the given files, and the commit that is its
-/// pin.
+/// A git repository holding `files`: its path, and the commit to pin.
 fn repo(sandbox: &Sandbox, files: &[(&str, &str)]) -> (String, String) {
     let repo = sandbox.path().join("remote");
     std::fs::create_dir_all(&repo).expect("repo dir");
@@ -33,15 +32,14 @@ fn repo(sandbox: &Sandbox, files: &[(&str, &str)]) -> (String, String) {
         stdout(&output).trim().to_owned()
     };
     git(&["init", "--quiet"]);
-    // A repository a fetch may take an arbitrary commit out of, which
-    // is what wormhole asks for and what GitHub allows.
+    // Lets a fetch ask for any commit by hash, as wormhole does and GitHub
+    // allows.
     git(&["config", "uploadpack.allowAnySHA1InWant", "true"]);
     git(&["add", "-A"]);
     git(&["commit", "--quiet", "-m", "the role"]);
     (repo.display().to_string(), git(&["rev-parse", "HEAD"]))
 }
 
-/// A repository holding one role — the usual case.
 fn role_repo(sandbox: &Sandbox, extra: &str) -> (String, String) {
     repo(
         sandbox,
@@ -52,13 +50,11 @@ fn role_repo(sandbox: &Sandbox, extra: &str) -> (String, String) {
     )
 }
 
-/// A pin that is fetched and installed under a name, but not approved.
-/// `role add` needs a terminal to ask on, so the tests that are not about
-/// the asking arrange this state directly — it is also exactly the state
-/// a launch must refuse.
+/// A pin fetched and installed under `name`, but not approved. Arranged by
+/// hand because `role add` needs a terminal to ask on.
 fn fetch(sandbox: &Sandbox, url: &str, sha: &str, name: &str) {
     let checkout = checkout(sandbox, sha);
-    // One commit, one checkout — a second name for it fetches nothing.
+    // One checkout per commit: a second name for it fetches nothing.
     if !checkout.is_dir() {
         std::fs::create_dir_all(&checkout).expect("checkout dir");
         let out = Command::new("git")
@@ -96,15 +92,12 @@ fn installed(sandbox: &Sandbox, name: &str) -> PathBuf {
     paths::role_dir(sandbox.config(), name)
 }
 
-/// A manifest whose fetch could never work, so nothing in these tests
-/// reaches a network even if a build were reached. `extra` follows
-/// `[image]`: more image keys, or tables of its own.
+/// A manifest whose base no fetch can reach, so no test here touches the
+/// network. `extra` follows the `[image]` keys.
 fn role_manifest(extra: &str) -> String {
     a_manifest(&Base::nowhere("here"), extra)
 }
 
-/// The whole point: a role that lives somewhere else starts here, and the
-/// commit is what it starts from.
 #[test]
 fn a_role_fetched_from_a_repository_builds_like_any_other() {
     let sandbox = Sandbox::new();
@@ -113,8 +106,7 @@ fn a_role_fetched_from_a_repository_builds_like_any_other() {
     approve(&sandbox, &sha);
 
     let output = sandbox.wormhole(&["build", "--role", "fetched"]);
-    // The fetch of the *rootfs* cannot work, which is what proves the role
-    // itself resolved: nothing reaches a rootfs fetch without a manifest.
+    // Failing at the fetch of the base proves the role resolved.
     let stdout = stdout(&output);
     assert!(stdout.contains(&sha[..12]), "{stdout}");
     assert!(
@@ -124,9 +116,6 @@ fn a_role_fetched_from_a_repository_builds_like_any_other() {
     );
 }
 
-/// A launch fetches nothing and asks nobody. A pointer whose checkout this
-/// host does not hold is a refusal naming the command that fixes it —
-/// never a silent re-fetch of bytes whose approval is equally gone.
 #[test]
 fn a_pin_with_no_checkout_refuses_and_names_the_command() {
     let sandbox = Sandbox::new();
@@ -140,8 +129,6 @@ fn a_pin_with_no_checkout_refuses_and_names_the_command() {
     assert!(refusal.contains("wormhole role add"), "{refusal}");
 }
 
-/// Fetched is not approved. Somebody has to read what a stranger's role
-/// runs, and until they have, it does not run.
 #[test]
 fn a_fetched_but_unapproved_pin_refuses_before_anything_is_built() {
     let sandbox = Sandbox::new();
@@ -152,16 +139,12 @@ fn a_fetched_but_unapproved_pin_refuses_before_anything_is_built() {
     assert!(!output.status.success(), "{output:?}");
     let refusal = stderr(&output);
     assert!(refusal.contains("not approved"), "{refusal}");
-    // Nothing was built, and nothing reached a fetch of the rootfs.
     assert!(
         !sandbox.data().join("wormhole/images").exists(),
         "{refusal}"
     );
 }
 
-/// A bare remote `--role` with no terminal to ask on is refused, not
-/// answered by nobody. This is what keeps a scripted or scheduled start
-/// from running a stranger's build shell unattended.
 #[test]
 fn a_bare_remote_ref_without_a_terminal_is_refused() {
     let sandbox = Sandbox::new();
@@ -177,8 +160,6 @@ fn a_bare_remote_ref_without_a_terminal_is_refused() {
     );
 }
 
-/// A ref that names a branch instead of a commit is refused where it is
-/// typed. Nothing fetches, so nothing can have floated.
 #[test]
 fn an_unpinned_ref_is_refused_before_anything_is_fetched() {
     let sandbox = Sandbox::new();
@@ -194,9 +175,6 @@ fn an_unpinned_ref_is_refused_before_anything_is_fetched() {
     assert!(!sandbox.data().join("wormhole/checkouts").exists());
 }
 
-/// A repository that carries no manifest at its root is not a role. Said
-/// at the fetch, where the reason is still known, and the half-made
-/// checkout is not left behind for a later launch to trip over.
 #[test]
 fn a_repository_without_a_manifest_is_refused_and_leaves_no_checkout() {
     let sandbox = Sandbox::new();
@@ -215,9 +193,6 @@ fn a_repository_without_a_manifest_is_refused_and_leaves_no_checkout() {
     );
 }
 
-/// `role add` onto a name a person wrote by hand would replace their own
-/// role with somebody else's under the name they trust. Refused, with the
-/// directory named.
 #[test]
 fn adding_over_a_hand_written_role_is_refused() {
     let sandbox = Sandbox::new();
@@ -236,9 +211,6 @@ fn adding_over_a_hand_written_role_is_refused() {
     assert!(std::fs::read_to_string(mine.join("wormhole.toml")).is_ok());
 }
 
-/// A name under `roles/` that is neither a recipe nor a pointer is not a
-/// role. Said with the name still in hand, rather than surfacing later as
-/// a missing file under a path the user never typed.
 #[test]
 fn a_role_name_that_is_not_a_role_is_refused_by_name() {
     let sandbox = Sandbox::new();
@@ -251,8 +223,6 @@ fn a_role_name_that_is_not_a_role_is_refused_by_name() {
     assert!(refusal.contains("wormhole role add"), "{refusal}");
 }
 
-/// Two roles pinned to one commit are one fetch and one approval: the pin
-/// names the bytes, and the bytes are what was read and agreed to.
 #[test]
 fn two_names_for_one_commit_share_its_checkout_and_its_approval() {
     let sandbox = Sandbox::new();
@@ -278,8 +248,6 @@ fn two_names_for_one_commit_share_its_checkout_and_its_approval() {
     assert_eq!(fetched.len(), 1, "{fetched:?}");
 }
 
-/// A pointer someone hand-edited to name a branch would float a role
-/// whose whole promise is that it does not. Refused on the way in.
 #[test]
 fn a_pointer_edited_to_float_is_refused() {
     let sandbox = Sandbox::new();
@@ -300,29 +268,17 @@ fn a_pointer_edited_to_float_is_refused() {
     );
 }
 
-/// The approval, said yes to on a real terminal.
-///
-/// Every other test here proves a refusal. This one proves the way
-/// through: the screen a person reads carries the shell that would run on
-/// their machine, `enter` is what keeps it, and afterwards the role is
-/// installed and starts without asking again.
 #[test]
 fn approving_on_a_terminal_installs_the_role_and_never_asks_twice() {
     let sandbox = Sandbox::new();
-    // Carries something that executes, so the part that matters is on the
-    // screen this test reads.
+    // A recipe with a build line: the part that executes must be on the screen.
     let (url, sha) = role_repo(
         &sandbox,
         "packages = [\"ripgrep\"]\nbuild = [\"echo built-by-a-stranger\"]\n\
          [agent]\nrun = \"claude\"\n",
     );
 
-    // Scrolled to the end, then kept. The build lines are the last thing
-    // a recipe says and the only part that executes, so the proof this
-    // test owes is that they can be *reached* — before the screen was
-    // paged they were written past the bottom of the terminal, which
-    // this test could see in the byte stream and a reader could not see
-    // at all.
+    // `j` scrolls to the build lines at the end of the recipe; enter approves.
     let seen = common::shown(&on_a_terminal(
         sandbox.command(&[
             "role",
@@ -335,12 +291,9 @@ fn approving_on_a_terminal_installs_the_role_and_never_asks_twice() {
         b"jjjjjjjjjj\r",
     ));
 
-    // The screen carried what would execute, not just what would be
-    // mounted. That is the whole reason it is shown.
     assert!(seen.contains("echo built-by-a-stranger"), "{seen}");
     assert!(seen.contains("ripgrep"), "{seen}");
 
-    // The pointer is in config, small and readable; the commit is in data.
     let pointer =
         std::fs::read_to_string(paths::role_dir(sandbox.config(), "smoke").join(source::POINTER))
             .expect("pointer written");
@@ -353,17 +306,13 @@ fn approving_on_a_terminal_installs_the_role_and_never_asks_twice() {
     // `.git` is the fetch's bookkeeping, not the role.
     assert!(!checkout(&sandbox, &sha).join(".git").exists());
 
-    // And now it starts with no terminal, no network and no question.
+    // Reaching the fetch of the base means nothing asked again.
     let output = sandbox.wormhole(&["build", "--role", "smoke"]);
     let refusal = stderr(&output);
     assert!(refusal.contains("cannot fetch"), "{refusal}");
     assert!(!refusal.contains("not approved"), "{refusal}");
 }
 
-/// Naming a role you wrote used to mean `mkdir -p` and `ln -s` into
-/// wormhole's own config directory, because `role add` parsed its
-/// argument as a repository before anything else and asked a directory
-/// for a commit.
 #[test]
 fn a_local_role_is_installed_by_its_directory() {
     let sandbox = Sandbox::new();
@@ -377,8 +326,6 @@ fn a_local_role_is_installed_by_its_directory() {
     assert!(stdout(&listed).contains("alphaca"), "{}", stdout(&listed));
 }
 
-/// The directory stays the role. Installing it must not take a copy, or
-/// the name would quietly go on running last week's recipe.
 #[test]
 fn an_installed_local_role_still_follows_its_directory() {
     let sandbox = Sandbox::new();
@@ -401,8 +348,6 @@ fn an_installed_local_role_still_follows_its_directory() {
     assert!(stdout(&shown).contains(".ssh"), "{}", stdout(&shown));
 }
 
-/// `--as` names it something else, and the same rule about what may name
-/// a role applies however the role was found.
 #[test]
 fn a_local_role_can_be_named_and_a_name_that_cannot_be_typed_is_refused() {
     let sandbox = Sandbox::new();
@@ -426,8 +371,6 @@ fn a_local_role_can_be_named_and_a_name_that_cannot_be_typed_is_refused() {
     );
 }
 
-/// A directory with no manifest in it is not a role, and saying so at the
-/// install is the last moment the name the user typed is still known.
 #[test]
 fn a_directory_without_a_manifest_is_not_installable() {
     let sandbox = Sandbox::new();
@@ -443,9 +386,7 @@ fn a_directory_without_a_manifest_is_not_installable() {
     );
 }
 
-/// A bare word is never read as a path, so a role of that name in the
-/// current folder is the likeliest thing meant — and used to be the one
-/// thing the refusal never mentioned.
+/// A bare word is never read as a path, even when a directory has that name.
 #[test]
 fn a_bare_name_that_is_a_directory_here_says_so() {
     let sandbox = Sandbox::new();
@@ -460,9 +401,6 @@ fn a_bare_name_that_is_a_directory_here_says_so() {
     assert!(said.contains("role add"), "{said}");
 }
 
-/// One rule about what may name a role, checked by the writer and by the
-/// reader. A directory placed here by hand under a name `role add` would
-/// have refused is not a role wormhole will offer.
 #[test]
 fn a_role_named_something_unusable_is_not_listed() {
     let sandbox = Sandbox::new();
@@ -474,8 +412,6 @@ fn a_role_named_something_unusable_is_not_listed() {
     assert!(!stdout(&listed).contains("bad.name"), "{}", stdout(&listed));
 }
 
-/// `role list` is the only way to see what is installed without opening
-/// the panel, and it says where each one points and whether it can start.
 #[test]
 fn role_list_says_where_each_role_points_and_whether_it_can_start() {
     let sandbox = Sandbox::new();
@@ -490,11 +426,10 @@ fn role_list_says_where_each_role_points_and_whether_it_can_start() {
     assert!(said.contains(dir.to_str().expect("utf-8")), "{said}");
     assert!(said.contains("java"), "{said}");
     assert!(said.contains(&url), "{said}");
-    // Pinned, never fetched here: listed, and honest about not being ready.
+    // A pin never fetched here is listed with the `role add` that fetches it.
     assert!(said.contains("role add"), "{said}");
 }
 
-/// Nothing installed is a sentence, not an empty screen.
 #[test]
 fn role_list_with_nothing_installed_says_so() {
     let sandbox = Sandbox::new();
@@ -503,8 +438,6 @@ fn role_list_with_nothing_installed_says_so() {
     assert!(stdout(&listed).contains("no roles"), "{}", stdout(&listed));
 }
 
-/// Removing a role takes the name back. It must never follow the link
-/// into the directory the role is actually kept in.
 #[test]
 fn role_remove_takes_the_name_back_and_leaves_the_directory_alone() {
     let sandbox = Sandbox::new();
@@ -576,9 +509,6 @@ fn removing_a_role_that_is_not_installed_says_so() {
     assert!(stderr(&refused).contains("nothing"), "{}", stderr(&refused));
 }
 
-/// `role show` puts up the screen `role add` asks with, without
-/// installing anything — a dry run for `--role`, and the only way to see
-/// an approval screen again after the fact.
 #[test]
 fn role_show_previews_a_directory_without_installing_it() {
     let sandbox = Sandbox::new();
@@ -593,9 +523,6 @@ fn role_show_previews_a_directory_without_installing_it() {
     );
 }
 
-/// The biggest thing a workspace could not say: "this project uses that
-/// role". Before this, a project either wrote out a whole recipe or
-/// everyone who cloned it typed `--role X` by hand, every time, forever.
 #[test]
 fn a_workspace_manifest_can_hand_its_box_to_a_role() {
     let sandbox = Sandbox::new();
@@ -606,11 +533,10 @@ fn a_workspace_manifest_can_hand_its_box_to_a_role() {
     )
     .expect("a workspace manifest naming a role");
 
-    // No `--role` anywhere: the file is what picks the recipe.
     let output = sandbox.wormhole(&["build"]);
     let said = stdout(&output);
     assert!(said.contains("alphaca"), "{said}");
-    // The role's own recipe is what a build then reaches for.
+    // Failing at the fetch of the base means the role's recipe was read.
     assert!(
         stderr(&output).contains("cannot fetch"),
         "{}",
@@ -618,8 +544,6 @@ fn a_workspace_manifest_can_hand_its_box_to_a_role() {
     );
 }
 
-/// The flag is the user speaking and the file is a default, so `--role`
-/// still wins over what the workspace names.
 #[test]
 fn an_explicit_role_beats_the_one_the_workspace_names() {
     let sandbox = Sandbox::new();
@@ -636,9 +560,6 @@ fn an_explicit_role_beats_the_one_the_workspace_names() {
     assert!(!said.contains("named"), "{said}");
 }
 
-/// Not inheritance. A manifest that names a role and carries a recipe is
-/// refused rather than merged — merging is where a key like this becomes
-/// an override system nobody can predict.
 #[test]
 fn a_workspace_that_names_a_role_and_carries_a_recipe_is_refused() {
     let sandbox = Sandbox::new();
@@ -662,9 +583,6 @@ fn a_workspace_that_names_a_role_and_carries_a_recipe_is_refused() {
     );
 }
 
-/// A launch still fetches nothing and asks nobody. A fresh clone whose
-/// manifest names a pin this host has not approved refuses and names the
-/// command, exactly as typing that ref at `--role` does.
 #[test]
 fn a_workspace_naming_an_unfetched_pin_refuses_and_names_the_command() {
     let sandbox = Sandbox::new();
@@ -684,8 +602,6 @@ fn a_workspace_naming_an_unfetched_pin_refuses_and_names_the_command() {
     );
 }
 
-/// A role is a manifest plus instructions kept in the user's config; it
-/// serves workspaces that carry no `wormhole.toml` of their own.
 #[test]
 fn a_role_serves_a_workspace_without_a_manifest() {
     let sandbox = Sandbox::new();
@@ -705,9 +621,6 @@ fn a_role_serves_a_workspace_without_a_manifest() {
     assert!(text.contains("You test things."), "{text}");
 }
 
-/// `--role` is the user speaking; the workspace file is a default. The
-/// explicit word wins, or a workspace with its own manifest could never
-/// try another role.
 #[test]
 fn an_explicit_role_beats_the_workspace_manifest() {
     let sandbox = Sandbox::new();
@@ -739,8 +652,6 @@ fn an_explicit_role_beats_the_workspace_manifest() {
     assert!(!text.contains("From the workspace."), "{text}");
 }
 
-/// A role argument with a path separator is the role's directory itself —
-/// no install into the config dir needed to try one out.
 #[test]
 fn a_role_can_be_named_by_its_path() {
     let sandbox = Sandbox::new();
@@ -760,8 +671,6 @@ fn a_role_can_be_named_by_its_path() {
     }
 }
 
-/// The whole want: one home, its login and its setup, for every project a
-/// role is started in.
 #[test]
 fn a_role_that_resumes_anywhere_resumes_its_box_in_a_new_workspace() {
     let sandbox = Sandbox::new();
@@ -784,7 +693,7 @@ fn a_role_that_resumes_anywhere_resumes_its_box_in_a_new_workspace() {
     );
 }
 
-/// Not saying keeps every existing role's answer: a box per workspace.
+/// No `resume` key means a box per workspace.
 #[test]
 fn a_role_that_resumes_here_makes_a_new_box_in_a_new_workspace() {
     let sandbox = Sandbox::new();
@@ -798,8 +707,6 @@ fn a_role_that_resumes_here_makes_a_new_box_in_a_new_workspace() {
     assert!(!stdout.contains(&id), "{output:?}");
 }
 
-/// The bug this pins: `--id` read the recipe of the directory it was typed
-/// in and wrote that over the record, so a role box forgot its role.
 #[test]
 fn naming_a_role_box_from_another_workspace_starts_it_with_its_own_role() {
     let sandbox = Sandbox::new();
@@ -819,8 +726,6 @@ fn naming_a_role_box_from_another_workspace_starts_it_with_its_own_role() {
     assert!(!said.contains("belongs to"), "{said}");
 }
 
-/// A box is made from one role for its whole life; naming it with another
-/// is a refusal, never a quiet change of what its home holds.
 #[test]
 fn naming_a_box_with_another_role_is_refused() {
     let sandbox = Sandbox::new();

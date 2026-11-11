@@ -1,8 +1,6 @@
-//! One claim per box, held by the kernel. No namespaces involved — the
-//! claim is an `flock` on a host file, so this runs anywhere.
-//!
-//! A workspace is not what is claimed. It holds as many boxes as you make;
-//! only starting the *same* box twice is refused.
+//! One claim per box: an `flock` on a host file, so no namespaces are needed.
+//! The box is what is claimed, not the workspace: only starting the same box
+//! twice is refused.
 
 use std::path::{Path, PathBuf};
 
@@ -14,9 +12,8 @@ use common::sandbox::{
     Base, REACHED_THE_IMAGE, RUNS_CLAUDE, Sandbox, hold, stderr, stdout, write_manifest,
 };
 
-/// A sandbox whose workspace has a manifest nothing can build from:
-/// `wormhole box` gets as far as the claim, starts the build a missing
-/// image means, and stops there.
+/// A workspace whose manifest nothing can build from: `wormhole box` takes
+/// its claim, reaches the image, and stops there.
 fn unbuildable() -> Sandbox {
     let sandbox = Sandbox::new();
     write_manifest(sandbox.workspace(), &Base::nowhere("here"), RUNS_CLAUDE);
@@ -39,24 +36,18 @@ fn held_by_4242(lock: &Path) -> Flock<std::fs::File> {
     hold(lock)
 }
 
-/// The claim is what `box` does first: nothing about the workspace or the
-/// kept home is touched before it, so a refusal costs nothing.
 #[test]
 fn a_box_claims_itself_before_it_looks_for_an_image() {
     let sandbox = unbuildable();
 
     let output = sandbox.wormhole(&["box"]);
     assert!(!output.status.success(), "{output:?}");
-    // It got past the claim and reached the image, which is the ordering:
-    // the lock is taken, then the work begins.
+    // The start reached the image and left a lock file: the claim was taken.
     assert!(stdout(&output).contains(REACHED_THE_IMAGE), "{output:?}");
     let lock = lock_of(&sandbox, 0);
     assert!(lock.is_file(), "no lock file at {}", lock.display());
 }
 
-/// The limit that is gone: a busy box no longer holds the folder. A second
-/// `wormhole box` there is a second box, with its own claim and its own
-/// kept home.
 #[test]
 fn a_busy_box_does_not_hold_the_workspace_against_another_one() {
     let sandbox = unbuildable();
@@ -77,14 +68,11 @@ fn a_busy_box_does_not_hold_the_workspace_against_another_one() {
     drop(held);
 }
 
-/// What is still refused, and all that is: starting the *same* box twice.
-/// Two processes in one home would write one history, one config and one
-/// instructions file at the same time.
 #[test]
 fn starting_the_same_box_twice_is_refused_by_the_kernel() {
     let sandbox = unbuildable();
     let id = sandbox.box_id(0);
-    // The box exists: `--id` names one that is there, never one it makes.
+    // `--id` names a box that is there, never one it makes: the home exists.
     std::fs::create_dir_all(paths::home_dir(
         sandbox.data(),
         &paths::box_key(sandbox.workspace(), &id),
@@ -96,15 +84,11 @@ fn starting_the_same_box_twice_is_refused_by_the_kernel() {
     assert!(!output.status.success(), "{output:?}");
     let refusal = stderr(&output);
     assert!(refusal.contains("already running"), "{refusal}");
-    // The refusal names who holds it, out of the locked file's content.
     assert!(refusal.contains("4242"), "{refusal}");
 
     drop(held);
 }
 
-/// What a registry scan could never give: the claim ends with the process,
-/// however it ends. A lock file left behind by a box that was killed is
-/// not a claim, and the next box takes it without anyone reaping anything.
 #[test]
 fn a_lock_left_by_a_dead_box_does_not_hold_it() {
     let sandbox = unbuildable();
@@ -116,7 +100,7 @@ fn a_lock_left_by_a_dead_box_does_not_hold_it() {
     let stderr = stderr(&output);
     assert!(!stderr.contains("already running"), "{stderr}");
     assert!(stdout(&output).contains(REACHED_THE_IMAGE), "{output:?}");
-    // It took the claim, so the file now names this run, not the dead one.
+    // Taking the claim writes this run's pid over the dead one's.
     assert_ne!(
         std::fs::read_to_string(&lock).expect("lock file").trim(),
         "4242"

@@ -24,7 +24,6 @@ fn remove_takes_the_home_and_everything_in_it() {
     );
 }
 
-/// The name is what a person types, so it is what `remove` has to take.
 #[test]
 fn remove_takes_the_name_you_gave_a_box() {
     let sandbox = Sandbox::new();
@@ -51,8 +50,6 @@ fn remove_takes_several_boxes_at_once() {
     }
 }
 
-/// Half a list removed and the rest refused over a typo at the end is the
-/// worst outcome this command can have. Every name is resolved first.
 #[test]
 fn remove_names_every_box_before_it_removes_any() {
     let sandbox = Sandbox::new();
@@ -64,8 +61,7 @@ fn remove_names_every_box_before_it_removes_any() {
     assert!(home.exists(), "a box went while the command was refusing");
 }
 
-/// The claim is the only honest answer to "is this box running", and it
-/// is the kernel's, so the test takes a real one.
+/// A running box is one whose claim is held, so the test holds a real one.
 #[test]
 fn remove_refuses_a_running_box_and_says_what_to_do_first() {
     let sandbox = Sandbox::new();
@@ -86,10 +82,6 @@ fn remove_refuses_a_running_box_and_says_what_to_do_first() {
     assert!(home.exists(), "a running box was removed");
 }
 
-/// The gap this closes: a home whose record cannot be read is listed as a
-/// problem, never as a box — so it could be started by `--id`, which names
-/// a box by its directory, and never removed by anything. A box you can
-/// see and cannot get rid of is the one state this store must not have.
 #[test]
 fn remove_takes_a_box_whose_record_cannot_be_read() {
     let sandbox = Sandbox::new();
@@ -103,8 +95,6 @@ fn remove_takes_a_box_whose_record_cannot_be_read() {
     assert!(!home.exists(), "the unreadable home survived");
 }
 
-/// A name lives in the record, so a box with none has nothing to rename —
-/// and the refusal says which command does work on it.
 #[test]
 fn rename_refuses_a_box_that_has_no_record_and_says_what_does() {
     let sandbox = Sandbox::new();
@@ -152,7 +142,6 @@ fn rename_sets_the_name_without_starting_the_box() {
     assert!(output.status.success(), "{}", said(&output));
     let kept = sandbox.record_of(&home);
     assert_eq!(kept.alias.as_deref(), Some("api"));
-    // And the name now names it everywhere else.
     let listed = sandbox.wormhole(&["ps", "--all"]);
     assert!(said(&listed).contains("api"), "{}", said(&listed));
 }

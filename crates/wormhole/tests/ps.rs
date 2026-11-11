@@ -1,5 +1,5 @@
 //! `wormhole ps` against a synthetic registry: listing, reaping, and the
-//! empty case. No namespaces involved — `ps` only reads the host.
+//! empty case. No namespaces: `ps` only reads the host.
 
 use std::path::Path;
 
@@ -42,9 +42,6 @@ fn a_running_box_is_listed_with_its_name_and_agent() {
     }
 }
 
-/// Every wormhole on the host scans this directory while another writes
-/// it. One entry it cannot read is that box's problem, not the listing's:
-/// `ps` must still show the others and still succeed.
 #[test]
 fn an_unreadable_entry_does_not_take_the_listing_down_with_it() {
     let sandbox = Sandbox::new();
@@ -62,9 +59,6 @@ fn an_unreadable_entry_does_not_take_the_listing_down_with_it() {
     assert!(stderr(&output).contains("unreadable entry"), "{output:?}");
 }
 
-/// A home with no record in it — what a box start that died before
-/// writing one leaves behind. `ps --all` names it once and still lists
-/// every box it could read.
 #[test]
 fn an_unreadable_home_is_named_once_and_hides_none_of_the_others() {
     let sandbox = Sandbox::new();
@@ -84,10 +78,8 @@ fn an_unreadable_home_is_named_once_and_hides_none_of_the_others() {
     assert!(said.contains("proj-ffffffffffff"), "{said}");
 }
 
-/// One unreadable box is that box's problem; a store that cannot be read
-/// at all is everybody's. "No boxes" would be a lie, so `ps` refuses
-/// instead of printing one. A file where the directory belongs is the
-/// portable way to make the read fail — a mode nobody can bypass.
+/// A file where the directory belongs makes the read fail for root too, which
+/// a permission mode would not.
 #[test]
 fn a_registry_that_cannot_be_read_is_refused_not_reported_as_empty() {
     let sandbox = Sandbox::new();
@@ -110,9 +102,7 @@ fn homes_that_cannot_be_read_are_refused_not_reported_as_empty() {
     assert!(stderr(&output).contains("cannot read"), "{output:?}");
 }
 
-/// A box killed between creating its directory and writing its entry
-/// leaves a directory with no entry at all. Its pid is in the name, so it
-/// is still reapable — nothing about a dead box should need its file.
+/// The pid is in the directory's name, so reaping needs no entry.
 #[test]
 fn a_dead_box_that_never_wrote_an_entry_is_still_reaped() {
     let sandbox = Sandbox::new();
@@ -147,8 +137,6 @@ fn a_dead_box_root_is_deleted_after_the_listing_has_exited() {
     assert_eq!(left(), 0, "a dead box's root copy was left on the disk");
 }
 
-/// A box that died without cleanup must not haunt the listing: its entry
-/// is removed, not just skipped.
 #[test]
 fn a_dead_box_entry_is_reaped() {
     let sandbox = Sandbox::new();
@@ -167,8 +155,6 @@ fn a_dead_box_entry_is_reaped() {
     );
 }
 
-/// `ps <id|name>` is the one box: its row, and the environment it runs
-/// under with secrets masked.
 #[test]
 fn one_running_box_shows_its_row_and_its_environment() {
     let sandbox = Sandbox::new();
@@ -213,9 +199,6 @@ fn a_box_nobody_has_is_refused_by_name() {
     assert!(stderr(&output).contains("ghost"), "{output:?}");
 }
 
-/// The gap this closes: a box's record has always carried every workspace
-/// it served, and every surface said `+N` and stopped. A fact reachable
-/// only from a panel is a fact no script can have.
 #[test]
 fn ps_names_every_workspace_one_box_has_served() {
     let sandbox = Sandbox::new();
@@ -230,7 +213,7 @@ fn ps_names_every_workspace_one_box_has_served() {
 
     let said = common::said(&sandbox.wormhole(&["ps", &id]));
 
-    // The row still says `+2`; the block under it says which two.
+    // The row says `+2`; the block under it says which two.
     assert!(said.contains("+2"), "{said}");
     assert!(said.contains("workspaces:"), "{said}");
     assert!(
@@ -244,8 +227,6 @@ fn ps_names_every_workspace_one_box_has_served() {
     );
 }
 
-/// A `wormhole ps --all` that could not see an idle box would make it
-/// unreachable however well it was kept.
 #[test]
 fn an_idle_box_is_listed_so_it_can_be_resumed() {
     let sandbox = Sandbox::new();
@@ -256,14 +237,13 @@ fn an_idle_box_is_listed_so_it_can_be_resumed() {
     let all = stdout(&sandbox.wormhole(&["ps", "--all"]));
     assert!(all.contains(&sandbox.box_id(0)), "{all}");
     assert!(all.contains("idle"), "{all}");
-    // Running boxes only, by default: nothing is running here.
+    // A bare `ps` lists running boxes only.
     let running = stdout(&sandbox.wormhole(&["ps"]));
     assert!(running.contains("no boxes running"), "{running}");
 }
 
-/// The one line of `said` that names `what`, trimmed. The table pads to
-/// its widest cell, so a test that asserted on the padding would be
-/// asserting on the other rows.
+/// The last line of `said` that names `what`, trimmed. The table pads to its
+/// widest cell, so the padding depends on the other rows.
 fn line_of<'a>(said: &'a str, what: &str) -> &'a str {
     said.lines()
         .rfind(|line| line.contains(what))

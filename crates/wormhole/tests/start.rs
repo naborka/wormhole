@@ -1,7 +1,6 @@
-//! What a start writes on the host and decides before any namespace:
-//! seeding the kept home, a hostile one included, the record it keeps, and
-//! which box it is. These run anywhere; where only the host is read, the
-//! box's own exit status is ignored.
+//! What a start writes on the host and decides before any namespace: the kept
+//! home it seeds, the record it keeps, and which box it is. Where only the
+//! host is read, the box's exit status is ignored.
 
 use std::path::Path;
 
@@ -41,10 +40,6 @@ fn plant(link: &Path, to: &Path) {
     std::os::unix::fs::symlink(to, link).expect("planted");
 }
 
-/// `wormhole box` prepares the workspace's kept home — the directory and
-/// the agent's instructions file — before it enters any namespace, so
-/// this holds even where `unshare` is denied and the box itself cannot
-/// start. The box's exit status is ignored on purpose.
 #[test]
 fn box_seeds_the_kept_home_with_the_instructions() {
     let sandbox = Sandbox::new();
@@ -101,8 +96,6 @@ fn box_seeds_the_kept_home_with_the_instructions() {
     }
 }
 
-/// The hook is role data like the instructions: seeded into the kept home
-/// where the box can run it, freshly on every start.
 #[test]
 fn box_seeds_the_preflight_hook_into_the_kept_home() {
     let sandbox = Sandbox::new();
@@ -129,8 +122,6 @@ fn box_seeds_the_preflight_hook_into_the_kept_home() {
     );
 }
 
-/// A manifest that names a hook it does not carry must stop the launch on
-/// the host, not leave the box to die on a file that is not there.
 #[test]
 fn a_missing_preflight_script_is_refused_before_the_box_starts() {
     let sandbox = Sandbox::new();
@@ -150,9 +141,6 @@ fn a_missing_preflight_script_is_refused_before_the_box_starts() {
     );
 }
 
-/// Rule files are role data like the hook: every file of the named
-/// directory lands in `rules/` at the box home, fresh on every start, so
-/// a file the role dropped does not survive in the box.
 #[test]
 fn box_seeds_the_rules_dir_into_the_kept_home_freshly() {
     let sandbox = Sandbox::new();
@@ -193,8 +181,6 @@ fn box_seeds_the_rules_dir_into_the_kept_home_freshly() {
     );
 }
 
-/// A manifest that names a rules directory the role does not carry stops
-/// the launch on the host, with the path in the error.
 #[test]
 fn a_missing_rules_dir_is_refused_before_the_box_starts() {
     let sandbox = Sandbox::new();
@@ -373,12 +359,6 @@ fn a_limit_that_cannot_be_read_is_refused_before_anything_runs() {
     );
 }
 
-/// A workspace holds as many boxes as you make, each with its own kept
-/// home — and a bare `wormhole box` goes back to one instead of piling up
-/// a stranger every time.
-///
-/// The box itself needs namespaces this may not have; the homes are
-/// prepared before any of that, so the exit status is ignored on purpose.
 #[test]
 fn a_workspace_holds_as_many_boxes_as_you_make() {
     let sandbox = Sandbox::new();
@@ -398,7 +378,6 @@ fn a_workspace_holds_as_many_boxes_as_you_make() {
         .collect();
     assert_eq!(ids.len(), 2, "two boxes must not share an id: {ids:?}");
 
-    // A third bare run is not a third box: it goes back to one of these.
     let third = stdout(&sandbox.start(&[]));
     assert!(third.contains("(resumed)"), "{third}");
     assert_eq!(sandbox.homes().len(), 2);
@@ -408,10 +387,6 @@ fn a_workspace_holds_as_many_boxes_as_you_make() {
     );
 }
 
-/// What a start is told lands where it means it: the name after `--as`
-/// is the name the box answers to, and where its role comes from is what
-/// the next start matches on. Every earlier test wrote records by hand, so
-/// a start that filed the two the wrong way round passed all of them.
 #[test]
 fn a_start_records_its_name_and_its_role_where_each_belongs() {
     let sandbox = Sandbox::new();
@@ -447,9 +422,6 @@ fn a_start_records_its_name_and_its_role_where_each_belongs() {
     assert!(!named.contains("no box api"), "{named}");
 }
 
-/// The two things `--as` promises and nothing tested: a bare `wormhole
-/// box` never drops the name a box already had, and one name never
-/// reaches two boxes in a workspace.
 #[test]
 fn a_name_is_kept_across_starts_and_never_taken_twice() {
     let sandbox = Sandbox::new();
@@ -457,11 +429,9 @@ fn a_name_is_kept_across_starts_and_never_taken_twice() {
     kept.name = None;
     kept.agent = None;
     sandbox.keep(&kept);
-    // A recipe the start can resolve; the name is settled before anything
-    // is built, so its base never has to exist.
+    // The name is settled before anything is built: the base need not exist.
     write_manifest(sandbox.workspace(), &Base::nowhere("here"), "");
 
-    // A second box here, under the same name, is refused by name.
     let mut other = common::a_record(sandbox.workspace(), "aabbccddeeff", Some("api"));
     other.name = None;
     other.agent = None;
@@ -475,18 +445,14 @@ fn a_name_is_kept_across_starts_and_never_taken_twice() {
     assert!(said.contains("aabbccddeeff"), "{said}");
 }
 
-/// A home kept before boxes had ids must be picked up as its workspace's
-/// first box. Orphaning it would throw away the agent's whole history and
-/// everything the preflight hook installed, for a change that renames
-/// nothing on disk.
 #[test]
 fn a_home_from_before_box_ids_is_resumed_not_orphaned() {
     let sandbox = Sandbox::new();
     write_manifest(sandbox.workspace(), &sandbox.rootfs(), "");
     assert!(sandbox.build().status.success());
 
-    // A home exactly as an older wormhole left it: named by a digest of
-    // the workspace, stamped with that path and nothing else.
+    // A home as an older wormhole left it: named by a digest of the workspace,
+    // stamped with that path and nothing else.
     let id = sandbox.box_id(0);
     let legacy = sandbox
         .data()
@@ -507,18 +473,13 @@ fn a_home_from_before_box_ids_is_resumed_not_orphaned() {
         std::fs::read_to_string(legacy.join("history")).expect("kept state survived"),
         "what the agent remembers"
     );
-    // Resumed, so no second home was made beside it.
     assert_eq!(sandbox.homes().len(), 1);
-    // And its full record is now the host's, out of the agent's reach, so
-    // the next start needs no guessing and no trust in the home.
+    // The record moved host-side, out of the agent's reach.
     assert_eq!(sandbox.record_of(&legacy).id, id);
     assert!(!legacy.join(".wormhole/workspace").exists());
     assert!(!legacy.join(".wormhole/box.toml").exists());
 }
 
-/// A record an older wormhole left in the home is read once, then moved
-/// out. Left there, the agent could rewrite which workspace or role the
-/// next start trusts it for.
 #[test]
 fn a_record_left_in_the_home_moves_host_side_at_the_next_start() {
     let sandbox = Sandbox::new();
@@ -563,7 +524,6 @@ fn a_start_that_fails_leaves_a_box_the_next_start_resumes() {
     assert!(!said(&store).contains("unproven"), "{}", said(&store));
 }
 
-/// Its recipe is that workspace's own file, which no other start reads.
 #[test]
 fn a_box_made_from_a_workspace_manifest_is_refused_by_name_elsewhere() {
     let sandbox = Sandbox::new();
@@ -580,8 +540,6 @@ fn a_box_made_from_a_workspace_manifest_is_refused_by_name_elsewhere() {
     assert!(!stdout(&output).contains(REACHED_THE_IMAGE), "{output:?}");
 }
 
-/// A workspace's own manifest has no other workspace for its box to
-/// follow you to, and a cloned repository must not widen its own box.
 #[test]
 fn a_workspace_manifest_cannot_resume_anywhere() {
     let sandbox = Sandbox::new();
@@ -597,8 +555,6 @@ fn a_workspace_manifest_cannot_resume_anywhere() {
     assert!(refusal.contains("resume"), "{refusal}");
 }
 
-/// A box that does not exist is a typo, not an invitation to make one:
-/// a mistyped id must never quietly become a stray box with an empty home.
 #[test]
 fn naming_a_box_that_does_not_exist_is_refused() {
     let sandbox = Sandbox::new();

@@ -1,11 +1,6 @@
-//! What the shipped `alphaca` hook writes into a box. The role directory is
-//! never mounted, so a file the hook needs travels inside the hook, and
-//! nothing runs it until a box starts.
-//!
-//! Kilo's rtk plugin is one: it rewrites a command before kilo judges it, so
-//! it may rewrite only where kilo's rules give every bash command one
-//! verdict. Driven here with node, a stand-in for kilo's client and an rtk
-//! that rewrites everything it is shown.
+//! What the shipped `alphaca` hook writes into a box: kilo's rtk plugin. It
+//! may rewrite a command only where kilo's rules give every bash command one
+//! verdict. Driven with node, a stand-in for kilo's client and a fake rtk.
 
 use std::fs;
 use std::path::Path;
@@ -18,8 +13,8 @@ mod common;
 use common::repo_root;
 use common::sandbox::stderr;
 
-/// The plugin, as the hook writes it: the here-document `kilo_rtk_plugin`
-/// prints.
+/// The plugin as the hook writes it: the here-document `kilo_rtk_plugin`
+/// prints. The role directory is never mounted, so the file is in the hook.
 fn plugin() -> String {
     let hook = fs::read_to_string(repo_root().join("roles/alphaca/hooks/preflight.sh"))
         .expect("the alphaca hook");
@@ -31,9 +26,8 @@ fn plugin() -> String {
     format!("{body}\n")
 }
 
-/// Loads the plugin, announces the session's agent the way kilo does before
-/// each model call, then hands it one tool call. Prints the command kilo
-/// would run.
+/// Loads the plugin, announces the session's agent as kilo does before each
+/// model call, hands it one tool call, and prints the command kilo would run.
 const DRIVER: &str = r#"
 const [plugin, raw] = process.argv.slice(2)
 const spec = JSON.parse(raw)
@@ -149,7 +143,7 @@ fn a_command_is_rewritten_where_every_command_gets_one_verdict() {
     );
 }
 
-/// A plan box allows `git status *` and denies the rest, so the rewrite
+/// The plan agent allows `git status *` and denies the rest, so a rewrite
 /// would turn an allowed command into a denied one.
 #[test]
 fn a_read_only_agent_runs_the_command_as_written() {
@@ -157,8 +151,7 @@ fn a_read_only_agent_runs_the_command_as_written() {
     assert_eq!(kilo.runs(&call(Some("plan"), json!([])), &[]), "git status");
 }
 
-/// Kilo appends a session's own rules to the agent's; one naming a command
-/// judges its spelling as surely as an agent's would.
+/// Kilo appends a session's own rules to the agent's.
 #[test]
 fn a_session_rule_for_one_command_keeps_every_command_as_written() {
     let kilo = Kilo::new();
@@ -180,8 +173,6 @@ fn a_wildcard_permission_counts_as_a_rule_for_bash() {
     );
 }
 
-/// A call from a session whose agent was never announced, or whose rules
-/// cannot be read, is not guessed at.
 #[test]
 fn an_agent_the_plugin_has_not_seen_runs_the_command_as_written() {
     let kilo = Kilo::new();
@@ -199,9 +190,8 @@ fn only_a_shell_command_is_rewritten() {
     assert_eq!(kilo.runs(&read, &[]), "git status");
 }
 
-/// rtk answers `{}` when its own reading of the rules says no, and
-/// `RTK_DISABLED=1` turns rewriting off for the session, as in rtk's own
-/// plugin.
+/// rtk answers `{}` to decline. `RTK_DISABLED=1` is the switch rtk's own
+/// plugin reads.
 #[test]
 fn rtk_has_the_last_word_and_can_be_turned_off() {
     let kilo = Kilo::new();

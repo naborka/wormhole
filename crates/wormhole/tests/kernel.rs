@@ -1,8 +1,6 @@
-//! Integration tests that need a real kernel with unprivileged user
-//! namespaces. Run on the host: `cargo test -p wormhole --features kernel-tests`
-//!
-//! Every box here is a real `wormhole box`, started from an image built
-//! out of the host's own tools.
+//! Tests that need a kernel with unprivileged user namespaces:
+//! `cargo test -p wormhole --features kernel-tests`. Every box here is a real
+//! `wormhole box`, started from an image built out of the host's own tools.
 #![cfg(feature = "kernel-tests")]
 
 use std::collections::BTreeSet;
@@ -31,8 +29,7 @@ struct RealBox {
 }
 
 impl RealBox {
-    /// `manifest` is appended after `[image]`: more image keys, or tables
-    /// of its own.
+    /// `manifest` follows the `[image]` keys.
     fn new(manifest: &str) -> Self {
         let sandbox = Sandbox::new();
         built_from(&sandbox, manifest);
@@ -150,17 +147,15 @@ fn a_command_that_is_not_there_exits_127() {
     assert_eq!(RealBox::new("").code(&["no-such-binary"]), Some(127));
 }
 
-/// PID 1 with no handler for a signal ignores it when it comes from
-/// inside its own namespace: the kernel rule that makes `kill -9 1` do
-/// nothing in a container.
+/// PID 1 ignores a signal it has no handler for when it comes from inside its
+/// own namespace.
 #[test]
 fn pid_one_survives_a_sigkill_from_inside_the_box() {
     assert_eq!(RealBox::new("").out("kill -9 $$; echo alive"), "alive");
 }
 
-/// `Ctrl-C` goes to every process in the terminal's foreground group.
-/// Only the box may react to it: if `wormhole` died there, the shell would
-/// take the prompt back while the box still held the terminal.
+/// `Ctrl-C` goes to every process in the terminal's foreground group, wormhole
+/// included.
 #[test]
 fn an_interrupt_does_not_kill_wormhole_while_the_box_runs() {
     let real = RealBox::new("");
@@ -172,9 +167,6 @@ fn an_interrupt_does_not_kill_wormhole_while_the_box_runs() {
     assert_eq!(status.code(), Some(7));
 }
 
-/// A killed launcher must not leave the agent running detached over the
-/// live workspace: the claim dies with the launcher, and a second box
-/// would open the same home behind it.
 #[test]
 fn the_box_dies_with_its_launcher() {
     let real = RealBox::new("");
@@ -392,8 +384,7 @@ fn a_relative_grant_is_refused() {
     );
 }
 
-/// A nested user namespace starts with every capability again, so an
-/// agent that could make one would undo the empty set the box dropped to.
+/// A nested user namespace starts with every capability again.
 #[test]
 fn a_box_cannot_open_a_nested_user_namespace() {
     let output = RealBox::new("").exec(&[], &["unshare", "-Ur", "true"]);
@@ -426,7 +417,7 @@ fn attach_joins_a_running_box() {
 
     let mut lines = told.lines();
     assert_eq!(lines.next(), Some("wormhole"));
-    // Inside the box's pid namespace, where the host's pids mean nothing.
+    // A pid in the box's own namespace: small, where a host pid would not be.
     assert!(
         lines
             .next()
@@ -438,9 +429,6 @@ fn attach_joins_a_running_box() {
     running.wait().expect("box should exit");
 }
 
-/// A session is the ordinary way back into a box, so it gets what the
-/// first one got: no capability, no-new-privs, the seccomp filter, and
-/// the box's own environment.
 #[test]
 fn an_attached_session_is_narrowed_like_the_box_itself() {
     let real = RealBox::new("");
@@ -495,10 +483,6 @@ fn built_from(sandbox: &Sandbox, image_body: &str) -> String {
     stdout
 }
 
-/// The whole point of an artifact, end to end: the host fetches it, proves
-/// its digest, and the build box reads the bytes without opening a single
-/// connection of its own. A network that intercepts TLS has nothing to
-/// intercept.
 #[test]
 fn a_build_box_reads_the_artifact_the_host_proved() {
     let sandbox = Sandbox::new();
@@ -517,17 +501,13 @@ fn a_build_box_reads_the_artifact_the_host_proved() {
     );
     assert!(stdout.contains("the box read: the real bytes"), "{stdout}");
 
-    // The artifact served the build and is not in the image: it lived on
-    // the scratch tmpfs, which the finished image never carried.
+    // `/tmp` in a build is a scratch tmpfs: the artifact is not in the image.
     let image = one_image(&data_home);
     assert!(
         !image.join("tmp/tool").exists(),
         "{image:?} kept the artifact"
     );
 
-    // Sealed read-only and not executable where its identity is
-    // established, so "an artifact is not something a build runs by
-    // accident" is a fact about the cache rather than about curl's umask.
     let cached = data_home.join("wormhole/artifacts").join(&digest);
     let mode = std::fs::metadata(&cached)
         .expect("cached")
@@ -536,14 +516,6 @@ fn a_build_box_reads_the_artifact_the_host_proved() {
     assert_eq!(mode & 0o777, 0o444, "{cached:?} is {:o}", mode & 0o777);
 }
 
-/// What the build box could not have before: the host's trust.
-///
-/// A recipe cannot pin what `npm` or `apk` resolve for themselves, so a
-/// build still terminates some TLS of its own. On a network that
-/// intercepts it — Cloudflare WARP, a corporate proxy — the image's own
-/// roots refuse the interceptor's certificate and the build dies naming no
-/// cause. `host_ca` now reaches the build, at a path that is neither the
-/// one `apk` writes nor one an artifact could be asked for.
 #[test]
 fn the_build_box_is_pointed_at_the_host_bundle_it_was_given() {
     let sandbox = Sandbox::new();
@@ -559,8 +531,7 @@ fn the_build_box_is_pointed_at_the_host_bundle_it_was_given() {
     );
     assert!(stdout.contains(&format!("points at {bundle}")), "{stdout}");
 
-    // Not merely a file at that path: the host's own, proved by reading
-    // the same first line the build box read.
+    // The host's own bundle, not just a file at that path: first lines match.
     let named = stdout
         .lines()
         .find_map(|line| line.strip_prefix("the build trusts host CA bundle "))

@@ -45,12 +45,8 @@ fn build_fetches_verifies_and_extracts_the_rootfs() {
     );
 }
 
-/// A box with no image is not a refusal. The image is what a box is made
-/// of, and making it is wormhole's work, not a step the user has to
-/// remember before every first start.
-///
-/// The box itself needs namespaces this host may not have, so its exit
-/// status is ignored on purpose; the image is on the host either way.
+/// The box's exit status is ignored: the image is built on the host before
+/// any namespace.
 #[test]
 fn a_box_with_no_image_builds_one_instead_of_refusing() {
     let sandbox = Sandbox::new();
@@ -70,9 +66,6 @@ fn a_box_with_no_image_builds_one_instead_of_refusing() {
     );
 }
 
-/// Two wormholes wanting one image is ordinary now that a box builds its
-/// own. They assemble the same `<digest>.partial` directory, so the second
-/// must wait for the first rather than write into its work.
 #[test]
 fn a_second_build_waits_for_the_one_already_running() {
     let sandbox = Sandbox::new();
@@ -86,9 +79,8 @@ fn a_second_build_waits_for_the_one_already_running() {
         .spawn()
         .expect("wormhole binary should spawn");
 
-    // Blocks until it says it is waiting, so nothing here depends on how
-    // long the second build takes to reach the claim. The read ends when
-    // the child exits, so a build that never waits fails rather than hangs.
+    // Blocks until the build says it is waiting. The read ends when the child
+    // exits, so a build that never waits fails rather than hangs.
     let mut reader = std::io::BufReader::new(child.stdout.take().expect("piped stdout"));
     let mut line = String::new();
     let mut waited = false;
@@ -110,8 +102,8 @@ fn a_second_build_waits_for_the_one_already_running() {
     );
 
     drop(held);
-    // Drained, and only then waited for: the pipe stays open to the end,
-    // so the freed build is never killed by writing into a closed one.
+    // Drained before the wait: the pipe stays open to the end, so the freed
+    // build is never killed by writing into a closed one.
     let mut rest = String::new();
     std::io::Read::read_to_string(&mut reader, &mut rest).expect("the rest of the build");
     assert!(child.wait().expect("child").success(), "{rest}");
@@ -153,9 +145,6 @@ fn a_wrong_digest_refuses_and_leaves_no_image() {
     assert!(!sandbox.data().join("wormhole/bases").join(&wrong).is_dir());
 }
 
-/// An artifact is proved by its digest exactly as the base is, and on the
-/// host, before any box starts. Bytes that do not match are not the bytes
-/// the recipe named, so there is nothing to build from.
 #[test]
 fn a_wrong_artifact_digest_refuses_and_leaves_no_image() {
     let sandbox = Sandbox::new();

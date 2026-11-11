@@ -12,8 +12,7 @@ use common::sandbox::{
 };
 use common::{a_record as record, said};
 
-/// An image directory named by `digest` — the shape `gc` has to reason
-/// about.
+/// An image directory named by `digest`.
 fn put_image(sandbox: &Sandbox, digest: &str) -> PathBuf {
     let dir = paths::image_dir(sandbox.data(), digest);
     std::fs::create_dir_all(&dir).expect("image dir");
@@ -31,8 +30,8 @@ fn a_home_gc_would_take(sandbox: &Sandbox) -> (PathBuf, String) {
     (home, paths::box_key(&ws, &id))
 }
 
-/// A role box whose projects are all gone, of a role any workspace may
-/// resume from: its home, and the role's directory.
+/// A box whose workspaces are all gone, of a role that resumes anywhere: its
+/// home, and the role's directory.
 fn a_shared_box_nowhere(sandbox: &Sandbox) -> (PathBuf, PathBuf) {
     let role = write_manifest(
         &sandbox.path().join("role"),
@@ -85,8 +84,6 @@ fn gc_calls_the_home_of_a_running_box_live() {
     assert!(home.exists(), "gc took the home of a running box");
 }
 
-/// Every project it ran in may be gone; the next one started with its
-/// role still resumes it, so nothing proves it unwanted.
 #[test]
 fn gc_keeps_a_shared_box_whose_workspaces_are_gone() {
     let sandbox = Sandbox::new();
@@ -97,8 +94,6 @@ fn gc_keeps_a_shared_box_whose_workspaces_are_gone() {
     assert!(home.exists(), "a box any workspace may resume was taken");
 }
 
-/// No start can resolve a role that is gone, and a start from any other
-/// role is refused, so the box can never run again.
 #[test]
 fn gc_takes_a_box_whose_role_is_gone() {
     let sandbox = Sandbox::new();
@@ -110,7 +105,6 @@ fn gc_takes_a_box_whose_role_is_gone() {
     assert!(!home.exists(), "a box nothing can start was kept");
 }
 
-/// A record says what a box is; with its home gone there is no box.
 #[test]
 fn gc_reclaims_a_record_whose_home_is_gone() {
     let sandbox = Sandbox::new();
@@ -123,8 +117,6 @@ fn gc_reclaims_a_record_whose_home_is_gone() {
     assert!(!orphan.exists(), "the orphaned record survived");
 }
 
-/// `rm` leaves the lock file behind on purpose. `gc` is what reclaims it,
-/// and only once the box it claims is provably gone.
 #[test]
 fn gc_reclaims_a_lock_whose_box_is_gone() {
     let sandbox = Sandbox::new();
@@ -140,9 +132,7 @@ fn gc_reclaims_a_lock_whose_box_is_gone() {
     assert!(!orphan.exists(), "the orphaned lock survived");
 }
 
-/// A build's claim sits beside the box claims and has no home. Unlinked
-/// while held, the next builder locks a new file and two processes write
-/// one `.partial`.
+/// A build's claim sits beside the box claims and has no home.
 #[test]
 fn gc_never_takes_a_build_claim() {
     let sandbox = Sandbox::new();
@@ -154,8 +144,6 @@ fn gc_never_takes_a_build_claim() {
     assert!(lock.exists(), "a held build claim was removed");
 }
 
-/// The gap this closes: every version bump left an image behind and
-/// nothing could ever prove it was safe to take.
 #[test]
 fn gc_proves_an_image_no_box_starts_from_is_unreferenced() {
     let sandbox = Sandbox::new();
@@ -173,7 +161,6 @@ fn gc_proves_an_image_no_box_starts_from_is_unreferenced() {
         said(&looked)
     );
 
-    // A bare `--delete` is the smaller, certain claim: it leaves this.
     let deleted = sandbox.wormhole(&["gc", "--delete"]);
     assert!(deleted.status.success(), "{}", said(&deleted));
     assert!(stale.exists(), "a bare --delete took an unreferenced image");
@@ -184,12 +171,10 @@ fn gc_proves_an_image_no_box_starts_from_is_unreferenced() {
     assert!(live.exists(), "the image a kept box starts from was taken");
 }
 
-/// One unreadable recipe may be the very one that references an image, so
-/// an incomplete answer proves nothing — and says which it is.
 #[test]
 fn gc_proves_nothing_while_a_box_recipe_cannot_be_read() {
     let sandbox = Sandbox::new();
-    // A workspace that is still there and holds no manifest at all.
+    // The box's workspace is there but holds no manifest: no recipe to read.
     sandbox.a_box(None);
     let image = put_image(&sandbox, &"b".repeat(64));
 
@@ -199,8 +184,6 @@ fn gc_proves_nothing_while_a_box_recipe_cannot_be_read() {
     assert!(image.exists(), "an image went on a gap in the evidence");
 }
 
-/// A running box is copied from its image, and under `rootfs = "readonly"`
-/// it *is* the image. Nothing may take it while the box is in flight.
 #[test]
 fn gc_keeps_the_image_a_running_box_is_using() {
     let sandbox = Sandbox::new();
@@ -234,10 +217,6 @@ fn gc_leaves_a_build_in_progress_and_takes_one_that_died() {
     assert!(!left_over.exists(), "gc left a build that died");
 }
 
-/// A cached artifact is disk like any other cache — one of this repo's own
-/// is 100 MB — so `gc` has to be able to name it. It is reported and never
-/// removed, for the same reason a base is: nothing records which recipe
-/// still wants it.
 #[test]
 fn gc_names_a_cached_artifact_it_cannot_prove_unwanted() {
     let sandbox = Sandbox::new();

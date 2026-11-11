@@ -1,8 +1,6 @@
-//! Which product a start runs when the role offers more than one.
-//!
-//! `--run` names one. A terminal without it picks. Off a terminal a new
-//! box refuses rather than guessing; a kept box resumes the product it
-//! already runs.
+//! Which product a start runs when the role offers more than one: `--run`
+//! names it, a terminal picks, a new box off a terminal refuses, and a kept
+//! box resumes the product it already runs.
 
 use std::path::Path;
 
@@ -24,9 +22,6 @@ fn offering(run: &str) -> (Sandbox, String) {
     (sandbox, role.display().to_string())
 }
 
-/// Several products and no `--run` is a question. Off a terminal nobody
-/// can answer, so a new box refuses rather than opening a claude home
-/// because that name came first.
 #[test]
 fn a_new_box_off_a_terminal_refuses_to_guess_the_product() {
     let (sandbox, role) = offering("[\"claude\", \"grok\"]");
@@ -44,8 +39,6 @@ fn a_new_box_off_a_terminal_refuses_to_guess_the_product() {
     );
 }
 
-/// `--run` is the answer a script gives, so a start that names the
-/// product is not a question.
 #[test]
 fn naming_the_product_skips_the_question() {
     let (sandbox, role) = offering("[\"claude\", \"grok\"]");
@@ -56,9 +49,6 @@ fn naming_the_product_skips_the_question() {
     assert!(said.contains("(new)"), "{said}");
 }
 
-/// A kept grok box is still that box when the next start names no
-/// product. Guessing claude would make a second home and call it
-/// continuity.
 #[test]
 fn a_bare_start_resumes_the_product_the_box_already_runs() {
     let (sandbox, role) = offering("[\"claude\", \"grok\"]");
@@ -78,8 +68,6 @@ fn a_bare_start_resumes_the_product_the_box_already_runs() {
     assert_eq!(kept.agent.as_deref(), Some("grok"));
 }
 
-/// The same list the panel's `n` already shows. `q` backs out, and the
-/// refusal names `--run` so the next start can skip the question.
 #[test]
 fn a_terminal_picks_the_product_and_q_backs_out() {
     let (sandbox, role) = offering("[\"claude\", \"grok\"]");
@@ -98,8 +86,8 @@ fn a_terminal_picks_the_product_and_q_backs_out() {
     );
 }
 
-/// Down then enter is grok on a list that starts with claude. The pick
-/// is what this start binds; a fetch that then fails is later.
+/// `j` then enter picks grok, second on the list. The exit status is ignored:
+/// the fetch of the base fails after the pick is bound.
 #[test]
 fn a_terminal_start_binds_the_product_that_was_picked() {
     let (sandbox, role) = offering("[\"claude\", \"grok\"]");

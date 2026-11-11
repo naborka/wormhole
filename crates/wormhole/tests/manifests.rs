@@ -60,11 +60,9 @@ fn every_alpine_recipe_installs(packages: &[&str]) {
     );
 }
 
-/// Alpine's `grep`, `find`, `sed`, `diff`, `tar`, `tree` and the rest are
-/// BusyBox applets, and BusyBox refuses the GNU flags every agent writes
-/// and every wrapper emits: rtk passes `--null` to `grep`, so in a BusyBox
-/// image each plain `grep` from Claude fails, and `rtk tree` prints its
-/// own options back as errors. Measured in `docs/research/box-tools.md`.
+/// Alpine's `grep`, `find`, `sed`, `diff`, `tar` and `tree` are BusyBox
+/// applets that refuse the GNU flags agents and rtk pass. Measured in
+/// `docs/research/box-tools.md`.
 #[test]
 fn every_alpine_recipe_this_repo_ships_installs_the_gnu_tools() {
     every_alpine_recipe_installs(&[
@@ -86,10 +84,8 @@ fn every_alpine_recipe_this_repo_ships_carries_zoneinfo() {
     every_alpine_recipe_installs(&["tzdata"]);
 }
 
-/// The build box maps one uid, so root there cannot `chown` to any other.
-/// GNU tar running as root restores the owner a tarball records, and a
-/// GitHub release records the runner's 1001: the nextest step failed with
-/// "Cannot change ownership to uid 1001" once GNU tar replaced BusyBox's.
+/// The build box maps one uid, so root there cannot `chown` to another, and
+/// GNU tar as root restores the owner a tarball records.
 #[test]
 fn every_build_step_that_extracts_keeps_no_owner() {
     for path in shipped_manifests() {
@@ -110,8 +106,6 @@ fn every_build_step_that_extracts_keeps_no_owner() {
     }
 }
 
-/// A digest of zeros is a note to fill in later, and a build that reaches
-/// it fails on the download it names. It has no place in a shipped recipe.
 #[test]
 fn no_shipped_manifest_carries_a_placeholder_digest() {
     for path in shipped_manifests() {
@@ -124,12 +118,8 @@ fn no_shipped_manifest_carries_a_placeholder_digest() {
     }
 }
 
-/// Codex's background app-server records the process it spawned by
-/// running `ps -p <pid> -o stat= -o lstart=`, and the whole start fails
-/// when that exits non-zero. Alpine's `ps` is a BusyBox applet with no
-/// `-p` and no `lstart`, so a codex box died on its first start with
-/// "failed to read start time for pid-managed app server". Every Alpine
-/// recipe that can run codex installs `procps-ng`, whose `ps` answers.
+/// Codex's app-server runs `ps -p <pid> -o stat= -o lstart=` and fails the
+/// start when that exits non-zero. BusyBox `ps` has no `-p`; `procps-ng` has.
 #[test]
 fn every_alpine_recipe_that_runs_codex_installs_procps() {
     let mut checked = 0;
@@ -153,10 +143,7 @@ fn every_alpine_recipe_that_runs_codex_installs_procps() {
     );
 }
 
-/// Kilo's musl build links `libstdc++.so.6`, which an Alpine minirootfs
-/// lacks, so a box without it dies before kilo prints a line. Every Alpine
-/// recipe that can run kilo names the package rather than leaning on one
-/// that happens to pull it in.
+/// Kilo's musl build links `libstdc++.so.6`, which an Alpine minirootfs lacks.
 #[test]
 fn every_alpine_recipe_that_runs_kilo_installs_libstdcxx() {
     let mut checked = 0;

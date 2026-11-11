@@ -1,13 +1,8 @@
-//! `wormhole init`. The first wall used to be before roles were reached
-//! at all: the quickstart's step one was "write a manifest", and the
-//! smallest one it printed carried a rootfs URL and its sixty-four hex
-//! characters for a person to source by hand.
+//! `wormhole init`: the starter manifest it writes into a workspace.
 
 mod common;
 use common::sandbox::{Sandbox, stderr};
 
-/// What `init` writes has to be a manifest wormhole itself accepts —
-/// otherwise the first command after it is the one that fails.
 #[test]
 fn init_writes_a_manifest_this_wormhole_can_read() {
     let sandbox = Sandbox::new();
@@ -20,8 +15,6 @@ fn init_writes_a_manifest_this_wormhole_can_read() {
     wormhole_core::manifest::parse(&text).expect("init writes a manifest wormhole can parse");
 }
 
-/// A manifest is the one file in a workspace wormhole must never
-/// overwrite: it is the recipe somebody wrote, and there is no undo.
 #[test]
 fn init_never_writes_over_a_manifest_already_here() {
     let sandbox = Sandbox::new();
@@ -37,8 +30,6 @@ fn init_never_writes_over_a_manifest_already_here() {
     );
 }
 
-/// The starter grants nothing and hands over no login: a default that
-/// shared `~/.ssh`, or your credential, would be a default nobody read.
 #[test]
 fn the_starter_grants_nothing_and_hands_over_no_login() {
     let sandbox = Sandbox::new();

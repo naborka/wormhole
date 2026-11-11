@@ -8,8 +8,8 @@ use std::process::Command;
 mod common;
 use common::sandbox::{Base, Sandbox, write_manifest};
 
-/// A rootfs tarball whose members are spelled `<prefix>bin/hello` and
-/// `<prefix>dev/node`, and its digest.
+/// A rootfs tarball of `bin`, `dev` and `usr`, and its digest. `members` is
+/// what `tar` is told to add: `.` spells every path with a leading `./`.
 fn tarball(dir: &Path, members: &[&str]) -> (String, String) {
     let content = dir.join("content");
     for name in ["bin", "dev", "usr/share/dev"] {

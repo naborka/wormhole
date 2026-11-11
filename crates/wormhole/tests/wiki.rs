@@ -1,7 +1,6 @@
 //! The wiki this repository publishes. `docs/wiki.sh` turns the book's
-//! markdown into flat GitHub wiki pages: the wiki has no directories, and a
-//! link it cannot resolve is a link the wiki would serve broken, so the
-//! script has to fail rather than publish one.
+//! markdown into flat GitHub wiki pages, and fails rather than publish a link
+//! the wiki cannot resolve.
 
 use std::fs;
 use std::path::{Path, PathBuf};

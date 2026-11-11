@@ -1,6 +1,5 @@
-//! Stopping a box: `d` in the panel, and `wormhole stop <id>` from a
-//! script. Both end the same process by the same route, so both are
-//! driven here against a real box directory and a real pid.
+//! Stopping a box: `d` in the panel and `wormhole stop <id>`, against a real
+//! box directory and a real pid.
 
 use std::process::{Child, Command};
 use std::time::{Duration, Instant};
@@ -12,9 +11,8 @@ use common::sandbox::{Sandbox, an_entry, stderr};
 const BOX_ID: &str = "0123456789ab";
 const ALIAS: &str = "api";
 
-/// A stand-in for a box's PID 1: a process that will not exit on its own,
-/// so the only reason it can be gone at the end of a test is that
-/// wormhole killed it.
+/// Stands in for a box's PID 1. Never exits on its own, so when it is gone,
+/// wormhole stopped it.
 fn an_init() -> Child {
     Command::new("sleep")
         .arg("300")
@@ -22,14 +20,9 @@ fn an_init() -> Child {
         .expect("a process to stand in for the box's init")
 }
 
-/// The two files a running box leaves on the host: the registry entry
-/// `ps` and the panel read, and the pidfile that says which process is
-/// the box's PID 1.
-///
-/// One process plays both parts here. On a real host they differ — the
-/// directory is named by the `wormhole box` that owns it, `init.pid`
-/// holds the boxed init — but stopping reads both from the same place,
-/// so one pid exercises the whole route.
+/// The registry entry and the pidfile a running box leaves on the host. One
+/// pid plays both the `wormhole box` process and the boxed init: a stop reads
+/// both from the same place.
 fn a_running_box(sandbox: &Sandbox, pid: u32) {
     let mut entry = an_entry(pid, sandbox.workspace(), BOX_ID);
     entry.alias = Some(ALIAS.to_owned());
@@ -45,9 +38,8 @@ fn a_kept_home(sandbox: &Sandbox) {
     sandbox.keep(&record);
 }
 
-/// Whether the process ended, waited for rather than sampled: a signal is
-/// delivered when the kernel gets to it, and a test that read once would
-/// pass or fail on the scheduler.
+/// Waits for the process to end: a signal is delivered when the kernel gets
+/// to it, so one read would pass or fail on the scheduler.
 fn ended(child: &mut Child) -> bool {
     let deadline = Instant::now() + Duration::from_secs(5);
     while Instant::now() < deadline {
@@ -60,10 +52,6 @@ fn ended(child: &mut Child) -> bool {
     false
 }
 
-/// The bug this pins: `d` drew the panel again and left the box running.
-/// Everything up to the kill was right — the key decoded, the action was
-/// `Stop`, the pid was the box's — so only a test that ends at a real
-/// process could see it.
 #[test]
 fn d_in_the_panel_ends_the_box_it_is_pointed_at() {
     let sandbox = Sandbox::new();
@@ -71,8 +59,7 @@ fn d_in_the_panel_ends_the_box_it_is_pointed_at() {
     a_running_box(&sandbox, init.id());
     a_kept_home(&sandbox);
 
-    // `d` stops, `q` quits. Both are read from the pty in the order they
-    // were written, and stopping is done before the next key is taken.
+    // `d` stops, `q` quits. The stop is done before the next key is read.
     on_a_terminal(sandbox.command(&[]), "d stop", b"dq");
 
     let stopped = ended(&mut init);
@@ -82,9 +69,6 @@ fn d_in_the_panel_ends_the_box_it_is_pointed_at() {
     assert!(stopped, "`d` left the box's init running");
 }
 
-/// `d` on a box that is not running used to redraw an unchanged screen —
-/// the same thing the panel does for a key it has never heard of. Most
-/// rows in a panel are idle, so that is what "`d` does nothing" was.
 #[test]
 fn d_on_an_idle_box_says_why_on_the_screen() {
     let sandbox = Sandbox::new();
@@ -95,10 +79,6 @@ fn d_on_an_idle_box_says_why_on_the_screen() {
     assert!(seen.contains("not running"), "{seen}");
 }
 
-/// Pressing `d` on a box that *is* running says so at once. The kill is
-/// delivered when the kernel gets to it, so the row can still read
-/// `running` on the next redraw — with nothing said, that is once again
-/// a key that looks like it did nothing.
 #[test]
 fn d_on_a_running_box_says_so_at_once() {
     let sandbox = Sandbox::new();
@@ -115,13 +95,8 @@ fn d_on_a_running_box_says_so_at_once() {
     assert!(seen.contains("stopping"), "{seen}");
 }
 
-/// The same stop, without a terminal. A box outlives the shell that
-/// started it, so ending one cannot require being in the panel.
 #[test]
 fn stop_ends_the_box_by_either_form() {
-    // The id and the name are two ways to say one box, so both are driven
-    // through the same body — a copy per form is how the weaker of the two
-    // ends up asserting less.
     for wanted in [BOX_ID, ALIAS] {
         let sandbox = Sandbox::new();
         let mut init = an_init();
@@ -143,8 +118,6 @@ fn stop_ends_the_box_by_either_form() {
     }
 }
 
-/// A box id that is not running is a refusal naming what to look at, not
-/// a silent success — the whole failure mode this file exists for.
 #[test]
 fn stopping_a_box_that_is_not_running_says_so() {
     let sandbox = Sandbox::new();

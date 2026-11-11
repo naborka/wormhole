@@ -13,7 +13,6 @@ use super::{a_dir, a_record, binary, keep_box, kept_record, rootfs_tarball};
 /// What a box says when it has got past its claim and reached the image.
 pub const REACHED_THE_IMAGE: &str = "no image for this manifest yet";
 
-/// `[agent]` for a box that runs claude and names nothing else.
 pub const RUNS_CLAUDE: &str = "[agent]\nrun = \"claude\"\n";
 
 pub struct Sandbox {
@@ -26,9 +25,9 @@ pub struct Sandbox {
 }
 
 impl Sandbox {
-    /// The workspace is named `workspace`, so its boxes' keys start with
-    /// that. The config home is not made: a test that installs a role makes
-    /// it. The host home holds an empty `.claude`, a host with no login.
+    /// The workspace is named `workspace`, so its boxes' keys start with that.
+    /// The config home is not made. The host home holds an empty `.claude`:
+    /// a host with no login.
     pub fn new() -> Self {
         let temp = tempfile::tempdir().expect("temp dir");
         let root = temp.path().canonicalize().expect("canonical temp dir");
@@ -44,8 +43,7 @@ impl Sandbox {
         }
     }
 
-    /// The directory everything else is under, for what a test keeps
-    /// beside the workspace.
+    /// The directory everything else is under.
     pub fn path(&self) -> &Path {
         &self.root
     }
@@ -94,8 +92,8 @@ impl Sandbox {
     }
 
     /// `wormhole box <args> -- /bin/true`. What a start writes on the host
-    /// comes before any namespace, so it is there whether or not this host
-    /// can run the box itself.
+    /// comes before any namespace, so it is there even where the box cannot
+    /// run.
     pub fn start(&self, args: &[&str]) -> Output {
         self.command(&["box"])
             .args(args)
@@ -199,9 +197,8 @@ impl Base {
         }
     }
 
-    /// A base no fetch can reach: a start that gets as far as its image
-    /// stops there, at once and off the network. `name` is in the URL the
-    /// failure prints, so two recipes can be told apart by it.
+    /// A base no fetch can reach: a start that gets to its image stops there,
+    /// off the network. `name` is in the URL the failure prints.
     pub fn nowhere(name: &str) -> Self {
         Base::file(&format!("/nothing/{name}.tar.gz"), &"0".repeat(64))
     }
@@ -236,8 +233,7 @@ pub fn recipe_digest(dir: &Path) -> String {
     recipe::digest(&manifest::parse(&text).expect("a valid manifest").image)
 }
 
-/// A registry entry built through the real type, so a field that changes
-/// is a compile error here. A test sets what it is about.
+/// A registry entry with placeholder fields. A test sets what it is about.
 pub fn an_entry(pid: u32, workspace: &Path, box_id: &str) -> registry::Entry {
     registry::Entry {
         pid,
