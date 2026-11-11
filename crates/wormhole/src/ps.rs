@@ -6,13 +6,6 @@ use crate::records::{read_baked_env, report_problems};
 use crate::{box_listings, data_home, fail, now_unix, usage};
 use wormhole_core::{boxenv, home, paths, run};
 
-/// Lists running boxes and reaps entries whose process is gone — a box
-/// that died without cleanup must not haunt the listing forever.
-///
-/// `--all` lists every box this host keeps, running or idle. An idle box
-/// is exactly the thing you resume, so leaving it invisible would make it
-/// unreachable in practice however well it was kept. An id or name shows
-/// that one box and, while it runs, the environment it runs under.
 pub(crate) fn ps(args: &[String]) -> ! {
     let parsed = run::parse_ps_args(args).unwrap_or_else(|e| usage(&e.to_string()));
     let data_home = data_home();
@@ -33,8 +26,7 @@ pub(crate) fn ps(args: &[String]) -> ! {
             let listing = home::listed(&scan.boxes, &wanted)
                 .unwrap_or_else(|| fail(&home::no_box_found(&wanted)));
             print!("{}", home::list(std::slice::from_ref(listing), now));
-            // The `+N` on the row, spelled out. A fact reachable only
-            // from a panel is a fact no script can have.
+            // The `+N` on the row, spelled out.
             print!(
                 "\n{}",
                 home::served_block(&home::served(&listing.record, &|path: &Path| path.is_dir()))
@@ -49,7 +41,6 @@ pub(crate) fn ps(args: &[String]) -> ! {
     std::process::exit(0);
 }
 
-/// The one table, or the caller's own words for an empty one.
 fn print_boxes(boxes: &[home::Listing], now_unix: u64, empty: &str) {
     if boxes.is_empty() {
         println!("{empty}");

@@ -23,9 +23,6 @@ use wormhole_core::{
     boxenv, help, home, launch, manifest, paths, product, recipe, registry, run, spec, tui,
 };
 
-/// Builds the image this workspace's manifest describes, or reports that
-/// it is already built. Two caches: the fetched rootfs under its tarball
-/// digest, the installed image under its recipe digest.
 pub(crate) fn build(args: &[String]) -> ! {
     let role = match args {
         [] => None,
@@ -38,18 +35,13 @@ pub(crate) fn build(args: &[String]) -> ! {
     std::process::exit(0);
 }
 
-/// `wormhole init`: put a working manifest in this workspace.
-///
-/// The wall used to be here rather than anywhere interesting — a person
-/// had to source a rootfs URL and its sixty-four hex characters before
-/// anything at all would run.
 pub(crate) fn init_cmd(args: &[String]) -> ! {
     if !args.is_empty() {
         usage(&help::usage("init"));
     }
     let path = PathBuf::from(MANIFEST);
-    // Never over an existing one. It is somebody's recipe and there is no
-    // undo; wormhole writes into the workspace exactly once, here.
+    // Never over an existing one: it is somebody's recipe and there is no
+    // undo.
     if path.exists() {
         fail(&format!(
             "this workspace already has a {MANIFEST}; \
@@ -58,27 +50,17 @@ pub(crate) fn init_cmd(args: &[String]) -> ! {
     }
     std::fs::write(&path, STARTER)
         .unwrap_or_else(|e| fail(&format!("cannot write {MANIFEST}: {e}")));
-    // The same screen every install shows. What `init` writes grants a
-    // credential and runs shell on this machine when the image is built,
-    // so it is read out rather than left for somebody to find.
+    // The starter runs shell on this machine when the image is built, so
+    // its preview is printed here, not left for somebody to find.
     let preview = roles::preview_of(Path::new("."), WORKSPACE_LABEL).unwrap_or_else(|e| fail(&e));
     print!("{preview}");
     println!("wrote {MANIFEST}; `wormhole box` starts a box from it");
     std::process::exit(0);
 }
 
-/// The image this manifest describes, built here if nothing has built it
-/// yet. Every launch goes through this: `wormhole build`, a box, a group's
-/// members. An image is what a box is made of, so producing one is
-/// wormhole's work — a launch that stopped to tell the user to run another
-/// command was making them the build system.
-///
-/// Building is claimed by the digest of what is being built, and waited
-/// for rather than refused. Two starts wanting one image is ordinary now
-/// that a box builds its own, and both assemble the same `.partial`
-/// directory: without the claim the loser would write into the winner's
-/// work, and the box that came second would start from an image half made
-/// of somebody else's.
+/// The build is claimed by the digest of what is built, and waited for,
+/// never refused: two starts wanting one image would both write one
+/// `.partial` directory.
 fn ensure_image(manifest: &manifest::Manifest, data_home: &Path) -> PathBuf {
     let recipe = recipe::digest(&manifest.image);
     let image = paths::image_dir(data_home, &recipe);
@@ -86,21 +68,20 @@ fn ensure_image(manifest: &manifest::Manifest, data_home: &Path) -> PathBuf {
         return image;
     }
     let _claim = claim_build(data_home, &recipe, "this image");
-    // Asked again, because waiting for the claim may have been waiting for
-    // exactly this image to be built.
+    // Asked again: the wait for the claim may have been for this very image.
     if image.is_dir() {
         return image;
     }
 
     println!("no image for this manifest yet; building it");
     // The base is shared by every manifest naming the same tarball, so it
-    // is claimed by its own digest rather than by this recipe's.
+    // is claimed by its own digest, not by this recipe's.
     let base = {
         let _claim = claim_build(data_home, &manifest.image.base_sha256, "this rootfs");
         image::ensure_base(manifest, data_home).unwrap_or_else(|e| fail(&e))
     };
-    // Before the copy, so a recipe naming bytes that do not exist — or
-    // that arrive wrong — costs nothing and leaves nothing behind.
+    // Before the copy: a recipe naming bytes that are missing or wrong
+    // leaves nothing behind.
     let artifacts = fetch_artifacts(manifest, data_home);
     let partial = paths::partial(&image);
     image::copy(&base, &partial).unwrap_or_else(|e| fail(&e));
@@ -122,21 +103,14 @@ fn ensure_image(manifest: &manifest::Manifest, data_home: &Path) -> PathBuf {
 
 /// Every artifact the recipe names, fetched on the host and proved, as
 /// `(host file, path in the box)`.
-///
-/// The fetch is the host's because the host is where a resolver, a proxy
-/// and a trust store already work. What reaches the build box is bytes
-/// whose digest the recipe fixed, so the box needs no route to them and
-/// nothing about the transport has to be trusted.
 fn fetch_artifacts(manifest: &manifest::Manifest, data_home: &Path) -> Vec<(String, String)> {
     manifest
         .image
         .artifacts
         .iter()
         .map(|artifact| {
-            // Claimed by the artifact's own digest, like the base is by
-            // its tarball's: two builds wanting one file fetch it once,
-            // and the second reads what the first proved. Without it both
-            // write one `.partial` and neither digest matches.
+            // Claimed by the artifact's digest: two builds fetching one
+            // file would both write one `.partial` and neither would match.
             let file = {
                 let _claim = claim_build(data_home, &artifact.sha256, "this artifact");
                 image::ensure_artifact(&artifact.url, &artifact.sha256, data_home)
@@ -147,16 +121,14 @@ fn fetch_artifacts(manifest: &manifest::Manifest, data_home: &Path) -> Vec<(Stri
         .collect()
 }
 
-/// Claims the right to build what `digest` names, waiting for whoever is
-/// building it now. Held until the returned lock is dropped.
+/// Waits for whoever is building what `digest` names. Held until the
+/// returned lock is dropped.
 pub(crate) fn claim_build(data_home: &Path, digest: &str, what: &str) -> Flock<std::fs::File> {
     let file = paths::build_lock(data_home, digest);
     lock::wait_for_lock(&file, &format!("another wormhole is building {what}"))
         .unwrap_or_else(|e| fail(&e))
 }
 
-/// The product a multi-run start did not name. On a terminal, the same
-/// list `n` in the panel already shows; off one, `--run` is the answer.
 fn pick_product(names: &[String]) -> String {
     if !roles::someone_is_present() {
         fail(&product::need_run(names));
@@ -167,19 +139,16 @@ fn pick_product(names: &[String]) -> String {
     }
 }
 
-/// Runs this workspace's agent in a fresh copy of its image. The copy is
-/// thrown away afterwards, so nothing the agent does can reach the image
-/// the next box starts from. Any command after `--` replaces the agent.
+/// A command after `--` runs in place of the product.
 pub(crate) fn run_box(args: &[String]) -> ! {
     let parsed = run::parse_box_args(args).unwrap_or_else(|e| usage(&e.to_string()));
     let data_home = data_home();
 
     let workspace = here();
 
-    // A box named outright is claimed before anything else, so a refusal
-    // costs nothing: which box it is was already said, and resolving a
-    // role first could fetch over the network and stop to ask a human on
-    // the way to `box X is already running`.
+    // A box named by `--id` is claimed before anything is resolved:
+    // resolving a role can fetch over the network and stop to ask, and
+    // `box X is already running` must cost nothing.
     let named = parsed
         .id
         .as_deref()
@@ -188,8 +157,8 @@ pub(crate) fn run_box(args: &[String]) -> ! {
         .as_ref()
         .and_then(|claim| claim.target.record.as_ref());
 
-    // A named box starts from the role it was made from, never from
-    // whatever the directory it was named in holds.
+    // A named box starts from the role it was made from, never from what
+    // this directory holds.
     if let Some(refusal) =
         named_record.and_then(|record| home::refused_elsewhere(record, &workspace))
     {
@@ -200,9 +169,8 @@ pub(crate) fn run_box(args: &[String]) -> ! {
         .clone()
         .or_else(|| named_record.and_then(home::Record::role_ref));
 
-    // Which role this is has to be settled before the search for a box to
-    // resume: `--role alphaca` and `--role ./roles/alphaca` name one role,
-    // and only resolving them says so.
+    // Resolved before the search for a box to resume: `--role alphaca` and
+    // `--role ./roles/alphaca` name one role, and only resolving says so.
     let roles::Resolved {
         manifest,
         dir: manifest_dir,
@@ -217,8 +185,7 @@ pub(crate) fn run_box(args: &[String]) -> ! {
     {
         fail(&refusal);
     }
-    // A box made from a workspace's own file runs only in that workspace,
-    // and a cloned repository must not decide how far its box reaches.
+    // A cloned repository must not decide how far its box reaches.
     if role_source.is_none() && manifest.agent.resume == manifest::Resume::Anywhere {
         fail(&format!(
             "this workspace's {MANIFEST} says resume = \"anywhere\", but a box made \
@@ -226,14 +193,12 @@ pub(crate) fn run_box(args: &[String]) -> ! {
         ));
     }
 
-    // `--id` already names the box, so its recorded product is the one
-    // this start runs unless `--run` says otherwise — and a disagreement
-    // is a refusal, not a silent switch of the home's agent.
+    // A box named by `--id` runs its recorded product. A `--run` that
+    // disagrees is refused, never a silent switch of the home's product.
     let recorded = named_record.and_then(|record| record.agent.clone());
     let mut requested = parsed.run.clone().or(recorded.clone());
-    // A new box with several products and no `--run` has nothing to
-    // resume, so the product is asked before the box exists. `--id` and
-    // `--run` already named one; a single product is not a choice.
+    // A new box has no recorded product to resume, so one is asked for
+    // before the box exists.
     if requested.is_none()
         && parsed.new
         && let Some(names) = tui::pick_run(&manifest)
@@ -252,13 +217,8 @@ pub(crate) fn run_box(args: &[String]) -> ! {
         fail(&refusal);
     }
 
-    // Which box this is. A workspace holds as many as you make: this
-    // resumes the most recently used one that is free, or starts another.
-    // The root is thrown away, the home is kept — per box, so each keeps
-    // its own history, settings, logins and installed toolchain.
-    //
-    // Held until this process exits — `exit` runs no destructor, so the
-    // kernel is what ends it.
+    // The claim is held until this process exits: `exit` runs no
+    // destructor, so the kernel releases it.
     let lock::Claim {
         target:
             home::Target {
@@ -289,13 +249,12 @@ pub(crate) fn run_box(args: &[String]) -> ! {
             product::bind(&manifest, requested.as_deref()).unwrap_or_else(|e| fail(&e.to_string()));
     }
 
-    // What this box answers to besides its id. `--as` renames it; without
-    // one the box keeps the name it already had. Settled before anything
-    // is built, because one name on two boxes would make `attach` guess.
+    // Settled before anything is built: one alias on two boxes would make
+    // `attach` guess.
     let box_alias = box_alias(&data_home, &box_key, &box_id, parsed.alias.as_deref());
 
-    // Before the home and the image: a login this start cannot deliver is
-    // not something to find out after a build.
+    // Before the home and the image: a login this start cannot deliver
+    // must not be found out after a build.
     let credentials = parsed.credentials.unwrap_or(manifest.access.credentials);
     if let Some(refusal) = product.and_then(|product| product.credentials_refusal(credentials)) {
         fail(&refusal);
@@ -324,18 +283,16 @@ pub(crate) fn run_box(args: &[String]) -> ! {
     let home = paths::home_dir(&data_home, &box_key);
     std::fs::create_dir_all(&home)
         .unwrap_or_else(|e| fail(&format!("cannot create box home {}: {e}", home.display())));
-    // The environment is settled — and refused — before anything is built
-    // or claimed: a start missing a value it was asked for costs nothing
-    // but the line that says so. The box is told which terminal it is in
-    // only once it can look that terminal up, hence `carried` after the
-    // home exists.
+    // The environment is settled, and refused, before the image is built.
+    // `carried` writes the terminal's description into the home, so it
+    // runs after the home exists.
     let kept = Confined::beneath(&home).unwrap_or_else(|e| fail(&e));
     let host = terminfo::carried(host_env(), &kept);
     let declared = manifest::declarations(&manifest, product);
     let store = read_secrets();
     let mut baked = boxenv::resolve(&declared, &parsed.env, &host, &store);
-    // An answer lands in the store, and the store is re-resolved — the
-    // resolution rule has one body, and this is not a second one.
+    // An answer lands in the store and the store is resolved again: the
+    // resolution rule has one body, in `boxenv::resolve`.
     if let Some(store) = ask_secrets(&declared, &baked, store) {
         baked = boxenv::resolve(&declared, &parsed.env, &host, &store);
     }
@@ -353,12 +310,9 @@ pub(crate) fn run_box(args: &[String]) -> ! {
         Some(command) => command,
     };
 
-    // One directory per box, named by the process that owns it, so two
-    // boxes in the same workspace never write to each other's root. It
-    // holds the throwaway root copy and the registry entry `wormhole ps`
-    // reads, and it goes away with the box. Claimed here, before the
-    // multi-second root copy: the entry is what makes the check above true
-    // for the box starting next.
+    // Named by this process's pid, so two boxes never share a root copy.
+    // Registered before the multi-second root copy, so `ps` lists the box
+    // and `gc` counts its image as in use while it starts.
     let box_dir = paths::box_dir(&data_home, std::process::id());
     std::fs::create_dir_all(&box_dir)
         .unwrap_or_else(|e| fail(&format!("cannot create {}: {e}", box_dir.display())));
@@ -389,8 +343,7 @@ pub(crate) fn run_box(args: &[String]) -> ! {
         },
     )
     .unwrap_or_else(|e| fail(&e));
-    // A read-only root is the image itself, shared by every box using it;
-    // read-only is what makes that safe.
+    // A read-only root is the image itself, shared by every box using it.
     let root = match manifest.runtime.rootfs {
         run::RootMode::Readonly => image.clone(),
         run::RootMode::Copy => box_dir.join("root"),
@@ -422,8 +375,6 @@ pub(crate) fn run_box(args: &[String]) -> ! {
     if manifest.runtime.rootfs == run::RootMode::Copy {
         image::copy(&image, &root).unwrap_or_else(|e| fail(&e));
     }
-    // What the box was handed beyond the baseline, as the last line before
-    // the agent takes the terminal.
     if let Some(banner) = launch::banner(&start) {
         println!("{banner}");
     }
@@ -443,24 +394,19 @@ fn box_alias(
     wanted: Option<&str>,
 ) -> Option<String> {
     let Some(wanted) = wanted else {
-        // One read of this box's record rather than a scan of every box
-        // on the host to look at one field of one of them.
+        // One read of this box's record, not a scan of every box.
         return read_record(data_home, box_key)
             .ok()
             .and_then(|record| record.alias);
     };
     let kept = kept_boxes(data_home).unwrap_or_else(|e| fail(&e));
     report_problems(&kept.problems);
-    // The rule and the sentence both live beside `is_usable_alias`, so a
-    // start, a rename and the panel give one answer to one question.
     if let Some(taken) = home::alias_conflict(&kept.records, wanted, box_id) {
         fail(&home::alias_taken(wanted, &taken.id));
     }
     Some(wanted.to_owned())
 }
 
-/// A start or attach that would quietly run without something asked for
-/// refuses instead, naming the fix.
 pub(crate) fn refuse_unfilled(cli: &[run::EnvArg], env: &boxenv::BakedEnv) {
     if let Some(first) = boxenv::unfilled_cli(cli, env).first() {
         fail(&format!(

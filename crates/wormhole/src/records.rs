@@ -1,5 +1,5 @@
-//! What the host keeps about each box, beside its claim and never in its
-//! home: its record, its registry entry while it runs, its baked env.
+//! What the host keeps about each box, never in its home: its record, and
+//! while it runs its registry entry and its baked env.
 
 use std::path::{Path, PathBuf};
 
@@ -7,18 +7,13 @@ use crate::confined::Confined;
 use crate::{DEAD, fail, image, replace_file};
 use wormhole_core::{boxenv, home, paths, registry};
 
-/// Every box this host keeps, read from the homes that hold them, and
-/// what could not be read. A home that cannot be read is set aside rather
-/// than taking the whole listing down: one bad directory must not hide the
-/// rest. The homes directory itself is the exception, for the same reason
-/// the registry is: nothing kept there could be listed, and "no boxes"
-/// would be a lie.
+/// One unreadable home goes to `problems` and never hides the rest. An
+/// unreadable homes directory is an error: "no boxes" would be a lie.
 pub(crate) fn kept_boxes(data_home: &Path) -> Result<Kept, String> {
     let homes = paths::homes_dir(data_home);
     let mut kept = Kept::default();
     let dir = match std::fs::read_dir(&homes) {
         Ok(dir) => dir,
-        // Nothing has been kept yet, which is not a problem with anything.
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(kept),
         Err(e) => return Err(format!("cannot read {}: {e}", homes.display())),
     };
@@ -35,9 +30,8 @@ pub(crate) fn kept_boxes(data_home: &Path) -> Result<Kept, String> {
     Ok(kept)
 }
 
-/// One walk of the homes: the records that could be read, the key of
-/// every home — `home::target` names a box whose record cannot be read by
-/// it — and what could not be read.
+/// `keys` holds every home, readable record or not: `home::target` names
+/// a box whose record cannot be read by its key.
 #[derive(Default)]
 pub(crate) struct Kept {
     pub(crate) records: Vec<home::Record>,
@@ -45,16 +39,9 @@ pub(crate) struct Kept {
     pub(crate) problems: Vec<String>,
 }
 
-/// One box's record, or why it could not be read.
-///
-/// The host's copy when there is one, and only then what an older
-/// wormhole left in the home: its record, or before boxes had ids, the
-/// bare workspace stamp, read as that workspace's first box. Both are
-/// moved out at the box's next start.
-///
-/// The reason is returned, never printed: the panel calls this every
-/// second while it owns the terminal, and a reader that writes there
-/// draws over the screen.
+/// The host's copy when there is one; only without it, what an older
+/// wormhole left in the home. The reason is returned, never printed: the
+/// panel calls this every second while it owns the terminal.
 pub(crate) fn read_record(data_home: &Path, key: &str) -> Result<home::Record, String> {
     let file = paths::record_file(data_home, key);
     match std::fs::read_to_string(&file) {
@@ -77,22 +64,15 @@ pub(crate) fn read_record(data_home: &Path, key: &str) -> Result<home::Record, S
         .ok_or_else(|| format!("{} holds no box record", home.display()))
 }
 
-/// Says once, on stderr, what a scan could not read. Every surface but
-/// the panel reports this way; the panel draws them on its own screen.
+/// Never for the panel: it owns the terminal and draws problems itself.
 pub(crate) fn report_problems(problems: &[String]) {
     for problem in problems {
         eprintln!("wormhole: {problem}");
     }
 }
 
-/// Writes the box's own record, fresh on every start: what it is, where it
-/// works and when it last ran, so `ps --all` can list it and `--id` can
-/// bring it back. The first start's time and every workspace it ran in
-/// before are kept.
-///
-/// Takes the record whole: three `Option<&str>` in a row once let a start
-/// file its name as its role's identity, and named fields cannot be passed
-/// in the wrong order.
+/// Written on every start. Keeps the first start's time and every
+/// workspace the box ran in before.
 pub(crate) fn write_record(data_home: &Path, record: home::Record) {
     let record = match read_record(data_home, &record.key) {
         Ok(kept) => home::Record {
@@ -107,37 +87,29 @@ pub(crate) fn write_record(data_home: &Path, record: home::Record) {
     write_box_record(data_home, &record).unwrap_or_else(|e| fail(&e));
 }
 
-/// Writes this box's registry entry beside its root copy. A failure here
-/// is loud: a box that cannot be listed would undermine everything N7+
-/// builds on it.
-///
-/// In one step, because every other wormhole on the host scans this file
-/// while we write it: a reader that caught a half-written entry used to
-/// take `ps`, the panel and every starting box down with it.
+/// Written in one step: every other wormhole on the host scans this file
+/// and must never read half of one.
 pub(crate) fn register_box(box_dir: &Path, entry: registry::Entry) {
     let text = registry::to_toml(&entry).unwrap_or_else(|e| fail(&e));
     replace_file(&box_dir.join("box.toml"), &text)
         .unwrap_or_else(|e| fail(&format!("cannot write the box registry entry: {e}")));
 }
 
-/// A running box's entry, as it wrote it at start. `None` when it cannot
-/// be read: a box mid-start has not written one yet.
+/// `None` when it cannot be read: a box mid-start has not written one yet.
 pub(crate) fn running_entry(box_dir: &Path) -> Option<registry::Entry> {
     let text = std::fs::read_to_string(box_dir.join("box.toml")).ok()?;
     registry::parse(&text).ok()
 }
 
-/// Every box whose process still runs, oldest first, reaping the entries
-/// of those that died without cleanup along the way.
+/// Every box whose process still runs, oldest first. Reaps the directories
+/// of those that died.
 ///
-/// A box directory is named by its owning pid, so liveness is decided from
-/// the name and the entry is read only for a box that is still there. That
-/// order is what lets a dead box be reaped whatever its entry says — even
-/// unreadable, even absent because it died mid-start.
+/// Liveness is decided from the directory's name, its owner's pid, before
+/// the entry is read: a dead box is reaped whatever its entry says, even
+/// unreadable or absent.
 ///
-/// One entry it cannot read is that box's problem and is returned beside
-/// the others; a registry it cannot read at all is nobody's box and is an
-/// error, because "no boxes running" would then be a lie.
+/// One unreadable entry is returned beside the others. An unreadable
+/// registry is an error: "no boxes running" would be a lie.
 pub(crate) fn live_boxes(data_home: &Path) -> Result<(Vec<registry::Entry>, Vec<String>), String> {
     let boxes = paths::boxes_dir(data_home);
     let mut entries = Vec::new();
@@ -149,13 +121,11 @@ pub(crate) fn live_boxes(data_home: &Path) -> Result<(Vec<registry::Entry>, Vec<
     };
     for found in dir.flatten() {
         let path = found.path();
-        // Only a directory named by a pid is an entry. `reap` renames a
-        // dead box's to `<pid>.dead`, which this skips while it is being
-        // deleted — otherwise every scan would reap it again.
+        // `reap` renames a dead box's directory to `<pid>.dead`: not a pid,
+        // so no scan reaps it twice.
         let Some(pid) = box_dir_pid(&path) else {
-            // Unless the deletion never finished: the process that started
-            // it may have exited first. Any later scan picks it back up,
-            // so a whole root copy cannot be orphaned on the disk.
+            // The process deleting it may have exited first. Every scan
+            // starts the deletion again, so no root copy is orphaned.
             if path.extension().is_some_and(|ext| ext == DEAD) {
                 image::discard_detached(&path);
             }
@@ -168,8 +138,6 @@ pub(crate) fn live_boxes(data_home: &Path) -> Result<(Vec<registry::Entry>, Vec<
         let Ok(text) = std::fs::read_to_string(path.join("box.toml")) else {
             continue; // a box that has not written its entry yet
         };
-        // The entry belongs to another process: one file we cannot read
-        // must not take down a listing, a panel tick or a starting box.
         match registry::parse(&text) {
             Ok(entry) => entries.push(entry),
             Err(e) => problems.push(format!("box {pid} has an unreadable entry: {e}")),
@@ -179,9 +147,7 @@ pub(crate) fn live_boxes(data_home: &Path) -> Result<(Vec<registry::Entry>, Vec<
     Ok((entries, problems))
 }
 
-/// The pid a box directory is named by — the box's identity, the same one
-/// `attach` and `stop` are given. `paths::box_dir` writes these names; this
-/// is the only place that reads one back.
+/// `None` for a name that is not a pid, like `<pid>.dead`.
 pub(crate) fn box_dir_pid(box_dir: &Path) -> Option<u32> {
     box_dir.file_name()?.to_str()?.parse().ok()
 }
@@ -190,11 +156,8 @@ pub(crate) fn alive(pid: u32) -> bool {
     PathBuf::from("/proc").join(pid.to_string()).is_dir()
 }
 
-/// Removes a dead box's directory without making the caller wait: the
-/// dir holds a whole root copy, and `ps`, `box` and the panel all scan
-/// here. The O(1) rename makes it invisible at once — the new name is no
-/// longer a pid, which is what `live_boxes` scans for — and the real
-/// deletion runs detached.
+/// The O(1) rename makes the directory invisible to `live_boxes` at once.
+/// The deletion of its root copy runs detached, so no scan waits for it.
 fn reap(box_dir: &Path) {
     let trash = box_dir.with_extension(DEAD);
     if std::fs::rename(box_dir, &trash).is_err() {
@@ -204,13 +167,9 @@ fn reap(box_dir: &Path) {
     image::discard_detached(&trash);
 }
 
-/// Writes a box's record host-side. The one writer, so a start, a reset
-/// and a rename cannot disagree about what a record on disk is.
-///
-/// Atomically, because the panel reads this file once a second while it
-/// draws: a reader must never see half of one. Then whatever an older
-/// wormhole left in the home goes, so no copy the agent can edit stays
-/// behind to be read by one.
+/// The one writer of a record. In one step: the panel reads this file
+/// once a second. Then what an older wormhole left in the home is removed,
+/// so no copy the agent can edit stays to be read.
 pub(crate) fn write_box_record(data_home: &Path, record: &home::Record) -> Result<(), String> {
     replace_file(
         &paths::record_file(data_home, &record.key),

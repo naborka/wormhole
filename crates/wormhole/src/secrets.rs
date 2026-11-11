@@ -5,10 +5,9 @@ use std::collections::BTreeMap;
 use crate::{config_home, fail, replace_file_private, usage};
 use wormhole_core::{boxenv, help, manifest, paths};
 
-/// `wormhole secret list|set|remove`: the host-side store of values a
-/// manifest's `ask` fills once. Names print; values never do. `set` reads
-/// the value masked from the terminal, or from a piped stdin — never from
-/// argv, where it would land in shell history.
+/// Names print; values never do. `set` reads the value masked from the
+/// terminal or from a piped stdin, never from argv: it would land in shell
+/// history.
 pub(crate) fn secret_cmd(args: &[String]) -> ! {
     let strings: Vec<&str> = args.iter().map(String::as_str).collect();
     match strings.as_slice() {
@@ -53,9 +52,6 @@ pub(crate) fn secret_cmd(args: &[String]) -> ! {
     std::process::exit(0)
 }
 
-/// Keeps a value for every box, without exiting. The same store
-/// `wormhole secret set` writes, so the panel and the command cannot
-/// disagree about what is kept.
 pub(crate) fn keep_secret(name: &str, value: &str) -> Result<(), String> {
     if value.is_empty() {
         return Err("an empty value would keep nothing; give one".to_owned());
@@ -66,7 +62,6 @@ pub(crate) fn keep_secret(name: &str, value: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Forgets one. The next box whose recipe asks for it asks you again.
 pub(crate) fn forget_secret(name: &str) -> Result<(), String> {
     let mut store = read_secrets();
     if store.remove(name).is_none() {
@@ -76,7 +71,6 @@ pub(crate) fn forget_secret(name: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// The host-side secret store, absent file meaning empty store.
 pub(crate) fn read_secrets() -> wormhole_core::secrets::Store {
     let file = paths::secrets_file(&config_home());
     match std::fs::read_to_string(&file) {
@@ -91,10 +85,9 @@ fn write_secrets(store: &wormhole_core::secrets::Store) {
     replace_file_private(&paths::secrets_file(&config_home()), text).unwrap_or_else(|e| fail(&e));
 }
 
-/// Asks for every `ask` variable still without a value, once ever: the
-/// answer goes to the host-side store, so every later box — any role,
-/// any workspace — already has it. Off a terminal nothing can ask, so
-/// the start says what would fill the gap and moves on.
+/// Asks for every `ask` variable still without a value. `Some` is the
+/// store with the answers kept in it; `None` when nothing was answered.
+/// Off a terminal nothing can ask: the start names the fix and moves on.
 pub(crate) fn ask_secrets(
     declared: &BTreeMap<String, manifest::EnvVar>,
     baked: &boxenv::BakedEnv,
@@ -126,10 +119,9 @@ pub(crate) fn ask_secrets(
     Some(store)
 }
 
-/// One masked line read from the terminal itself, not stdin: `/dev/tty`
-/// is what makes this work under a pipe, and its absence is what makes
-/// "no terminal" true. `None` means nobody can answer; an empty answer
-/// means "not now" and is the caller's to interpret.
+/// Read masked from `/dev/tty`, not stdin, so it works under a pipe.
+/// `None`: no terminal, nobody can answer. An empty answer means "not
+/// now" and is the caller's to interpret.
 fn prompt_secret(name: &str) -> Option<String> {
     use std::io::{BufRead, BufReader, Write};
     let mut tty = std::fs::OpenOptions::new()

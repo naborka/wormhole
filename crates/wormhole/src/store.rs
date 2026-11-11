@@ -8,14 +8,11 @@ use crate::records::{alive, box_dir_pid, read_record, running_entry};
 use crate::{data_home, image, lock, roles, usage};
 use wormhole_core::{gc, home, manifest, paths, recipe, registry, run};
 
-/// Lists by default: removing a home or an image is something a person
-/// asks for, not something a listing does.
 pub(crate) fn gc_cmd(args: &[String]) -> ! {
     let sweep = run::parse_gc_args(args).unwrap_or_else(|e| usage(&e.to_string()));
     let data_home = data_home();
     let items = store_items(&data_home);
-    // Partitioned once, so what the report describes and what the loop
-    // removes are the same set rather than two answers that have to agree.
+    // One plan for both: what the report describes is what gets removed.
     let plan = gc::plan(&items, sweep);
     print!("{}", gc::report(&items, sweep, &plan));
     let refused = if sweep.delete {
@@ -26,28 +23,21 @@ pub(crate) fn gc_cmd(args: &[String]) -> ! {
     std::process::exit(i32::from(refused > 0));
 }
 
-/// Everything the data home holds, with what can be proven about each.
-///
-/// One walk, so `wormhole gc` and the store tab are looking at the same
-/// store rather than at two answers that have to agree.
 pub(crate) fn store_items(data_home: &Path) -> Vec<gc::Item> {
     let mut items = Vec::new();
-    // What the store is keeping something alive for, gathered as the walks
-    // go: the digests running boxes are using, and the recipes kept ones
-    // start from.
+    // Digests something still needs: the images running boxes use, and
+    // what the recipes of kept boxes name.
     let mut referenced = BTreeSet::new();
     let mut running = BTreeMap::new();
 
-    // A dead box's directory holds a whole root copy. Walked once and
-    // never reaped here: `ps` and the panel reap, and a reap in the middle
-    // of a scan renames the very tree this loop has just measured.
+    // Never reaped here: a reap in the middle of a scan renames the tree
+    // this loop has just measured. `ps` and the panel reap.
     for entry in read_dir(&paths::boxes_dir(data_home)) {
         let path = entry.path();
         let verdict = match box_dir_pid(&path) {
             Some(pid) if alive(pid) => {
-                // A running box was copied from its image, and under
-                // `rootfs = "readonly"` it *is* the image. Its entry says
-                // which, so nothing can delete a box's root in flight.
+                // Under `rootfs = "readonly"` a running box's root is the
+                // image itself, so its digest stays referenced.
                 if let Some(entry) = running_entry(&path) {
                     referenced.extend(image_digest(&entry));
                     running.insert(entry.key(), pid);
@@ -65,12 +55,9 @@ pub(crate) fn store_items(data_home: &Path) -> Vec<gc::Item> {
         });
     }
 
-    // A kept home outlives the workspaces it ran in. What proves it dead is
-    // that nothing can start it again, which its record and its recipe say
-    // together. Images, bases and artifacts are each named by a digest,
-    // and a recipe names every digest the store keeps on its behalf — so
-    // the same reads turn "nothing records this" into a proof below. The
-    // homes are walked once, each distinct recipe read once.
+    // A home is dead when nothing can start it again, which its record and
+    // its recipe say together. A recipe names every digest the store keeps
+    // for it, so the same reads decide what is unreferenced below.
     let mut keys = BTreeSet::new();
     let mut recipes = BTreeMap::new();
     let mut complete = true;
@@ -87,8 +74,8 @@ pub(crate) fn store_items(data_home: &Path) -> Vec<gc::Item> {
         let guard = Some(paths::lock_file(data_home, &key));
         let process = running.get(&key).copied();
         keys.insert(key);
-        // A home that could not be read is a recipe that could not be
-        // asked, so it counts against completeness like an unreadable one.
+        // An unreadable record is a recipe nobody could ask: the evidence
+        // is incomplete.
         let Some(record) = record else {
             complete = false;
             items.push(gc::Item {
@@ -108,9 +95,7 @@ pub(crate) fn store_items(data_home: &Path) -> Vec<gc::Item> {
             recipe: gc::recipe(&record, read, Path::is_dir),
         }));
         // A dead box keeps nothing alive. Any other whose recipe could not
-        // be read may be the very one that references an image, so the
-        // answer says so rather than proving something on a gap in the
-        // evidence.
+        // be read may reference an image: the evidence is incomplete.
         match read {
             _ if matches!(verdict, gc::Verdict::Dead(_)) => {}
             Some(manifest) => referenced.extend(recipe::referenced_digests(&manifest.image)),
@@ -124,9 +109,8 @@ pub(crate) fn store_items(data_home: &Path) -> Vec<gc::Item> {
         });
     }
 
-    // A lock and a record each belong to a home, and the file's stem is
-    // exactly the key that home is named by, so the keys just gathered
-    // answer this without a stat each.
+    // A lock's or a record's file stem is the key of the home it belongs
+    // to.
     type Judge = fn(&str, &BTreeSet<String>) -> gc::Verdict;
     let beside_homes: [(PathBuf, Judge); 2] = [
         (paths::locks_dir(data_home), gc::lock_verdict),
@@ -158,8 +142,8 @@ pub(crate) fn store_items(data_home: &Path) -> Vec<gc::Item> {
                 .file_name()
                 .and_then(|name| name.to_str())
                 .unwrap_or_default();
-            // A tree still being assembled is its builder's, not a digest
-            // nobody references.
+            // A tree still being assembled is its builder's, never
+            // unreferenced.
             let (verdict, guard) = match name.strip_suffix(paths::PARTIAL) {
                 Some(digest) => {
                     let claim = paths::build_lock(data_home, digest);
@@ -176,8 +160,8 @@ pub(crate) fn store_items(data_home: &Path) -> Vec<gc::Item> {
         }
     }
 
-    // A box keeps its role by name or by the ref it was typed as, so a
-    // commit is wanted for as long as either still points at it.
+    // A box records its role by installed name or by the ref typed, so a
+    // commit is needed while either points at it.
     let (mut pinned, pins_read) = roles::pinned_commits();
     pinned.extend(typed_commits(data_home, &keys));
     for entry in read_dir(&paths::checkouts_dir(data_home)) {
@@ -207,16 +191,12 @@ pub(crate) fn store_items(data_home: &Path) -> Vec<gc::Item> {
         });
     }
 
-    // Biggest first: what is worth deciding about is what is worth seeing.
     items.sort_by_key(|item| std::cmp::Reverse(item.bytes));
     items
 }
 
-/// Removes what a plan has taken, and counts what would not go.
-///
-/// The loud form when a person asked at a command line: space that did
-/// not come back must never be reported as though it had. The panel says
-/// the same thing on its own screen, so it asks for the quiet one.
+/// Returns how many items would not go. Quiet for the panel, which owns
+/// its screen and reports there.
 fn give_back(plan: &gc::Plan<'_>, loud: bool) -> usize {
     let mut refused = 0usize;
     for item in &plan.take {
@@ -243,7 +223,6 @@ fn give_back(plan: &gc::Plan<'_>, loud: bool) -> usize {
     refused
 }
 
-/// `x` on the store tab: give back everything this sweep has proven.
 pub(crate) fn sweep_store(data_home: &Path, unreferenced: bool) -> Result<(), String> {
     let sweep = gc::Sweep {
         delete: true,
@@ -278,18 +257,11 @@ fn image_digest(entry: &registry::Entry) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// A kept box's recipe: its workspace's own manifest, or the role it was
-/// made from. `None` when it cannot be read — a role removed, a manifest
-/// since made invalid.
+/// `None` when the recipe cannot be read: a role removed, a manifest since
+/// made invalid. Each distinct recipe is read once.
 ///
-/// Boxes commonly share a role, so each distinct recipe is read once: a
-/// role reads the same wherever its boxes ran, and a workspace's own file
-/// is that workspace's.
-///
-/// Never the launch resolver: that one may fetch a pinned commit and stop
-/// for a confirm, and a listing that reaches the network or seizes the
-/// terminal is not a listing. Reading is all this needs, so reading is all
-/// it is allowed.
+/// Never the launch resolver: it may fetch a pinned commit and stop to
+/// ask, and a listing must not reach the network or take the terminal.
 fn read_recipe<'a>(
     record: &home::Record,
     read: &'a mut BTreeMap<(Option<String>, Option<PathBuf>), Option<manifest::Manifest>>,
@@ -305,16 +277,13 @@ fn read_recipe<'a>(
         .as_ref()
 }
 
-/// A directory's entries, or none when it is not there yet. Every gc scan
-/// wants the same "absent is empty" reading.
+/// An absent or unreadable directory reads as empty.
 fn read_dir(dir: &Path) -> Vec<std::fs::DirEntry> {
     std::fs::read_dir(dir).map_or_else(|_| Vec::new(), |read| read.flatten().collect())
 }
 
-/// How much disk a tree holds. Apparent size, not blocks: a reflinked copy
-/// shares its blocks with the image, so counting blocks would report a box
-/// as free when deleting it really does give the space back once the image
-/// goes too.
+/// Apparent size, not blocks: a reflinked copy shares its blocks with the
+/// image, so counting blocks would report a box as free.
 fn tree_bytes(path: &Path) -> u64 {
     let Ok(meta) = std::fs::symlink_metadata(path) else {
         return 0;
