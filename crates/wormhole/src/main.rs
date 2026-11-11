@@ -17,6 +17,8 @@ mod store;
 mod terminfo;
 
 use std::collections::BTreeMap;
+use std::io::Write as _;
+use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 
 use crate::lifecycle::{
@@ -34,8 +36,7 @@ const MANIFEST: &str = "wormhole.toml";
 /// command.
 const TOOL_FAILED: i32 = 125;
 
-/// The instructions every box hands its agent, whatever the role. Baked
-/// into the binary so every workspace gets them without carrying a copy.
+/// The instructions every box hands its agent, whatever the role.
 const DEFAULT_INSTRUCTIONS: &str = include_str!("../../../AGENT.md");
 
 type Command = fn(&[String]) -> !;
@@ -95,29 +96,21 @@ fn doctor_cmd(_: &[String]) -> ! {
     std::process::exit(verdict.status.exit_code());
 }
 
-/// What the workspace's own manifest is called on any screen that says
-/// which recipe it picked. One text, so `init`, the panel and a launch
-/// cannot drift by a word — the tests assert on it.
+/// What the workspace's own manifest is called on every screen.
 pub const WORKSPACE_LABEL: &str = "wormhole.toml (this workspace)";
 
-/// The starter recipe, kept as one file so the binary that writes it and
-/// the handbook that prints it can never disagree about what a new
-/// workspace gets.
+/// What `init` writes. The handbook prints the same file.
 const STARTER: &str = include_str!("../../../templates/wormhole.toml");
 
-/// Replaces a file in one step: write beside it, then `rename(2)` over it.
-/// The one body behind every file another process reads while we write it
-/// — a registry entry, a compiled terminal description.
-/// The partial is named by the writing process, so two writers never share
-/// one.
+/// Replaces a file in one step, for a file another process reads while
+/// it is written: a partial beside it, named by the writing process, then
+/// `rename(2)` over it.
 pub(crate) fn replace_file(file: &Path, content: impl AsRef<[u8]>) -> Result<(), String> {
     replace(file, content.as_ref(), None)
 }
 
-/// The same, for a file only its owner may read. A credential must never
-/// sit world-readable, not even for the instant between writing it and
-/// fixing its mode — so the mode is set on the partial, before the rename
-/// that publishes it.
+/// The same, for a file only its owner may read. The partial is made
+/// with that mode: a credential is never wider, not even for an instant.
 pub(crate) fn replace_file_private(file: &Path, content: impl AsRef<[u8]>) -> Result<(), String> {
     replace(file, content.as_ref(), Some(0o600))
 }
@@ -128,20 +121,21 @@ fn replace(file: &Path, content: &[u8], mode: Option<u32>) -> Result<(), String>
             .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
     }
     let partial = file.with_extension(format!("{}.partial", std::process::id()));
-    std::fs::write(&partial, content)
+    let _ = std::fs::remove_file(&partial);
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(mode.unwrap_or(0o644))
+        .open(&partial)
+        .and_then(|mut made| made.write_all(content))
         .map_err(|e| format!("cannot write {}: {e}", partial.display()))?;
-    if let Some(mode) = mode {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&partial, std::fs::Permissions::from_mode(mode))
-            .map_err(|e| format!("cannot restrict {}: {e}", partial.display()))?;
-    }
     std::fs::rename(&partial, file).map_err(|e| {
         let _ = std::fs::remove_file(&partial);
         format!("cannot move into {}: {e}", file.display())
     })
 }
-/// Now as unix seconds; a clock before 1970 reads as zero rather than a
-/// panic.
+
+/// A clock before 1970 reads as zero.
 pub(crate) fn now_unix() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -479,8 +473,7 @@ fn new_box_from_panel(data_home: &Path) {
     }
 }
 
-/// The workspace a command was typed in. A box belongs to one tree, and
-/// this is what says which tree the person asking is standing in.
+/// The workspace a command was typed in.
 fn here() -> PathBuf {
     std::env::current_dir()
         .unwrap_or_else(|e| fail(&format!("cannot read the working directory: {e}")))
@@ -502,8 +495,7 @@ fn xdg_dir(var: &str, home_suffix: &str) -> PathBuf {
     let wanted = std::env::var_os(var).map(PathBuf::from);
     match std::env::var_os("HOME") {
         Some(home) => paths::xdg_dir(wanted.as_deref(), Path::new(&home), home_suffix),
-        // Nothing to fall back to, so the variable must carry the whole
-        // answer itself.
+        // Nothing to fall back to: the variable must be the whole answer.
         None => wanted
             .filter(|path| path.is_absolute())
             .unwrap_or_else(|| fail(&format!("neither {var} nor HOME names an absolute path"))),
@@ -516,9 +508,7 @@ fn fail(error: &str) -> ! {
 }
 
 fn usage(error: &str) -> ! {
-    // The parsers already answer with a usage line for the exact command,
-    // which beats a general one. Anything else is a sentence, and gets the
-    // tool's name in front of it and the general shape under it.
+    // A parser's own usage line for the exact command beats the general one.
     if error.starts_with("usage:") {
         eprintln!("{error}");
     } else {
