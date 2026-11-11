@@ -25,7 +25,7 @@ use crate::lifecycle::{
     Claimed, find_targets, remove_cmd, rename_cmd, reset_cmd, stop_box, stop_cmd,
 };
 use crate::records::{kept_boxes, live_boxes, report_problems};
-use crate::secrets::{forget_secret, keep_secret, read_secrets, secret_cmd};
+use crate::secrets::{forget_secret, keep_secret, secret_cmd, try_read_secrets};
 use crate::start::init_cmd;
 use crate::store::{gc_cmd, store_items, sweep_store};
 use wormhole_core::{doctor, gc, help, home, paths, product, recipe, tui};
@@ -242,9 +242,13 @@ impl panel::Host for Machine {
                 };
                 tui::store_sheet(&store_items(&self.data_home), sweep)
             }
-            tui::Tab::Secrets => {
-                tui::secrets_sheet(&read_secrets().keys().cloned().collect::<Vec<_>>())
-            }
+            tui::Tab::Secrets => match try_read_secrets() {
+                Ok(store) => tui::secrets_sheet(&store.keys().cloned().collect::<Vec<_>>()),
+                Err(why) => tui::Sheet {
+                    empty: why,
+                    ..tui::Sheet::default()
+                },
+            },
             tui::Tab::Doctor => tui::doctor_sheet(&doctor::evaluate(probes::run_all())),
         }
     }

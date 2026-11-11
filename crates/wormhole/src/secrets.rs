@@ -56,33 +56,41 @@ pub(crate) fn keep_secret(name: &str, value: &str) -> Result<(), String> {
     if value.is_empty() {
         return Err("an empty value would keep nothing; give one".to_owned());
     }
-    let mut store = read_secrets();
+    let mut store = try_read_secrets()?;
     store.insert(name.to_owned(), value.to_owned());
-    write_secrets(&store);
-    Ok(())
+    try_write_secrets(&store)
 }
 
 pub(crate) fn forget_secret(name: &str) -> Result<(), String> {
-    let mut store = read_secrets();
+    let mut store = try_read_secrets()?;
     if store.remove(name).is_none() {
         return Err(format!("no secret {name} is kept"));
     }
-    write_secrets(&store);
-    Ok(())
+    try_write_secrets(&store)
 }
 
 pub(crate) fn read_secrets() -> wormhole_core::secrets::Store {
+    try_read_secrets().unwrap_or_else(|e| fail(&e))
+}
+
+/// The store, for a caller that has somewhere better than the exit to
+/// say why it cannot be read: the panel.
+pub(crate) fn try_read_secrets() -> Result<wormhole_core::secrets::Store, String> {
     let file = paths::secrets_file(&config_home());
     match std::fs::read_to_string(&file) {
-        Ok(text) => wormhole_core::secrets::parse(&text).unwrap_or_else(|e| fail(&e)),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Default::default(),
-        Err(e) => fail(&format!("cannot read {}: {e}", file.display())),
+        Ok(text) => wormhole_core::secrets::parse(&text),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Default::default()),
+        Err(e) => Err(format!("cannot read {}: {e}", file.display())),
     }
 }
 
 fn write_secrets(store: &wormhole_core::secrets::Store) {
-    let text = wormhole_core::secrets::to_toml(store).unwrap_or_else(|e| fail(&e));
-    replace_file_private(&paths::secrets_file(&config_home()), text).unwrap_or_else(|e| fail(&e));
+    try_write_secrets(store).unwrap_or_else(|e| fail(&e));
+}
+
+fn try_write_secrets(store: &wormhole_core::secrets::Store) -> Result<(), String> {
+    let text = wormhole_core::secrets::to_toml(store)?;
+    replace_file_private(&paths::secrets_file(&config_home()), text)
 }
 
 /// Asks for every `ask` variable still without a value. `Some` is the

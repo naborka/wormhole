@@ -482,6 +482,66 @@ fn the_tab_bar_and_the_empty_text_are_cut_to_a_narrow_terminal() {
     );
 }
 
+/// A config home whose secret store holds `text`.
+fn a_secret_store(config: &Path, text: &str) -> std::path::PathBuf {
+    let dir = config.join("wormhole");
+    std::fs::create_dir_all(&dir).expect("config home");
+    std::fs::write(dir.join("secrets.toml"), text).expect("secret store");
+    dir
+}
+
+/// The last screen of the panel run on `config` with `keys` pressed on it.
+fn secrets_panel(temp: &Path, config: &Path, keys: &[u8]) -> Vec<String> {
+    let mut command = common::binary();
+    command
+        .env("XDG_DATA_HOME", temp.join("data"))
+        .env("XDG_CONFIG_HOME", config);
+    let drawn = screens(&on_a_terminal(command, "quit", keys));
+    drawn.last().expect("the panel").clone()
+}
+
+#[test]
+fn a_secret_store_that_cannot_be_read_is_said_on_the_panel() {
+    let temp = tempfile::tempdir().expect("temp dir");
+    let config = temp.path().join("config");
+    a_secret_store(&config, "NAME = 5\n");
+
+    // Three tabs to the secrets, `s` with a name and a value, then leave.
+    let panel = secrets_panel(temp.path(), &config, b"\t\t\tsNAME\rvalue\rq");
+
+    let said: Vec<&String> = panel
+        .iter()
+        .filter(|line| line.starts_with("the secret store is not valid"))
+        .collect();
+    assert_eq!(said.len(), 2, "the tab and the answer to `s`: {panel:#?}");
+}
+
+#[test]
+fn a_secret_that_cannot_be_forgotten_is_said_on_the_panel() {
+    use std::os::unix::fs::PermissionsExt as _;
+    if nix::unistd::geteuid().is_root() {
+        // Root writes where the mode says nobody may.
+        return;
+    }
+    let temp = tempfile::tempdir().expect("temp dir");
+    let config = temp.path().join("config");
+    let dir = a_secret_store(&config, "GITHUB_TOKEN = \"t\"\n");
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).expect("read-only");
+
+    // Three tabs to the secrets, `x` and its `y`, then leave.
+    let panel = secrets_panel(temp.path(), &config, b"\t\t\txyq");
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).expect("writable");
+
+    assert!(
+        panel.iter().any(|line| line.starts_with("cannot write")),
+        "{panel:#?}"
+    );
+    assert!(
+        panel.iter().any(|line| line.contains("GITHUB_TOKEN")),
+        "{panel:#?}"
+    );
+}
+
 /// The last screen the panel drew for `data` on a terminal resized to
 /// `size`, once `keys` were pressed on it. The key before the one that
 /// leaves is what makes that screen one drawn at the new size: the keys
