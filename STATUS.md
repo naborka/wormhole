@@ -60,8 +60,9 @@ cargo test -p wormhole --features kernel-tests   # real boxes
 ```
 
 The kernel tests start real boxes, so they need unprivileged user
-namespaces. A default container has none: there they do not run. They also
-run in a qemu VM whose kernel has user namespaces; no KVM is needed.
+namespaces. A default container has none, and neither has a wormhole box.
+There, `tools/kernel-tests-in-vm.sh` runs them in a qemu VM: no root, no
+KVM, Alpine only, about a minute once its 140 MB cache is filled.
 
 CI (`.github/workflows/test.yml`) runs `cargo fmt --check`, `cargo clippy`
 with the kernel tests compiled, and `cargo test --workspace`.
