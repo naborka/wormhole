@@ -35,12 +35,14 @@ use nix::unistd::{ForkResult, Pid, execve, fork};
 use wormhole_core::ca;
 use wormhole_core::launch;
 use wormhole_core::limits;
+use wormhole_core::manifest::Network;
 use wormhole_core::mount_plan::{self, BOX_HOSTNAME, MountOp, Root, User, home_in_box};
 use wormhole_core::registry;
 use wormhole_core::run::{RootMode, WaitOutcome, exit_code};
 use wormhole_core::spec::{self, BoxSpec, RunsAs, Start};
 
 use crate::confined::{Confined, procfd};
+use crate::network;
 
 const SPEC: &str = "spec.json";
 const ROOT: &str = "root";
@@ -73,12 +75,13 @@ pub fn plan(start: &Start) -> Result<BoxSpec, String> {
         root,
         &user,
         &grants,
-        &resolver(start.dns)?,
+        &resolver(start.dns, start.network)?,
     )
     .map_err(|e| format!("mount plan refused: {e}"))?;
     Ok(BoxSpec {
         ops,
         runs_as: RunsAs::You,
+        network: start.network,
         env: spec::box_env(start.env.clone(), &home),
         cwd: start.workspace.clone(),
         command: start.command.clone(),
@@ -111,6 +114,7 @@ pub fn build(
     image: &Path,
     script: &str,
     dns: Option<IpAddr>,
+    network: Network,
     artifacts: &[(String, String)],
     ca: Option<String>,
 ) -> Result<(), String> {
@@ -129,8 +133,9 @@ pub fn build(
         );
     }
     let spec = BoxSpec {
-        ops: mount_plan::build_ops(image, &resolver(dns)?, &bound),
+        ops: mount_plan::build_ops(image, &resolver(dns, network)?, &bound),
         runs_as: RunsAs::Root,
+        network,
         env: spec::box_env(env, Path::new("/root")),
         cwd: PathBuf::from("/"),
         command: vec!["/bin/sh".to_owned(), "-c".to_owned(), script.to_owned()],
@@ -157,6 +162,9 @@ const SCOPE_MAKER: &str = "systemd-run";
 /// With `limits`, `systemd-run --scope` enters the scope before it
 /// becomes `__boxed`, so the box is never outside its limits.
 fn boxed(spec: &BoxSpec, limits: &[String]) -> Result<(Command, tempfile::TempDir), String> {
+    if spec.network == Network::Own && !network::pasta_installed() {
+        return Err(wormhole_core::doctor::outcome::NO_PASTA.to_owned());
+    }
     let exe = std::env::current_exe().map_err(|e| format!("cannot find own binary: {e}"))?;
     let dir = tempfile::tempdir().map_err(|e| format!("cannot create the box's directory: {e}"))?;
     let text = spec::to_json(spec)?;
@@ -193,11 +201,12 @@ pub(crate) fn attach(
     let env = spec::box_env(env, &home_in_box(&user));
     // One join through the pidfd: every namespace of that process, the
     // user namespace first, or none.
-    let all = CloneFlags::CLONE_NEWUSER
+    let mut all = CloneFlags::CLONE_NEWUSER
         | CloneFlags::CLONE_NEWUTS
         | CloneFlags::CLONE_NEWIPC
         | CloneFlags::CLONE_NEWPID
         | CloneFlags::CLONE_NEWNS;
+    all.set(CloneFlags::CLONE_NEWNET, init.own_network());
     if let Err(e) = nix::sched::setns(init, all) {
         fail(&format!("cannot join the box: {e}; is it gone?"));
     }
@@ -296,7 +305,17 @@ pub fn boxed_child(args: &[String]) -> ! {
         Ok(spec) => spec,
         Err(e) => fail(&e),
     };
-    if let Err(e) = enter_namespaces(spec.runs_as) {
+    let own_network = spec.network == Network::Own;
+    let helper = own_network
+        .then(network::Helper::start)
+        .transpose()
+        .unwrap_or_else(|e| fail(&e));
+    if let Err(e) = enter_namespaces(spec.runs_as, own_network) {
+        fail(&e);
+    }
+    if let Some(helper) = helper
+        && let Err(e) = helper.connect()
+    {
         fail(&e);
     }
     // SAFETY: `wormhole` is single-threaded, so the child inherits no
@@ -542,23 +561,24 @@ fn wait_outcome(status: std::process::ExitStatus) -> WaitOutcome {
     }
 }
 
-fn enter_namespaces(runs_as: RunsAs) -> Result<(), String> {
+fn enter_namespaces(runs_as: RunsAs, own_network: bool) -> Result<(), String> {
     let uid = nix::unistd::getuid().as_raw();
     let gid = nix::unistd::getgid().as_raw();
-    let flags = CloneFlags::CLONE_NEWUSER
+    let mut flags = CloneFlags::CLONE_NEWUSER
         | CloneFlags::CLONE_NEWUTS
         | CloneFlags::CLONE_NEWIPC
         | CloneFlags::CLONE_NEWPID;
+    flags.set(CloneFlags::CLONE_NEWNET, own_network);
     unshare(flags)
-        .map_err(|e| format!("unshare(user, uts, ipc, pid) failed: {e}; run `wormhole doctor`"))?;
+        .map_err(|e| format!("cannot make the box's namespaces: {e}; run `wormhole doctor`"))?;
     write("/proc/self/setgroups", "deny")?;
     write("/proc/self/uid_map", &runs_as.id_map(uid))?;
     write("/proc/self/gid_map", &runs_as.id_map(gid))?;
     nix::unistd::sethostname(BOX_HOSTNAME).map_err(|e| format!("cannot set hostname: {e}"))
 }
 
-fn resolver(dns: Option<std::net::IpAddr>) -> Result<mount_plan::Resolver, String> {
-    match dns {
+fn resolver(dns: Option<IpAddr>, network: Network) -> Result<mount_plan::Resolver, String> {
+    match mount_plan::named_resolver(dns, network) {
         Some(dns) => Ok(mount_plan::Resolver::Named(dns)),
         None => fs::canonicalize("/etc/resolv.conf")
             .map(mount_plan::Resolver::Host)

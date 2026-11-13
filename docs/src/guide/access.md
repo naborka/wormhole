@@ -6,8 +6,7 @@ line, and the one thing a list of mounts cannot show.
 
 ## Inside the box
 
-A box is user, mount, UTS, IPC and PID namespaces. There is no network
-namespace, so the network is the one thing not denied by default.
+A box is user, mount, UTS, IPC, PID and network namespaces.
 
 - **Root filesystem:** a throwaway copy of the image, deleted on exit.
   With `rootfs = "readonly"` it is the image itself, read-only.
@@ -66,19 +65,24 @@ Five more things always hold:
 
 ## What it can connect to
 
-Anything your machine can. wormhole filters no connection. What it
-controls is what of your machine the box can read and write, and which
-login it uses.
+The internet, through pasta, and nothing of your machine. The box's
+`127.0.0.1` is its own, routes to your machine's addresses (LAN, Docker,
+VPN) and to cloud metadata are refused, and no port of the box opens on
+your machine. Nothing else is filtered: the rest of your LAN and VPN
+stays in reach.
 
-UNIX sockets in the abstract namespace, like an X11 display or a D-Bus
-bus, belong to the network namespace, so only Landlock keeps the box
-from them. It needs Linux 6.12; `wormhole doctor` says whether yours
-has it.
+`[access] network = "host"` puts the box on your machine's network:
+every service it runs is in reach, `127.0.0.1` included. Abstract UNIX
+sockets, like an X11 display or a D-Bus bus, belong to a network, so
+there only Landlock keeps the box from them. It needs Linux 6.12;
+`wormhole doctor` says whether yours has it.
 
-A service with no check at all is a way out of every box. Keep two off
-a machine that runs boxes: moshi-hook's gateway on `127.0.0.1:24543`,
-which obeys anyone and can type into any tmux pane, and Tailscale SSH,
-which lets any process on a tailnet device log in without a key.
+A service with no check at all is a way out of a box that reaches it.
+Keep two off a machine that runs boxes: moshi-hook's gateway on
+`127.0.0.1:24543`, which obeys anyone and can type into any tmux pane
+(a box with `network = "host"` reaches it), and Tailscale SSH, which
+lets any process on a tailnet device log in without a key (every box
+reaches the other devices).
 [From your phone](remote.md) works without either.
 
 The last line of every start lists what the box got beyond the

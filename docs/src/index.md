@@ -10,7 +10,8 @@ Inside the box the agent gets:
 - a fresh copy of the image, deleted on exit
 - its own kept `$HOME`, so logins and history survive
 - only the host paths and environment variables `wormhole.toml` names
-- your network, and the login you pick
+- a network of its own: the internet, not your machine
+- the login you pick
 
 No daemon, no root, no Docker. One Rust binary on Linux namespaces.
 

@@ -3,11 +3,12 @@
 //! every decision already made: it only performs.
 
 use std::collections::BTreeMap;
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::manifest::Network;
 use crate::mount_plan::{BOX_HOSTNAME, MountOp, box_path};
 use crate::run::RootMode;
 
@@ -24,6 +25,7 @@ pub struct Start {
     pub grants: Vec<String>,
     /// Host paths bound read-write.
     pub writable: Vec<String>,
+    pub network: Network,
     /// `(host file, path relative to the box home)`, bound read-write.
     pub shared_credentials: Vec<(String, String)>,
     /// A host CA bundle bound over the box's own.
@@ -75,6 +77,7 @@ impl RunsAs {
 pub struct BoxSpec {
     pub ops: Vec<MountOp>,
     pub runs_as: RunsAs,
+    pub network: Network,
     /// The command's whole environment.
     pub env: BTreeMap<String, String>,
     pub cwd: PathBuf,
@@ -106,11 +109,49 @@ pub fn from_json(text: &str) -> Result<BoxSpec, String> {
     serde_json::from_str(text).map_err(|e| format!("cannot read the box spec: {e}"))
 }
 
+/// Cloud metadata, which hands out the machine's own credentials.
+const METADATA: [IpAddr; 2] = [
+    IpAddr::V4(Ipv4Addr::new(169, 254, 169, 254)),
+    IpAddr::V6(Ipv6Addr::new(0xfd00, 0xec2, 0, 0, 0, 0, 0, 0x254)),
+];
+
+/// Where a box with its own network gets no route: every address of this
+/// machine, so none of its services, and cloud metadata. Loopback is the
+/// box's own.
+pub fn refused_destinations(host: &[IpAddr]) -> Vec<IpAddr> {
+    host.iter()
+        .copied()
+        .filter(|address| !address.is_loopback())
+        .chain(METADATA)
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use std::ffi::OsString;
 
     use super::*;
+
+    #[test]
+    fn its_own_network_refuses_the_host_and_cloud_metadata_but_not_loopback() {
+        let address = |text: &str| -> IpAddr { text.parse().expect("an address") };
+        let host = ["127.0.0.1", "192.168.1.5", "172.17.0.1", "::1", "fd7a::1"].map(address);
+
+        let refused = refused_destinations(&host);
+
+        for out in [
+            "192.168.1.5",
+            "172.17.0.1",
+            "fd7a::1",
+            "169.254.169.254",
+            "fd00:ec2::254",
+        ] {
+            assert!(refused.contains(&address(out)), "{out}");
+        }
+        for kept in ["127.0.0.1", "::1"] {
+            assert!(!refused.contains(&address(kept)), "{kept}");
+        }
+    }
 
     fn env(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
         pairs
@@ -140,6 +181,7 @@ mod tests {
                 },
             ],
             runs_as: RunsAs::You,
+            network: Network::Own,
             env: env(&[("TERM", "xterm"), ("QUOTED", "a \"b\" c\n")]),
             cwd: PathBuf::from("/home/me/proj"),
             command: vec!["sh".to_owned(), "-c".to_owned(), "echo \"hi\"".to_owned()],

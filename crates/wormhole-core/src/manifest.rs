@@ -151,6 +151,20 @@ pub struct Access {
     /// here, so a role stays host-independent. Reaches the build box too.
     #[serde(default)]
     pub host_ca: bool,
+    #[serde(default)]
+    pub network: Network,
+}
+
+/// What the box reaches over the network.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Network {
+    /// One of its own, through pasta: the internet, and nothing of this
+    /// machine, its 127.0.0.1 included.
+    #[default]
+    Own,
+    /// This machine's, with every service it runs.
+    Host,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
@@ -504,7 +518,17 @@ mod tests {
         assert_eq!(manifest.access.dns, None);
         assert_eq!(manifest.access.credentials, Credentials::None);
         assert!(!manifest.access.host_ca);
+        assert_eq!(manifest.access.network, Network::Own);
         assert!(manifest.env.is_empty());
+    }
+
+    #[test]
+    fn a_box_gets_its_own_network_unless_the_manifest_says_host() {
+        assert_eq!(
+            full("[access]\nnetwork = \"host\"\n").access.network,
+            Network::Host
+        );
+        assert!(parse(&text("[access]\nnetwork = \"lan\"\n")).is_err());
     }
 
     #[test]

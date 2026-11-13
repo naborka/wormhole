@@ -2076,6 +2076,14 @@ pub fn preview(manifest: &Manifest, source: &str, image_ready: bool) -> String {
     if access.writable.iter().all(|path| path != git) {
         text.push_str("  .git: read-only\n");
     }
+    text.push_str(match access.network {
+        crate::manifest::Network::Own => {
+            "  network: its own: the internet, nothing of this machine\n"
+        }
+        crate::manifest::Network::Host => {
+            "  network: this machine's, every service on it in reach\n"
+        }
+    });
     if access.grants.is_empty() && access.writable.is_empty() {
         text.push_str("  grants: none\n");
     }
@@ -2377,6 +2385,7 @@ mod tests {
             "claude-fable-5",
             "workspace (read-write)",
             ".git: read-only",
+            "network: its own: the internet, nothing of this machine",
             "~/some/path (read-only)",
             "~/scratch (read-write)",
             "host CA bundle: trusted",

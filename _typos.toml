@@ -4,6 +4,8 @@
 ratatui = "ratatui"
 # `[Ll]ocation` in a sed pattern tokenizes as this.
 ocation = "ocation"
+# The package pasta ships in.
+passt = "passt"
 
 [default.extend-identifiers]
 # Seccomp prose: rules ORed.

@@ -15,7 +15,9 @@ qemu=$cache/qemu
 kernel=$cache/kernel
 rootfs=$cache/rootfs
 
-if [ ! -e "$cache/ready" ]; then
+# Bumped whenever the VM needs something new, so a cache made before it is fetched again.
+version=2
+if [ "$(cat "$cache/ready" 2>/dev/null)" != "$version" ]; then
   rm -rf "$cache"
   mkdir -p "$cache/apk-qemu" "$cache/apk-rootfs" "$qemu" "$kernel" "$rootfs"
   # A mirror that stalls must end the run, not hang it.
@@ -25,7 +27,7 @@ if [ ! -e "$cache/ready" ]; then
   }
   fetch -R -o "$cache/apk-qemu" qemu-system-x86_64
   fetch -o "$cache/apk-qemu" linux-virt
-  fetch -R -o "$cache/apk-rootfs" alpine-base busybox coreutils curl tar musl-utils
+  fetch -R -o "$cache/apk-rootfs" alpine-base busybox coreutils curl tar musl-utils passt
   for package in "$cache"/apk-qemu/*.apk; do
     case $package in
       *linux-virt*) tar -xzf "$package" -C "$kernel" 2>/dev/null ;;
@@ -37,7 +39,7 @@ if [ ! -e "$cache/ready" ]; then
   done
   chmod -R u+r "$rootfs"
   rm -rf "$cache/apk-qemu" "$cache/apk-rootfs"
-  touch "$cache/ready"
+  echo "$version" >"$cache/ready"
 fi
 
 work=$(mktemp -d /var/tmp/wormhole-kernel-tests.XXXXXX)
@@ -69,6 +71,11 @@ cp "$tests" "$stage$tests"
 echo 'a:x:1000:1000::/home/a:/bin/sh' >>"$stage/etc/passwd"
 echo 'a:x:1000:' >>"$stage/etc/group"
 echo 'nameserver 10.0.2.3' >"$stage/etc/resolv.conf"
+# A box's own network is a tap that pasta makes, out through a network card.
+mkdir -p "$stage/mods"
+for module in drivers/net/tun net/core/failover drivers/net/net_failover drivers/net/virtio_net; do
+  gunzip -c "$kernel"/lib/modules/*/kernel/"$module".ko.gz >"$stage/mods/${module##*/}.ko"
+done
 
 # An initramfs cannot be pivoted out of, so the root moves to a tmpfs first.
 cat >"$stage/init" <<'INIT'
@@ -96,6 +103,14 @@ mount -t devpts devpts /dev/pts
 mount -t tmpfs -o mode=1777 tmpfs /dev/shm
 mount -t tmpfs -o mode=1777 tmpfs /tmp
 chmod 666 /dev/null /dev/zero /dev/full /dev/random /dev/urandom /dev/tty /dev/ptmx
+for module in tun failover net_failover virtio_net; do insmod /mods/\$module.ko; done
+mkdir -p /dev/net
+[ -e /dev/net/tun ] || mknod /dev/net/tun c 10 200
+chmod 666 /dev/net/tun
+ip link set lo up
+ip link set eth0 up
+ip addr add 10.0.2.15/24 dev eth0
+ip route add default via 10.0.2.2
 hostname vm
 su a -c 'cd $repo/crates/wormhole && HOME=/home/a PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin $tests $filter --test-threads=4' </dev/null
 echo "kernel-tests-exit \$?"
@@ -138,6 +153,7 @@ PY
 
 LD_LIBRARY_PATH=$qemu/usr/lib:$qemu/lib timeout 1800 "$qemu/usr/bin/qemu-system-x86_64" \
   -L "$qemu/usr/share/qemu" -machine q35 -cpu max -smp 4 -m 6G -nographic -no-reboot \
+  -nic user,model=virtio-net-pci \
   -kernel "$kernel/boot/vmlinuz-virt" -initrd "$work/initrd.gz" \
   -append "console=ttyS0 rdinit=/init quiet panic=-1" >"$work/vm.log" 2>&1 || true
 

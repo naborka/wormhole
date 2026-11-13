@@ -1,6 +1,6 @@
 # wormhole
 
-Runs AI coding agents with every permission on, inside a box. The agent is treated as hostile: it sees one folder, holds only the login you give it, and is on your network.
+Runs AI coding agents with every permission on, inside a box. The agent is treated as hostile: it sees one folder, holds only the login you give it, and reaches the internet, not your machine.
 
 ## Language
 
@@ -49,7 +49,7 @@ A name you give a box or a role. Local and changeable; one alias names one box. 
 _Avoid_: name (a manifest has one too), label, tag, handle
 
 **Boundary**:
-The namespaces a box runs behind: user, mount, UTS, IPC and PID. No network namespace.
+The namespaces a box runs behind: user, mount, UTS, IPC, PID and, unless `network = "host"`, network.
 _Avoid_: jail, isolation level
 
 ### Images

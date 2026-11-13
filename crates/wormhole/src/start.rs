@@ -104,7 +104,14 @@ fn ensure_image(manifest: &manifest::Manifest, data_home: &Path) -> PathBuf {
             .inspect(|bundle| {
                 println!("the build trusts host CA bundle {bundle}");
             });
-        if let Err(e) = boundary::build(&partial, &script, manifest.access.dns, &artifacts, ca) {
+        if let Err(e) = boundary::build(
+            &partial,
+            &script,
+            manifest.access.dns,
+            manifest.access.network,
+            &artifacts,
+            ca,
+        ) {
             image::discard(&partial);
             fail(&e);
         }
@@ -376,6 +383,7 @@ pub(crate) fn run_box(args: &[String]) -> ! {
         workspace,
         grants: expand_homes(&manifest.access.grants),
         writable: expand_homes(&manifest.access.writable),
+        network: manifest.access.network,
         shared_credentials,
         ca: seed::host_ca(&manifest)
             .unwrap_or_else(|e| fail(&e))

@@ -4,8 +4,10 @@
 use core::fmt;
 use std::collections::BTreeSet;
 use std::ffi::OsString;
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr};
 use std::path::{Component, Path, PathBuf};
+
+use crate::manifest::Network;
 
 pub const BOX_HOSTNAME: &str = "wormhole";
 
@@ -248,6 +250,20 @@ pub enum Resolver {
     Named(IpAddr),
     /// The host's `resolv.conf`, symlinks followed, bound read-only.
     Host(PathBuf),
+}
+
+/// Where a box with a network of its own sends names: pasta answers here
+/// and asks the host's resolver, a `127.0.0.53` included.
+pub const DNS_FORWARD: Ipv4Addr = Ipv4Addr::new(169, 254, 1, 1);
+
+/// The one nameserver the box's `resolv.conf` names. `None`: the host's
+/// own file, which only a box on the host's network can use.
+pub fn named_resolver(dns: Option<IpAddr>, network: Network) -> Option<IpAddr> {
+    match (dns, network) {
+        (Some(dns), _) => Some(dns),
+        (None, Network::Own) => Some(IpAddr::V4(DNS_FORWARD)),
+        (None, Network::Host) => None,
+    }
 }
 
 fn resolv_op(resolver: &Resolver) -> MountOp {
@@ -1166,6 +1182,18 @@ mod tests {
                 resolved: PathBuf::from("/etc"),
             })
         );
+    }
+
+    #[test]
+    fn a_box_with_its_own_network_asks_pasta_for_names_unless_it_names_a_resolver() {
+        let dns: IpAddr = "1.1.1.1".parse().expect("an address");
+        assert_eq!(named_resolver(Some(dns), Network::Own), Some(dns));
+        assert_eq!(
+            named_resolver(None, Network::Own),
+            Some(IpAddr::V4(DNS_FORWARD))
+        );
+        assert_eq!(named_resolver(Some(dns), Network::Host), Some(dns));
+        assert_eq!(named_resolver(None, Network::Host), None);
     }
 
     #[test]

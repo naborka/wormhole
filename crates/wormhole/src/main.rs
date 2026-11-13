@@ -4,6 +4,7 @@ mod confined;
 mod image;
 mod lifecycle;
 mod lock;
+mod network;
 mod panel;
 mod probes;
 mod ps;

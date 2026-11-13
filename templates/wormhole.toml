@@ -33,8 +33,10 @@ build = ["npm install -g @anthropic-ai/claude-code"]
 [agent]
 run = "claude"
 
-# The box is on the host's network. Everything else of yours is opt-in.
+# The box has a network of its own: the internet, nothing of this
+# machine. Everything of yours is opt-in.
 [access]
+# network = "host"  # this machine's network, every service on it in reach
 # Host paths the agent may read. A relative path is in the workspace.
 # grants = ["~/some/path"]
 # And may write. ".git" lets it commit, and a hook it writes there runs

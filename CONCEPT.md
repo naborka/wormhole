@@ -15,7 +15,8 @@ else of your machine is there.
 |---|---|---|
 | Stealing a login you did not hand over | it is not in the box | strong |
 | Stealing the login you did hand over | nothing | your choice |
-| Sending data out | nothing: the box is on your network | your choice |
+| Reaching services on your machine | its own network: your `127.0.0.1` and your machine's addresses are not routed | strong; `network = "host"` opts out |
+| Sending data out | nothing: the box reaches the internet | your choice |
 | Reading files outside the folder | they are not mounted | strong |
 | A hook or config your own git later runs | the workspace's `.git` is read-only | strong, unless the box commits |
 | A planted link that leads a start onto your files | the kernel opens the agent's paths inside their folder (`openat2`) | strong |
@@ -24,9 +25,8 @@ else of your machine is there.
 
 ## The boundary
 
-wormhole builds the box itself from user, mount, UTS, IPC and PID
-namespaces.
-No network namespace, no daemon, no root, no container runtime.
+wormhole builds the box itself from user, mount, UTS, IPC, PID and
+network namespaces. No daemon, no root, no container runtime.
 
 Before the agent runs:
 
@@ -109,9 +109,15 @@ dns: 1.1.1.1 · root: readonly · grants: 2
 
 ## Network and logins
 
-The box is on your network and talks to the model service itself. A box
-with no network needs a proxy in front of that service, and real agents
-broke on one. `CHANGELOG.md`, "Before 2026-09-08", has the story.
+The box has a network of its own. pasta gives it the internet,
+connection by connection, without reading or holding anything. Its
+`127.0.0.1` is its own, and routes to your machine's addresses and to
+cloud metadata are refused. `network = "host"` puts a box on your
+machine's network instead.
+
+The box talks to the model service itself. A box with no internet needs
+a proxy in front of that service, and real agents broke on one.
+`CHANGELOG.md`, "Before 2026-09-08", has the story.
 
 So the question is what the box logs in as. `[access] credentials` sets
 it, and `--credentials` overrides it for one start.
@@ -167,7 +173,9 @@ A box is a kept home with an id, plus the sandbox that runs from it.
 
 1. **Your working tree.** `rm -rf` hits your real repository. Git is
    your undo.
-2. **Data leaving.** No allow list, no proxy.
+2. **Data leaving, and the rest of your network.** No allow list, no
+   proxy. The box reaches the internet, your LAN and your VPN: all but
+   your machine.
 3. **The login you hand over.** The box acts as that account. Revoke it
    at the provider.
 4. **The host kernel.** A bug in an allowed call beats the box.

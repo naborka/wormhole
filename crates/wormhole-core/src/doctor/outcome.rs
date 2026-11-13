@@ -44,6 +44,19 @@ pub fn limits(made: Result<(), String>) -> Outcome {
 
 /// `copied`: whether `cp --reflink=always` worked where images are kept.
 /// `Err`: the probe could not run.
+/// Said by `doctor` and by a start that needs it.
+pub const NO_PASTA: &str = "pasta is not installed, and a box's own network runs through it: \
+                            install passt, or set [access] network = \"host\"";
+
+/// The default network runs through it, so its absence blocks.
+pub fn pasta(found: bool) -> Outcome {
+    if found {
+        Outcome::Pass
+    } else {
+        Outcome::Fail(NO_PASTA.to_owned())
+    }
+}
+
 /// A start that cannot scope fails the same way, so an error blocks.
 pub fn landlock(scoped: Result<bool, String>) -> Outcome {
     match scoped {
@@ -114,6 +127,18 @@ mod tests {
             landlock(Err("EPERM".to_owned())),
             Outcome::Fail(_)
         ));
+    }
+
+    #[test]
+    fn without_pasta_a_box_with_its_own_network_cannot_start() {
+        assert_eq!(pasta(true), Outcome::Pass);
+        let Outcome::Fail(why) = pasta(false) else {
+            panic!("a missing pasta must block");
+        };
+        assert!(
+            why.contains("passt") && why.contains("network = \"host\""),
+            "{why}"
+        );
     }
 
     #[test]

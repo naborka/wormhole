@@ -161,11 +161,12 @@ host_ca = false
 | `grants` | Host paths the box may read, at their real paths. `~` is your home; a relative path is in the workspace. Symlinks, `..` and a path holding the workspace are refused |
 | `writable` | The same, read-write. `".git"` lets the agent commit; the workspace's `.git` is read-only otherwise |
 | `credentials` | `"none"` (default), `"copy"` or `"share"`. See [credentials](credentials.md) |
-| `dns` | The resolver for the box and the build. Absent: your machine's `/etc/resolv.conf`, read-only |
+| `network` | `"own"` (default): the internet through pasta, nothing of your machine. `"host"`: your machine's network, every service on it in reach |
+| `dns` | The resolver for the box and the build. Absent: your machine's resolver, through pasta, or its `/etc/resolv.conf` with `network = "host"` |
 | `host_ca` | Adds your machine's CA bundle to what the box trusts, and points every TLS client at it. The build box too. See [TLS](access.md#tls-and-host_ca) |
 
-Nothing here filters connections: the box is on your network. `[access]`
-decides what of yours the box can read and which login it uses. With no
+Beyond `network`, nothing filters connections. `[access]` decides what
+of yours the box can read and which login it uses. With no
 `[access]` table it gets no login and nothing beyond the workspace.
 
 A machine with no `/etc/resolv.conf` and no `dns` line is refused, since

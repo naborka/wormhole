@@ -154,6 +154,9 @@ pub fn banner(start: &crate::spec::Start) -> Option<String> {
     if start.root == crate::run::RootMode::Readonly {
         parts.push("root: readonly".to_owned());
     }
+    if start.network == crate::manifest::Network::Host {
+        parts.push("network: host".to_owned());
+    }
     let grants = start.grants.len()
         + start.writable.len()
         + usize::from(start.ca.is_some())
@@ -308,6 +311,7 @@ mod tests {
             workspace: PathBuf::from("/home/n/proj"),
             grants: Vec::new(),
             writable: Vec::new(),
+            network: crate::manifest::Network::Own,
             shared_credentials: Vec::new(),
             ca: None,
             dns: None,
@@ -330,5 +334,7 @@ mod tests {
         assert_eq!(banner(&args).as_deref(), Some("grants: 3"));
         args.writable = vec!["/home/n/scratch".to_owned()];
         assert_eq!(banner(&args).as_deref(), Some("grants: 4"));
+        args.network = crate::manifest::Network::Host;
+        assert_eq!(banner(&args).as_deref(), Some("network: host · grants: 4"));
     }
 }

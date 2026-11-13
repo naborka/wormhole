@@ -36,6 +36,11 @@ Newest first, in plain words. Details are in the git history.
   orphans (185 of 191 processes in one box were dead ones) and `stop`
   could only kill it. A small init now runs the agent, reaps, and
   passes `stop`'s request on; `stop` kills after five seconds.
+- **The box has a network of its own.** It reached every service on
+  your machine: sshd and CUPS on `127.0.0.1`, dev servers, databases,
+  and whatever listened on your other addresses. pasta now gives it the
+  internet and nothing of your machine, and cloud metadata is refused
+  too. `network = "host"` opts out. Needs pasta (package `passt`).
 - **A planted link cannot trick a start** into writing or copying your
   files. Paths the agent owns are opened inside their folder.
 - **`role remove` takes only a name.** `role remove ..` deleted all of
@@ -60,7 +65,7 @@ Newest first, in plain words. Details are in the git history.
 - A mistyped command shows its usage. Refusals exit 1, mistakes exit 2.
 - A failed start leaves one box to resume, not a new home per retry.
 - `gc --unreferenced` also removes fetched role commits no role uses.
-- `doctor` runs six checks, each for something a box needs.
+- `doctor` runs seven checks, each for something a box needs.
 - Base archives from `docker export`, images with a linked
   `/etc/resolv.conf`, a path inside a granted folder, `package_sources`
   alone, and `share` then `copy` all work now.
@@ -70,7 +75,7 @@ Newest first, in plain words. Details are in the git history.
 
 ### Features
 
-- **Network and login.** The box is on your network. `credentials =
+- **Network and login.** The box has its own network. `credentials =
   "none"`, `"copy"` or `"share"` picks its login; `--credentials` picks
   for one start. `dns` sets the resolver.
 - **Four agents:** `claude`, `codex`, `grok`, `kilo`. A role can offer

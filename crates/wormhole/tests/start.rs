@@ -320,12 +320,33 @@ fn a_copy_keeps_the_login_the_box_already_has() {
 }
 
 #[test]
+fn a_box_of_its_own_network_on_a_host_without_pasta_says_how_to_fix_it() {
+    let sandbox = built("run = \"claude\"\n");
+    rebuilt_with(&sandbox, "[runtime]\nrootfs = \"readonly\"\n");
+
+    let refused = sandbox
+        .command(&["box", "--", "/bin/true"])
+        .env("PATH", sandbox.path().join("no-tools-here"))
+        .output()
+        .expect("wormhole binary should spawn");
+
+    assert!(!refused.status.success());
+    assert!(
+        stderr(&refused).contains(wormhole_core::doctor::outcome::NO_PASTA),
+        "{}",
+        stderr(&refused)
+    );
+}
+
+#[test]
 fn a_limit_on_a_host_with_nothing_to_make_a_scope_is_refused_by_name() {
     let sandbox = built("run = \"claude\"\n");
-    // Read-only, so the start copies no root and needs no tool on PATH.
+    // Read-only and on the host's network, so the start copies no root
+    // and needs no tool on PATH but the one this test is about.
     rebuilt_with(
         &sandbox,
-        "[runtime]\nrootfs = \"readonly\"\n[limits]\nmemory = \"64M\"\n",
+        "[access]\nnetwork = \"host\"\n[runtime]\nrootfs = \"readonly\"\n\
+         [limits]\nmemory = \"64M\"\n",
     );
 
     let refused = sandbox

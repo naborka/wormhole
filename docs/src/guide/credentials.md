@@ -1,7 +1,7 @@
 # Credentials
 
-The box is on your network and talks to the model service itself. The
-only question is what it logs in as. Set it in the manifest, or for one
+The box talks to the model service itself. The only question is what it
+logs in as. Set it in the manifest, or for one
 start:
 
 ```toml
@@ -23,7 +23,10 @@ wormhole box --credentials copy   # this start only; beats the manifest
 
 Nothing of yours is read. The agent's own login runs inside the box:
 Claude Code prints a URL, you finish in a browser and paste the code
-back. The login stays in that box's home. A second box is a second
+back. The box's network is its own, so a browser sent back to
+`localhost` ends on a connection error: paste the code the page shows
+at "Paste code here if prompted", or run `claude auth login` in the box.
+Codex: `codex login --device-auth`. The login stays in that box's home. A second box is a second
 login, because it is a second home.
 
 It is the default because the box then acts as an account you chose for

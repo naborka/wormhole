@@ -72,7 +72,7 @@ They are the safe ones:
 
 - **moshi-hook.** Its gateway on `127.0.0.1:24543` obeys whoever reaches
   it: it types into panes, reads and writes files, and opens
-  workspaces. Every box is on your network and can reach it. Moshi's
+  workspaces. A box with `network = "host"` can reach it. Moshi's
   terminal, picker and tabs work without it; leave its "Hooks: needs
   attention" as it is.
 - **Tailscale SSH.** `tailscale up --ssh` trusts every process on a

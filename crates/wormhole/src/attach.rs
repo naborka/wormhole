@@ -32,7 +32,10 @@ pub(crate) fn running_box(data_home: &Path, wanted: &str) -> registry::Entry {
 
 /// The box's PID 1, held by a pidfd: a signal or a join reaches that
 /// process or nothing, never one that took its pid after it ended.
-pub(crate) struct Init(OwnedFd);
+pub(crate) struct Init {
+    fd: OwnedFd,
+    pid: u32,
+}
 
 impl Init {
     /// `None` when it has ended. `id` is the pid of the `wormhole box`
@@ -53,7 +56,10 @@ impl Init {
         };
         // SAFETY: the kernel just returned it, and nothing else owns it.
         #[expect(unsafe_code, reason = "a raw descriptor becomes owned once")]
-        let init = Init(unsafe { OwnedFd::from_raw_fd(fd) });
+        let init = Init {
+            fd: unsafe { OwnedFd::from_raw_fd(fd) },
+            pid,
+        };
         // Held first, compared second: a pid reused before the hold has
         // another start time.
         let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
@@ -66,7 +72,7 @@ impl Init {
         let sent = unsafe {
             nix::libc::syscall(
                 nix::libc::SYS_pidfd_send_signal,
-                self.0.as_raw_fd(),
+                self.fd.as_raw_fd(),
                 signal as nix::libc::c_int,
                 std::ptr::null::<nix::libc::siginfo_t>(),
                 0,
@@ -84,15 +90,23 @@ impl Init {
     /// A pidfd reads as ready once its process has ended.
     pub(crate) fn ended_within(&self, timeout: std::time::Duration) -> bool {
         use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
-        let mut held = [PollFd::new(self.0.as_fd(), PollFlags::POLLIN)];
+        let mut held = [PollFd::new(self.fd.as_fd(), PollFlags::POLLIN)];
         let timeout = PollTimeout::try_from(timeout).unwrap_or(PollTimeout::MAX);
         matches!(poll(&mut held, timeout), Ok(ready) if ready > 0)
+    }
+
+    /// Whether the box has a network of its own: this machine's is not a
+    /// session's to join, and needs no joining.
+    pub(crate) fn own_network(&self) -> bool {
+        use std::os::unix::fs::MetadataExt as _;
+        let net = |of: &str| std::fs::metadata(format!("/proc/{of}/ns/net")).map(|n| n.ino());
+        net(&self.pid.to_string()).ok() != net("self").ok()
     }
 }
 
 impl AsFd for Init {
     fn as_fd(&self) -> BorrowedFd<'_> {
-        self.0.as_fd()
+        self.fd.as_fd()
     }
 }
 

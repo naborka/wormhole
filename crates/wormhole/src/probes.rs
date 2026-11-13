@@ -28,6 +28,7 @@ fn run(probe: Probe) -> Outcome {
         Probe::Limits => outcome::limits(limited_scope()),
         Probe::Reflink => outcome::reflink(reflink_copy()),
         Probe::Landlock => outcome::landlock(landlock_probe()),
+        Probe::Pasta => outcome::pasta(crate::network::pasta_installed()),
     }
 }
 

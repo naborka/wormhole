@@ -15,7 +15,7 @@ Then check your machine:
 wormhole doctor
 ```
 
-It runs six checks and says what works and what does not. Exit code 0
+It runs seven checks and says what works and what does not. Exit code 0
 means boxes will run.
 
 Then read the tool itself. It is one page:
@@ -31,6 +31,8 @@ wormhole help
   distros have them on.
 - `curl` and `tar`. Btrfs or XFS make image copies free; other
   filesystems work, only slower.
+- pasta (package `passt`), for a box's own network. Without it only
+  `network = "host"` boxes start.
 - A systemd user session, only if a manifest uses `[limits]`.
 
 ## Working on wormhole itself

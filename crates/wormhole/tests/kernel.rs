@@ -305,9 +305,18 @@ fn etc_holds_only_the_synthetic_files() {
 }
 
 #[test]
-fn without_dns_the_box_reads_the_hosts_resolver() {
+fn without_dns_the_box_asks_pasta_which_asks_the_hosts_resolver() {
+    assert_eq!(
+        RealBox::new("").out("cat /etc/resolv.conf"),
+        "nameserver 169.254.1.1"
+    );
+}
+
+#[test]
+fn without_dns_a_box_on_the_hosts_network_reads_its_resolver() {
     let host = std::fs::read_to_string("/etc/resolv.conf").expect("the host has a resolver");
-    assert_eq!(RealBox::new("").out("cat /etc/resolv.conf"), host.trim());
+    let real = RealBox::new("[access]\nnetwork = \"host\"\n");
+    assert_eq!(real.out("cat /etc/resolv.conf"), host.trim());
 }
 
 #[test]
@@ -470,6 +479,38 @@ fn the_box_cannot_reach_an_abstract_socket_outside_it() {
 
     // 7 is curl's "could not connect"; a connection would time out, 28.
     assert_eq!(told, "7");
+}
+
+/// What a box's curl says to a service on the host's loopback that never
+/// answers: 7 is "could not connect", 28 a connection that timed out.
+fn curl_to_the_hosts_loopback(access: &str) -> String {
+    let listening = std::net::TcpListener::bind("127.0.0.1:0").expect("listening");
+    let port = listening.local_addr().expect("an address").port();
+    let sandbox = Sandbox::new();
+    built_on(curl_tarball(), &sandbox, access);
+
+    RealBox { sandbox }.out(&format!("curl -s -m 3 http://127.0.0.1:{port}/; echo $?"))
+}
+
+#[test]
+fn the_box_cannot_reach_a_service_on_the_hosts_loopback() {
+    assert_eq!(curl_to_the_hosts_loopback(""), "7");
+}
+
+#[test]
+fn a_box_on_the_hosts_network_reaches_its_loopback() {
+    assert_eq!(
+        curl_to_the_hosts_loopback("[access]\nnetwork = \"host\"\n"),
+        "28"
+    );
+}
+
+#[test]
+fn the_box_has_no_route_to_cloud_metadata() {
+    let routes = RealBox::new("").out("cat /proc/net/route");
+
+    // 169.254.169.254 as the kernel prints it: little-endian hex.
+    assert!(routes.contains("FEA9FEA9"), "{routes}");
 }
 
 #[test]
