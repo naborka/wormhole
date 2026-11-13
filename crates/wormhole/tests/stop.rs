@@ -121,16 +121,20 @@ fn stop_ends_the_box_by_either_form() {
     }
 }
 
-/// An init that ends on SIGTERM by writing `said`, or never, as `on_term` says.
+/// An init that does `on_term` on SIGTERM. Returned once the trap is set:
+/// a signal before it would end the shell the default way.
 fn an_init_that(on_term: &str, dir: &std::path::Path) -> Child {
-    Command::new("sh")
-        .args([
-            "-c",
-            &format!("trap '{on_term}' TERM; while :; do sleep 0.1; done"),
-        ])
+    let script = format!("trap '{on_term}' TERM; touch trapped; while :; do sleep 0.1; done");
+    let init = Command::new("sh")
+        .args(["-c", &script])
         .current_dir(dir)
         .spawn()
-        .expect("a process to stand in for the box's init")
+        .expect("a process to stand in for the box's init");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !dir.join("trapped").exists() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    init
 }
 
 #[test]
