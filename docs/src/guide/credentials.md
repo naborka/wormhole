@@ -1,74 +1,69 @@
 # Credentials
 
-The box is on the host's network and talks to the model API for itself.
-The one question left is what it logs in as, and that is yours to
-answer, per manifest or per start:
+The box is on your network and talks to the model service itself. The
+only question is what it logs in as. Set it in the manifest, or for one
+start:
 
 ```toml
 [access]
-credentials = "none"      # or "copy", "share"
+credentials = "none"   # or "copy", "share"
 ```
 
 ```sh
-wormhole box --credentials copy     # this start only; beats the manifest
+wormhole box --credentials copy   # this start only; beats the manifest
 ```
 
-| Mode | What the box gets | Who refreshes | The host file |
+| Mode | The box gets | Who refreshes | Your file |
 |---|---|---|---|
 | `none` (default) | a clean home; `/login` inside the box | the box, its own copy | never read |
-| `copy` | your login files, copied into the box home once | the box, its own copy | never written |
-| `share` | your login file, bound read-write at the same place | whoever runs next | written by the box |
+| `copy` | your login files, copied in once | the box, its own copy | never written |
+| `share` | your login file, mounted read-write | whoever runs next | written by the box |
 
 ## `none`
 
-Nothing of yours is read. The agent's own login flow runs inside the
-box: Claude Code prints a URL, you finish it in a browser and paste the
-code back. The result lands in the box home, where it survives every
-restart of that box. A second box in the same folder is a second
+Nothing of yours is read. The agent's own login runs inside the box:
+Claude Code prints a URL, you finish in a browser and paste the code
+back. The login stays in that box's home. A second box is a second
 login, because it is a second home.
 
-This is the default because it is the one mode where a box acts as an
-account you chose for it, not as you. A separate account for boxed work
-is the honest answer to [what a login really carries](access.md#what-a-credential-really-carries).
+It is the default because the box then acts as an account you chose for
+it, not as you. A separate account for boxed work is the honest answer
+to [what a login really carries](access.md#what-a-login-really-carries).
 
 ## `copy`
 
-On a start that finds the box home without a login, the agent's
-credential files are copied in from your home: `~/.claude/.credentials.json`
-for `claude`, `~/.codex/auth.json` for `codex`, `~/.grok/auth.json` for
-`grok`, `~/.local/share/kilo/auth.json` for `kilo`. For `claude` the
-account fields beside it in `.claude.json` come too, because the token
-alone is half a login. Once: a box that already has a login keeps it, so a
-refresh the box made is never clobbered by the next start.
+When the box's home has no login yet, your login files are copied in:
 
-From then on the box and the host hold two tokens for one account, and
-each refreshes its own. Your host file is never written by a box.
+| Product | File |
+|---|---|
+| `claude` | `~/.claude/.credentials.json`, plus the account fields from `.claude.json` |
+| `codex` | `~/.codex/auth.json` |
+| `grok` | `~/.grok/auth.json` |
+| `kilo` | `~/.local/share/kilo/auth.json` |
+
+Only once. A box that already has a login keeps it, so the next start
+never clobbers a token the box refreshed. From then on you and the box
+hold two tokens for one account, each refreshing its own. A box never
+writes your file.
 
 ## `share`
 
-Your credential file is bound read-write at the same path in the box
-home. One login, and a refresh in the box lands on the host. The banner
-counts it as a grant, because it is one: a host path the box can write.
+Your login file is mounted read-write at the same path in the box's
+home. One login for both, and a refresh in the box lands on your
+machine. The start's last line counts it as a grant, because it is one.
 
-Only for an agent that writes that file in place. A bind is a mount
-point, and nothing can rename over a mount point, so an agent that
-saves a login by writing a new file and moving it into place gets
-`Resource busy` instead, after the whole login. `grok` is one, so a
-`share` naming it is refused before the box starts, with `copy` and
-`none` named as the two that work.
-For `claude` the account fields in `.claude.json` are carried into the
-box home the same way `copy` does it; that file stays the box's own.
+It only works for an agent that writes that file in place. A mounted
+file cannot be replaced by a rename, so an agent that saves its login
+that way would fail after the whole login. Grok is one, so `share` with
+grok is refused before the box starts.
 
-The refresh token rotates on every use, so the host agent and a box
-refreshing at the same moment can invalidate each other: the cost is a
-`/login` on whichever side lost. Two boxes sharing one file have the
-same race with each other. `copy` avoids it at the price of a second
+A refresh token changes on every use. If your agent and a box refresh at
+the same moment, one of them has to `/login` again. Two boxes sharing a
+file have the same race. `copy` avoids it at the price of a second
 token.
 
-## What a box cannot do with any of them
+## What no mode allows
 
-Widen what the login can reach: that is the account's, decided on its
-provider's side. Reach anything on disk beyond the workspace, its home
-and the grants: that is the mount plan's, and it is checked by the box
-itself before the agent starts. Regain a capability: none are left to
-regain.
+A box cannot widen what the login reaches; that is up to the account.
+It cannot reach files beyond the workspace, its home and the grants. And
+it cannot regain a capability: none are left.

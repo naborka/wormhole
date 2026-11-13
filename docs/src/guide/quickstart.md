@@ -6,24 +6,19 @@
 wormhole init
 ```
 
-`wormhole.toml` in your workspace root is the whole recipe: the image, the
-agent, and everything the box may reach. `init` writes a working one:
-Alpine, Node, Claude Code, the host's network, and no login of yours in
-the box. The first start asks you to `/login` inside it, and the box
-keeps that login in its own home from then on. See
-[credentials](credentials.md) for the two ways to hand yours in.
+This writes `wormhole.toml` in your workspace, the whole recipe for the
+box: Alpine, Node, Claude Code, your network, and no login of yours. On
+the first start you log in with `/login` inside the box, and the box
+keeps that login. [Credentials](credentials.md) shows the other two
+ways.
 
 ```toml
 {{#include ../../../templates/wormhole.toml}}
 ```
 
-Every key is in [the manifest reference](manifest.md). Read
-[what the box can reach](access.md) before you add a grant.
-
-`init` never writes over a manifest that is already there.
-
-`wormhole help` is every command, the whole manifest and the update flow on
-one page: worth reading once before the rest of this guide.
+`init` never overwrites a manifest. Every key is in
+[the manifest](manifest.md). Read [what the box can reach](access.md)
+before you add a grant.
 
 ## 2. Build the image (optional)
 
@@ -31,16 +26,9 @@ one page: worth reading once before the rest of this guide.
 wormhole build
 ```
 
-Fetches the base rootfs, verifies its digest before extracting anything,
-installs the packages, runs the build lines. Cached twice: the extracted
-rootfs under its tarball digest, the finished image under a digest of
-`[image]`. Run it again and it prints `image ready` without fetching or
-installing anything. A changed grant never reinstalls; a changed package
-list never refetches the rootfs.
-
-Skipping this step is fine: the next `wormhole box` builds the image it
-needs and says so. Run it by hand when you would rather wait for the fetch
-now than at your next start.
+It fetches the base, checks its digest, installs the packages and runs
+the build lines. Run it again and it prints `image ready` without doing
+anything. Skip it and the first `wormhole box` builds instead.
 
 ## 3. Run the agent
 
@@ -48,93 +36,49 @@ now than at your next start.
 wormhole box
 ```
 
-The agent starts as PID 1 of a fresh copy of the image, in your workspace,
-holding your terminal. When it exits, the copy is deleted.
+The agent starts in a fresh copy of the image, in your workspace, in
+your terminal. When it exits, the copy is deleted and its home stays.
 
-The first start of a recipe shows what the box will be handed and asks
-you to agree. It asks again only when `wormhole.toml` changes: the box
-can write that file, so a change is never taken unread. A recipe written
-by `wormhole init` is already approved. Off a terminal an unapproved
-recipe is refused.
+The first start shows what the box gets and asks you to approve. It asks
+again only when `wormhole.toml` changes, because the box can edit that
+file. A manifest from `wormhole init` is already approved. With no
+terminal to ask on, an unapproved manifest is refused.
 
-Type it again later and you get the same box back, with its history and
-whatever it installed. A folder holds as many boxes as you make: see
-[boxes](boxes.md).
+Run `wormhole box` again later and you get the same box back, with its
+history.
 
 ```sh
-wormhole box -- sh        # your command instead of the agent
-wormhole box --new        # another box here, its own home
-wormhole box --run grok   # which CLI; omit to pick
-wormhole box --new --as <name>  # another box, under a name you pick
-wormhole box --id <id|name>     # that exact box, whenever
-wormhole ps               # running boxes
-wormhole ps --all         # every box this host keeps, running or idle
-wormhole ps <id|name>     # one box, and the environment it runs under
-wormhole attach <id|name> # a shell in a running box
-wormhole attach <id> -- <cmd>
-wormhole box --credentials copy  # this start: your login, copied in once
-wormhole secret list      # values `ask = true` keeps, shared by every box
-wormhole stop <id|name>   # end a running box from anywhere
-wormhole rename <id|name> <new>  # call it something else
-wormhole reset <id|name>  # keep the box, empty its home
-wormhole remove <id|name>...  # take boxes away for good
-wormhole gc               # what the data home holds, and what can go
+wormhole box -- sh               # your command instead of the agent
+wormhole box --new --as api      # another box here, named api
+wormhole box --run grok          # pick the CLI
+wormhole box --credentials copy  # your login, for this start only
+wormhole ps                      # what runs; --all for every box
+wormhole attach api              # a shell in a running box
+wormhole stop api                # end it; the home is kept
 ```
 
-`<id>` is the twelve-character ID `wormhole ps` prints; `<name>` is what
-you called the box with `--as`. Every command takes either.
+A box's id is the 12 characters `wormhole ps` prints. A name from `--as`
+works everywhere an id does. [Boxes](boxes.md) has the rest: rename,
+reset, remove.
 
-## 4. Or drive it from the panel
+## 4. Or use the panel
 
 ```sh
 wormhole
 ```
 
-A live list of every box, running and idle, most recently used first.
-`Enter` does the one thing that row allows: join a running box, or ask
-an idle one which folder to start in. `d` stops a running box.
-`n` makes another box here: pick a [role](roles.md), then the CLI if that
-role lists more than one, then a preview of what the box will see. `x`
-removes a box and `r` resets one. Both ask first, and `y` is the only
-key that answers. `q` quits, or takes back a question.
+Every box, most recently used first. Enter joins a running box or starts
+an idle one. `n` makes a new box: pick this workspace's manifest or a
+role, then a CLI, then check the preview. `d` stops, `x` removes, `r` resets. The last two ask first, and
+only `y` says yes. `?` lists every key.
+
+## 5. Get disk back
 
 ```sh
-wormhole box --role alphaca            # pick which CLI
-wormhole box --role alphaca --run grok # skip the pick
+wormhole gc                          # report only
+wormhole gc --delete                 # remove what is proven dead
+wormhole gc --delete --unreferenced  # and images no box uses
 ```
 
-The same things, from anywhere and without the panel:
-
-```sh
-wormhole stop <id|name>
-wormhole reset <id|name>
-wormhole remove <id|name>
-```
-
-## 5. Reclaiming disk
-
-```sh
-wormhole gc                            # report only
-wormhole gc --delete                   # remove what is proven dead
-wormhole gc --delete --unreferenced    # and what no box here starts from
-```
-
-Wormhole deletes only what it can **prove**. A box directory whose process
-is gone, a kept home nothing can start again and a lock whose box
-is gone are all proven *dead*, and `--delete` takes them.
-
-An image, a base or a fetched artifact that no box on this host starts
-from is proven *unreferenced*: a weaker claim, because a recipe you have
-built but never run a box from references nothing that can be counted. So
-`--delete` leaves those and `--unreferenced` is what asks for them; the
-report says how much more that flag would give back. One recipe that
-cannot be read makes the whole answer *unproven* rather than deleting a
-gigabyte on a gap in the evidence.
-
-## Where to next
-
-- [The manifest](manifest.md): every key, including the boundary ones
-- [Boxes](boxes.md): several in one folder, resumable by id
-- [Roles](roles.md): one recipe, any workspace
-- [Credentials](credentials.md): none, copy, or share
-- [What the box can reach](access.md): the security model
+`gc` deletes only what it can prove is unused.
+[Reclaiming](boxes.md#reclaiming) explains how.
