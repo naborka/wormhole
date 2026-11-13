@@ -1,13 +1,34 @@
-# A box owns its identity, and a role box may serve many workspaces
+# A box owns its identity, and a role's box may serve many workspaces
 
-Supersedes the identity tuple in [0004](0004-one-role-three-homes.md): a box is no longer *workspace + role source + product*.
+A box is made from one recipe (a workspace's own manifest, or a role by
+its source) and one product, both fixed for its life. The workspace is
+not part of its identity: it is a fact about a run, kept as the list of
+workspaces the box has run in.
 
-A box is made from one recipe (a workspace's own manifest, or a role by its source) and one product, fixed for its life. The workspace is a fact about a run, kept as the list of workspaces the box ran in. A bare start resumes a box that ran here; a role that says `[agent] resume = "anywhere"` lets it resume one from any workspace, so one home keeps its login and everything the preflight installed for every project. `--id` starts a role box from any workspace, as the role it records; naming it is the consent. A box made from a workspace's own manifest runs only there, and such a manifest cannot say `anywhere`: a cloned repository must not decide how far its own box reaches.
+A bare start resumes a box that ran here. A role that says `[agent]
+resume = "anywhere"` may resume one from any workspace, so one home keeps
+its login and everything its hook installed for every project. `--id`
+starts a role's box in any workspace; naming it is the consent. A box
+made from a workspace's own manifest runs only there, and such a
+manifest cannot say `anywhere`: a cloned repository must not decide how
+far its own box reaches.
 
-The record moved out of the home, into `records/<key>.toml` beside the lock. The home is the agent's: a record there let a session rewrite its workspace, which the panel then mounted, or its source, so another role's start resumed its home. The key is found by id and never rebuilt from the caller's directory. Its label stays the basename of the workspace a box was made in, not the role's name: two roles racing for the same free ordinal must meet on one lock file, or both claim one id.
+The record lives outside the home, in `records/<key>.toml` beside the
+lock. The home belongs to the agent, and a record there let a session
+rewrite its workspace, which the next start then mounted, or its role,
+so another role's start picked up its home. A box is found by its id,
+never by the folder a command is typed in.
 
-One process per box stays. Two runs of one home at once is what the vendors increasingly support, but wormhole's own start-time seed races a live writer and Codex's `auth.json` write is unlocked; a busy shared box makes a start take another box instead.
+One process per box stays. wormhole's own start-time writes would race a
+live agent, and Codex writes `auth.json` without a lock. A busy shared
+box makes a start take another box instead.
 
-`gc` calls a box dead when nothing can start it: its workspaces are gone and its recipe resumes only where it ran, or its role's directory is gone. A box of an `anywhere` role outlives its projects.
+`gc` calls a box dead when nothing can start it: its workspaces are gone
+and its recipe resumes only where it ran, or its role's folder is gone.
+A box of an `anywhere` role outlives its projects.
 
-Considered and rejected: sharing pieces of the home (`~/.cargo`, the login) between per-workspace boxes, a second policy language that shares the same reach anyway; automatic sharing for every role, which would let an untrusted clone started with a role join a home holding every other project's history; the record in the home with a stand-in directory for older binaries; a claim per (box, workspace) in this change.
+Considered and rejected: sharing pieces of the home (`~/.cargo`, the
+login) between per-workspace boxes, which is a second policy language
+with the same reach; sharing for every role by default, which would let
+an untrusted clone started with a role join a home holding every other
+project's history; a claim per box and workspace.

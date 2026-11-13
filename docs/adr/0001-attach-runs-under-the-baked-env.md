@@ -1,17 +1,19 @@
-# Attach runs under the baked env, and its `--env` updates persist
+# Attach runs under the baked env, and its `--env` changes stick
 
-An attach used to carry the attacher's whole shell environment into the box, so
-variables a start declared were silently missing from every later session. Now a
-start writes the environment it computed (`boxes/<pid>/env.toml`) and every attach
-session runs under exactly that, refreshed: a value the attaching shell exports
-wins, the baked one survives, `fixed` never moves. `--env` on attach writes the
-change back, so later attaches inherit it: a box has one environment, not one
-per session.
+An attach used to carry the attaching shell's whole environment into the
+box, so variables the start had declared went missing in later sessions.
+Now a start writes the environment it worked out (`boxes/<pid>/env.toml`),
+and every attach runs under exactly that, refreshed: a value the attaching
+shell exports wins, the baked one stays otherwise, and `fixed` never
+moves. `--env` on an attach writes the change back, so a box has one
+environment, not one per session.
 
-Considered and rejected: recomputing from the manifest at attach (loses values
-the host no longer exports, and the manifest may have drifted from the running
-box); session-only `--env` overrides (an update that silently vanishes on the
-next attach surprises more than one that sticks; `wormhole ps <id|name>` makes
-the stuck state visible). PID 1's own tree keeps its start values regardless:
-Linux writes no other process's environment, so a refreshed value reaches the
-agent only when a session starts it anew.
+The agent's own processes keep their start values. Linux cannot write
+another process's environment, so a refreshed value reaches the agent
+only in a session started anew.
+
+Considered and rejected: working the environment out again from the
+manifest at attach time, which loses values the host no longer exports
+and may not match the running box; `--env` that lasts one session, since
+a change that silently vanishes on the next attach surprises more than
+one that sticks, and `wormhole ps <id>` shows what stuck.
