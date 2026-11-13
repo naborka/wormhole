@@ -1,170 +1,172 @@
 # wormhole
 
-Isolation tool for AI coding agents run with all permissions granted. The agent is assumed hostile: it sees one directory and nothing else of the machine, and holds no login you did not hand it. It is on the host's network and speaks to the world for itself.
+Runs AI coding agents with every permission on, inside a box. The agent is treated as hostile: it sees one folder, holds only the login you give it, and is on your network.
 
 ## Language
 
-One name per thing, and the names this project avoids. The documents, the code and the error messages all use these words in exactly this sense.
+One name per thing. The docs, the code and the error messages use these words exactly this way.
 
-### Core nouns
+### Core
 
 **Workspace**:
-The directory wormhole was invoked in, identified by its absolute path. The only host directory a box writes.
-_Avoid_: project, repo, working directory
-
-_Kept despite a collision._ Cargo, Terraform CLI, HCP Terraform and VS Code all call something else a workspace, and this repository is itself a Cargo workspace, so inside this tree the word means two things. It stays because it is the right English word for the directory you work in, and because the alternative is Terraform's: it renamed `env` to `workspace` to escape one collision, landed in a worse one, and has been explaining the difference ever since. Where the ambiguity could bite, in a document that talks about both, say "Cargo workspace" for the other one.
+The folder you run wormhole in, known by its absolute path. The only host folder a box writes.
+_Avoid_: project, repo, working directory. This repository is also a Cargo workspace; say "Cargo workspace" for that one.
 
 **Manifest**:
-The `wormhole.toml` that is the whole recipe for a box: image, agent, access, environment. A workspace has one; so does a role.
+`wormhole.toml`, the whole recipe for a box: image, agent, access, environment. A workspace has one, and so does a role.
 _Avoid_: config, settings, profile
 
 **Box**:
-A kept home with an id, and the sandbox that runs from it. Made from one workspace's own manifest or from one role, and one product, fixed for its life. Runs in one workspace at a time; its root filesystem is a throwaway copy of the image, deleted when it exits. A workspace holds as many boxes as you make. Two products of one role are two boxes: the home holds that product's login and history.
+A kept home with an id, plus the sandbox that runs from it. Made from one manifest and one product, both fixed for its life. Runs in one workspace at a time.
 _Avoid_: container, sandbox, VM
 
 **Shared box**:
-A box that has run in more than one workspace: one home for several trees, so each tree's agent can read what the others left there. Made by a role that says `resume = "anywhere"`, or by naming a box with `--id` in a new workspace. A box made from a workspace's own manifest is never one.
+A box that has run in more than one workspace, so each workspace's agent can read what the others left in its home. Made by `resume = "anywhere"` in a role, or by `--id` in a new folder. A workspace's own manifest never makes one.
 _Avoid_: global box, pooled box
 
+**Agent**:
+The process running in a box, assumed hostile.
+_Avoid_: bot, assistant
+
+**Product**:
+The vendor CLI a box runs: `claude`, `codex`, `grok` or `kilo`. Set by `[agent] run` or `--run`.
+_Avoid_: agent (that is the process), client, runner, backend
+
 **Session**:
-One terminal attached to a box. The launch holds the first; `wormhole attach` opens more.
+One terminal attached to a box. The start opens the first; `wormhole attach` opens more.
 _Avoid_: tab, instance, agent run
 
 **Role**:
-A directory holding a manifest and whatever that manifest names: an instructions file, a preflight hook, rule files read on demand: that is not tied to one workspace. Reached by path, by installed name, or by pinned commit; those are three ways to *reach* one role, never three roles. A role may offer more than one product; that does not make it more than one role.
-_Avoid_: profile, template, persona (a persona is a file a role ships, not the role)
-
-**Product**:
-The vendor CLI a box runs as PID 1: `claude`, `codex`, `grok`, `kilo`. Named by `[agent] run`, or by `--run`. Omit `--run` and a terminal picks; a resume keeps the recorded product. Not the process (that is the agent), not the model, not the role.
-_Avoid_: agent (the hostile process in the box), client (an MCP server), runner, backend
+A folder holding a manifest and the files it names (instructions, preflight hook, rules), not tied to one workspace. Reached by path, installed name or pinned commit: three ways to one role. Offering several products still makes it one role.
+_Avoid_: profile, template, persona
 
 **Source**:
-Where a role comes from, and therefore which role it is: the canonical directory of one on this machine, the repository URL of one that was fetched. What a box records, together with the product, to decide whether two starts mean one box. Not the commit, which is which *version*, and not the name, which is one of several spellings.
-_Avoid_: origin, identity, ref (a ref is what the user types)
+Where a role comes from, and so which role it is: its folder on this machine, or its repository URL. With the product, it decides whether two starts mean the same box.
+_Avoid_: origin, identity, ref (a ref is what you type)
 
 **Alias**:
-A name you gave something that already has an identity of its own: a box, which has an id; a role, which has a source. Yours, local to this machine, and changeable at any time; the identity under it is none of those. One alias names one box on this host. `wormhole box --as api` sets a box's, `wormhole role add <dir> --as java` sets a role's. An alias never looks like the identity it stands in for: a box's may not be twelve hex characters, because that is what an id is.
-_Avoid_: name (a manifest has one of those, and several boxes share it), label, tag, handle
+A name you give a box or a role. Local and changeable; one alias names one box. A box's alias cannot look like an id.
+_Avoid_: name (a manifest has one too), label, tag, handle
 
 **Boundary**:
-The namespaces a box runs behind: user, mount, UTS and PID. No network namespace: a box is on the host's network. No daemon, no root, no Docker.
+The namespaces a box runs behind: user, mount, UTS and PID. No network namespace.
 _Avoid_: jail, isolation level
 
 ### Images
 
 **Base**:
-The rootfs tarball a manifest names by URL, verified against `base_sha256` before anything is extracted. Cached under its digest and shared by every image built from it.
+The root filesystem tarball a manifest names by URL and digest, checked before it is unpacked.
 _Avoid_: distro, rootfs image
 
 **Artifact**:
-A file a recipe names by URL and digest, fetched **on the host** and placed in the build box read-only. What `base` already is, for everything else a build installs: the digest is the proof, so the box opens no connection and nothing about the transport is trusted. Cached under its own digest, like a base.
-_Avoid_: download, asset, dependency, vendored file
+A file the recipe names by URL and digest, fetched on the host and handed to the build read-only. The box never downloads it.
+_Avoid_: download, asset, dependency
 
 **Image**:
-The finished read-only tree (base, packages, build lines), cached under a digest of `[image]`. Change a key in that table and the next build builds; change one anywhere else and it does not.
+The finished read-only tree: base, packages, build lines. Named by a digest of `[image]`, so only an `[image]` change rebuilds it.
 _Avoid_: layer, snapshot, container image
 
 **Home**:
-The per-box directory mounted as the box's `$HOME`. The only box state the agent keeps between starts: logins, history, and whatever the agent installed there. The agent's: nothing wormhole decides by is kept in it.
+The box's `$HOME`, kept between starts: logins, history, installed tools. The agent owns it, so wormhole keeps nothing it relies on there.
 _Avoid_: home volume, state dir
 
 ### A box's life
 
 **Key**:
-What a box's store entries are named by: the basename of the workspace it was made in, and its id, `proj-a3f9c1e40b2d`. One string behind the home, the lock and the record, so they can never disagree about which box they are. Found by the id, never rebuilt from where a command is typed. A key carries the id, which is why a box whose record cannot be read can still be named by one.
+A box's name on disk: its workspace folder's name plus its id, like `proj-a3f9c1e40b2d`. The home, the lock and the record all use it.
 _Avoid_: slug, path, dirname
 
 **Record**:
-What wormhole knows about a box: every workspace it ran in, its role, its product, its alias. Kept host-side beside the claim, never in the home, because an identity the agent can rewrite is not an identity.
+What wormhole knows about a box: its workspaces, role, product and alias. Kept on the host side, never in the home.
 _Avoid_: stamp, metadata, box file
 
 **Resume**:
-Starting a kept box again. A bare start resumes a free box of the same role and product that already ran in this workspace; a role that says `resume = "anywhere"` lets it resume one from any workspace.
+Starting a kept box again. A bare `box` resumes a free box of the same role and product that already ran here; `resume = "anywhere"` widens that to any workspace.
 _Avoid_: reuse, reattach (that is `attach`)
 
 **Claim**:
-The `flock` a box holds for as long as something is using it. The only honest answer to "is this box running": a list can go stale between the reading and the acting, and taking the lock cannot. Every command that touches a home takes it first. One per box, so a box runs in one workspace at a time.
-_Avoid_: lock (that is the file; the claim is the hold on it), pidfile, mutex
+The lock a running box holds. Can't take it? The box is running. Every command that touches a home takes it first.
+_Avoid_: lock (that is the file), pidfile, mutex
 
 **Stop**:
-Ending a box's process. The box survives: its home is untouched and the next start picks it up where it was.
+Ending a box's process. The home stays, and the next start picks up where it was.
 _Avoid_: kill, close, delete
 
 **Reset**:
-Emptying a box's home while keeping the box: same id, same alias, same workspaces, same role. The difference between starting over and starting somewhere else, which is what a new box would be.
+Emptying a box's home but keeping the box: same id, alias, workspaces and role.
 _Avoid_: clear, wipe, reinit
 
 **Remove**:
-Taking a box away for good: its home. Never done on wormhole's own initiative: `gc` reclaims only what it can prove, and "finished with" is not something anything can prove.
+Taking a box away for good, home included. wormhole never does it on its own.
 _Avoid_: delete, destroy, prune
 
 ### What `gc` can prove
 
-Four verdicts, and the differences between them are the point. `gc` deletes only what it can prove, so each verdict says exactly what was proven.
+`gc` deletes only what it can prove, and each verdict says what was proven.
 
 **Dead**:
-Proven finished with: a box directory whose process is gone; a home nothing can start again, because every workspace it ran in is gone and its recipe resumes only where it ran, or because its role is gone; a lock or record whose box is gone. What a bare `--delete` takes.
+Proven finished with: a box folder whose process is gone, a home nothing can start again, a lock or record whose box is gone. `--delete` takes it.
 
 **Live**:
-In use, or claimed by something still running. Never taken, however the flags are set.
+In use. Never taken.
 
 **Unreferenced**:
-Proven that no box on this host starts from it: a digest that no kept box's recipe names. A weaker claim than dead, because a recipe built but never started from references nothing that can be counted, so `--unreferenced` is what asks for it and `--delete` alone leaves it.
-_Avoid_: unused, orphaned, stale (each of those claims more than was proven)
+No box on this host starts from it. Weaker than dead, so taking it also needs `--unreferenced`.
+_Avoid_: unused, orphaned, stale
 
 **Unproven**:
-A recipe could not be read, so nothing about what references it can be shown either way. Reported with its size and never taken. One unreadable manifest makes the whole answer unproven rather than deleting on a gap in the evidence.
+A recipe could not be read, so nothing is proven either way. Reported, never taken.
 
 ### What a box can reach
 
 **Grant**:
-A host path that a manifest's `[access] grants` names, mounted into the box. Baseline is empty: the workspace and nothing else. A start that hands over any prints how many.
+A host path named in `[access] grants`, mounted read-write. There are none by default.
 _Avoid_: permission, allow rule, exception
 
 **Credential**:
-A secret that belongs to the host. It reaches a box only by a credentials mode (`none`, `copy`, `share`) or by an explicit grant; nothing else carries one across.
-_Avoid_: token, key, secret (except when quoting a protocol field)
+A secret that belongs to the host. It reaches a box only through a credentials mode or a grant.
+_Avoid_: token, key, secret
 
 **Credentials mode**:
-How a box's agent gets its login, set by `[access] credentials` or `--credentials` on the start. `none`: a clean box home, and the agent's own `/login` inside the box. `copy`: the host's credential files copied into the box home once, where absent; the box refreshes its own copy. `share`: the host's files bound read-write at the same place in the box home, so one login serves both and a refresh in the box lands on the host.
-_Avoid_: auth mode, login sharing, credential grant (that is a `grants` line, which is the other route)
+How the agent gets its login: `none` (log in inside the box), `copy` (your files, copied in once) or `share` (your file, mounted read-write). Set by `[access] credentials` or `--credentials`.
+_Avoid_: auth mode, login sharing
 
 **Declared variable**:
-An environment variable named in the manifest's `[env]` or by `--env`. The only kind that reaches a box; an undeclared host variable never crosses. Per variable: `fixed` is the manifest's own value and never moves, `default` fills in when the host has none, `ask` is asked for once, kept host-side, and masked on every screen.
+An environment variable named in `[env]` or by `--env`, the only kind that reaches a box. `fixed` never moves, `default` fills a gap, `ask` asks once and keeps the answer, masked.
 _Avoid_: passed variable, env override
 
 **Baked env**:
-The environment a start computes and writes beside the box's pid: the box's own, for its whole life. What `wormhole ps <id>` shows and what every session starts from.
+The environment a start works out and keeps for the box's life. What `wormhole ps <id>` shows and every session starts from.
 _Avoid_: snapshot, cached env
 
 **Refresh**:
-What every attach does to the baked env: a value the attaching shell exports wins, the baked one survives where it exports none, `fixed` never moves. Reaches new sessions only: Linux writes no other process's environment, so PID 1's tree keeps its start values.
+What `attach` does to the baked env: your exported value wins, and `fixed` never moves. It reaches new sessions only.
 _Avoid_: sync, reload
 
-### A role from a repository
+### Roles from git
 
 **Pin**:
-The commit a remote role is installed at. `git` verifies every object against its own hash, so the commit id is the proof and nothing about the transport is trusted. A ref with no pin is refused where it is typed.
+The commit a remote role is installed at. A ref without one is refused.
 _Avoid_: version, tag, revision
 
 **Checkout**:
-The fetched commit on disk, under `checkouts/<sha>` in the data home. Named by a digest, never modified, shared by every role pinned to it.
+The fetched commit on disk. Never changed, and shared by every role pinned to it.
 _Avoid_: clone, cache
 
 **Approval**:
-The yes given after the whole recipe has been shown. For a pinned role it is given at `wormhole role add`, per commit and host-wide: a different commit is a different pin with no approval at all. For a recipe on this machine it is given at the first start, for the manifest's text: a changed manifest has no approval. A launch does not ask: it refuses and names the `role add` that fixes it. The one exception is a pinned ref typed straight at `--role` on a terminal, where the person is there to answer.
+Your yes after seeing the whole recipe. A pinned role is approved at `role add`, once per commit, for the whole machine. A recipe on this machine is approved by its exact text at its first start, and any change needs a new yes. With no terminal to ask on, the start is refused.
 _Avoid_: trust, consent, permission
 
 ### Safety
 
 **Launch assertion**:
-A check run before the terminal is handed over. Failure is refusal to start, never a warning and never a quiet downgrade.
-_Avoid_: health check, precondition warning
+A check made before the agent gets the terminal. If it fails, the box does not start.
+_Avoid_: health check, warning
 
 **Banner**:
-The last line a start prints, naming what the box got beyond the baseline: a named resolver, a read-only root, host paths bound in. Silent when nothing was, so a line always means something.
+The last line of a start, listing what the box got beyond the baseline. No extras, no line.
 _Avoid_: status line, header
 
 **Panel**:
-The box list reached by running `wormhole` with no arguments. Starts, joins and stops boxes, and shows the full permission preview before anything starts.
-_Avoid_: TUI (that is the whole terminal program), dashboard, control panel
+What bare `wormhole` opens: every box, role and stored thing, with the full preview before a start.
+_Avoid_: TUI, dashboard, control panel
