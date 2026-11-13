@@ -80,6 +80,16 @@ impl Init {
     }
 }
 
+impl Init {
+    /// A pidfd reads as ready once its process has ended.
+    pub(crate) fn ended_within(&self, timeout: std::time::Duration) -> bool {
+        use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
+        let mut held = [PollFd::new(self.0.as_fd(), PollFlags::POLLIN)];
+        let timeout = PollTimeout::try_from(timeout).unwrap_or(PollTimeout::MAX);
+        matches!(poll(&mut held, timeout), Ok(ready) if ready > 0)
+    }
+}
+
 impl AsFd for Init {
     fn as_fd(&self) -> BorrowedFd<'_> {
         self.0.as_fd()

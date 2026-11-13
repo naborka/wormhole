@@ -30,7 +30,6 @@ protect". The rest:
 
 | Gap | Why it stays |
 |---|---|
-| The agent is PID 1: it ignores signals it has no handler for, and reaps no orphans | fix it if zombies bite |
 | `attach` refreshes variables for new sessions only; the agent keeps its start values | Linux cannot write another process's environment |
 | A box started outside tmux, herdr or zellij cannot be reached from another terminal | ADR 0006 |
 | A pinned role is installed with `role add`, not from the panel | fetching and approving should not be one keystroke |

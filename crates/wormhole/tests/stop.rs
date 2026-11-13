@@ -121,6 +121,48 @@ fn stop_ends_the_box_by_either_form() {
     }
 }
 
+/// An init that ends on SIGTERM by writing `said`, or never, as `on_term` says.
+fn an_init_that(on_term: &str, dir: &std::path::Path) -> Child {
+    Command::new("sh")
+        .args([
+            "-c",
+            &format!("trap '{on_term}' TERM; while :; do sleep 0.1; done"),
+        ])
+        .current_dir(dir)
+        .spawn()
+        .expect("a process to stand in for the box's init")
+}
+
+#[test]
+fn stop_asks_the_box_to_end_before_it_kills_it() {
+    let sandbox = Sandbox::new();
+    let mut init = an_init_that("echo asked > said; exit 0", sandbox.path());
+    a_running_box(&sandbox, init.id());
+    a_kept_home(&sandbox);
+
+    let out = sandbox.wormhole(&["stop", BOX_ID]);
+
+    assert!(ended(&mut init), "{}", stderr(&out));
+    let said = std::fs::read_to_string(sandbox.path().join("said")).unwrap_or_default();
+    assert_eq!(said, "asked\n");
+}
+
+#[test]
+fn stop_ends_a_box_that_ignores_the_request() {
+    let sandbox = Sandbox::new();
+    let mut init = an_init_that("", sandbox.path());
+    a_running_box(&sandbox, init.id());
+    a_kept_home(&sandbox);
+
+    let out = sandbox.wormhole(&["stop", BOX_ID]);
+
+    let stopped = ended(&mut init);
+    if !stopped {
+        let _ = init.kill();
+    }
+    assert!(stopped, "{}", stderr(&out));
+}
+
 #[test]
 fn stop_never_signals_a_process_that_took_the_inits_pid() {
     let lines: [fn(u32) -> String; 2] = [|pid| format!("{pid}\n"), |pid| format!("{pid} 1\n")];

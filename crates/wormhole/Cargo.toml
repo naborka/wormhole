@@ -7,7 +7,7 @@ license.workspace = true
 
 [dependencies]
 wormhole-core = { path = "../wormhole-core" }
-nix = { version = "0.30", features = ["sched", "mount", "user", "fs", "hostname", "process", "signal", "term"] }
+nix = { version = "0.30", features = ["sched", "mount", "user", "fs", "hostname", "process", "signal", "term", "poll"] }
 tempfile = "3"
 sha2 = "0.10"
 crossterm = { version = "0.29", default-features = false, features = ["events"] }

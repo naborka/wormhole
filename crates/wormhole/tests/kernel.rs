@@ -157,11 +157,40 @@ fn a_command_that_is_not_there_exits_127() {
     assert_eq!(RealBox::new("").code(&["no-such-binary"]), Some(127));
 }
 
-/// PID 1 ignores a signal it has no handler for when it comes from inside its
-/// own namespace.
+/// The command never waits for an orphan: `exec sleep` replaced the shell.
 #[test]
-fn pid_one_survives_a_sigkill_from_inside_the_box() {
-    assert_eq!(RealBox::new("").out("kill -9 $$; echo alive"), "alive");
+fn an_orphan_is_reaped_while_the_command_runs() {
+    let real = RealBox::new("");
+    let mut running = real.spawn(
+        &["--as", "probe"],
+        "echo ready; (sleep 0.1 &); exec sleep 5",
+    );
+    std::thread::sleep(std::time::Duration::from_secs(1));
+
+    let zombies = real.attached("probe", "cat /proc/[0-9]*/stat | grep -c ') Z ' || true");
+
+    let _ = running.kill();
+    let _ = running.wait();
+    assert_eq!(zombies, "0");
+}
+
+#[test]
+fn stop_reaches_the_command_through_pid_one() {
+    let real = RealBox::new("");
+    let mut running = real.spawn(
+        &["--as", "probe"],
+        "echo ready; trap 'echo stopped > said; exit 0' TERM; while :; do sleep 0.1; done",
+    );
+
+    let stop = real
+        .wormhole(&["stop", "probe"])
+        .output()
+        .expect("stop runs");
+
+    assert!(stop.status.success(), "{}", stderr(&stop));
+    running.wait().expect("the box ends");
+    let said = std::fs::read_to_string(real.workspace().join("said")).unwrap_or_default();
+    assert_eq!(said, "stopped\n");
 }
 
 /// `Ctrl-C` goes to every process in the terminal's foreground group, wormhole
@@ -307,7 +336,7 @@ fn the_workspace_is_at_its_host_path_and_what_the_box_writes_there_is_yours() {
 }
 
 #[test]
-fn the_box_sees_only_its_own_processes_and_its_command_is_pid_one() {
+fn the_box_sees_only_its_own_processes_and_its_command_is_init_s_child() {
     let real = RealBox::new("");
     let host_pid = std::process::id();
 
@@ -316,14 +345,14 @@ fn the_box_sees_only_its_own_processes_and_its_command_is_pid_one() {
     ));
 
     let mut lines = told.lines();
-    assert_eq!(lines.next(), Some("1"));
+    assert_eq!(lines.next(), Some("2"));
     assert_eq!(lines.next(), Some("hidden"), "host pid {host_pid} leaked");
     let pids: BTreeSet<&str> = lines
         .flat_map(str::split_whitespace)
         .filter(|entry| entry.chars().all(|c| c.is_ascii_digit()))
         .collect();
-    // PID 1 and the `ls` it forked.
-    assert!(pids.len() <= 2 && pids.contains("1"), "{told}");
+    // The init, the command, and the `ls` it forked.
+    assert!(pids.len() <= 3 && pids.contains("1"), "{told}");
 }
 
 #[test]

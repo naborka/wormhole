@@ -32,6 +32,10 @@ Newest first, in plain words. Details are in the git history.
   unrelated process that took a dead box's pid, and a dead box could
   look alive. A box now runs while it holds its lock, and `stop` and
   `attach` hold its PID 1 by a pidfd and check its start time.
+- **The box has an init.** The agent was PID 1, so it reaped no
+  orphans (185 of 191 processes in one box were dead ones) and `stop`
+  could only kill it. A small init now runs the agent, reaps, and
+  passes `stop`'s request on; `stop` kills after five seconds.
 - **A planted link cannot trick a start** into writing or copying your
   files. Paths the agent owns are opened inside their folder.
 - **`role remove` takes only a name.** `role remove ..` deleted all of

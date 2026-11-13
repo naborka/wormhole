@@ -10,15 +10,24 @@ use crate::records::{Kept, kept_boxes, report_problems, write_box_record};
 use crate::{data_home, fail, here, image, lock, usage};
 use wormhole_core::{help, home, paths, run, tui};
 
-/// Kills the box's PID 1; its own `wormhole box` sees the exit and cleans
-/// up. `id` is the pid of that `wormhole box`.
+/// Asks the box's PID 1 to end, and kills it after `GRACE`; its own
+/// `wormhole box` sees the exit and cleans up. `id` is that process's pid.
 pub(crate) fn stop_box(data_home: &Path, id: u32) -> Result<(), String> {
-    match Init::of(data_home, id)? {
-        Some(init) => init.signal(nix::sys::signal::Signal::SIGKILL),
-        // Gone before the signal was sent is the outcome that was wanted.
-        None => Ok(()),
+    use nix::sys::signal::Signal;
+    // Gone before the signal was sent is the outcome that was wanted.
+    let Some(init) = Init::of(data_home, id)? else {
+        return Ok(());
+    };
+    init.signal(Signal::SIGTERM)?;
+    if init.ended_within(GRACE) {
+        Ok(())
+    } else {
+        init.signal(Signal::SIGKILL)
     }
 }
+
+/// How long an agent gets to finish writing its files.
+const GRACE: std::time::Duration = std::time::Duration::from_secs(5);
 
 pub(crate) fn stop_cmd(args: &[String]) -> ! {
     let [id] = args else {

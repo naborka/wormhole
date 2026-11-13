@@ -104,8 +104,8 @@ seen something hostile.
 
 ## Stop, rename, reset, remove
 
-- **`stop`** ends the box's process. Its own `wormhole box` notices and
-  cleans up.
+- **`stop`** asks the agent to end, and ends it after five seconds.
+  Its own `wormhole box` notices and cleans up.
 - **`rename <id|name> <new>`** names a box without starting it. Refused
   while the box runs.
 - **`reset`** empties the home but keeps the box: same id, name,

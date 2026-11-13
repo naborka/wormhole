@@ -4,9 +4,9 @@
 //!
 //! Three processes: the launcher spawns `__boxed`, which unshares the
 //! user, UTS, IPC and PID namespaces and forks. That fork is the box's PID 1:
-//! it unshares the mount namespace, builds the root, pivots into it and
-//! becomes the command. `__boxed` only waits and reports how the box
-//! ended.
+//! it unshares the mount namespace, builds the root, pivots into it,
+//! narrows, and runs the command as its child, reaping every orphan.
+//! `__boxed` only waits and reports how the box ended.
 //!
 //! Why the fork: `unshare` grants capabilities to the calling process
 //! only, and an `execve` by a non-root user drops them, so every mount
@@ -30,7 +30,7 @@ use nix::errno::Errno;
 use nix::mount::{MntFlags, MsFlags, mount, umount2};
 use nix::sched::{CloneFlags, unshare};
 use nix::sys::signal::{SaFlags, SigAction, SigHandler, SigSet, Signal, sigaction};
-use nix::sys::wait::{WaitStatus, waitpid};
+use nix::sys::wait::{WaitPidFlag, WaitStatus, waitpid};
 use nix::unistd::{ForkResult, Pid, execve, fork};
 use wormhole_core::ca;
 use wormhole_core::launch;
@@ -348,7 +348,48 @@ fn box_init(scratch: &Path, spec: &BoxSpec) -> Infallible {
     if let Err(e) = narrow(spec.runs_as) {
         fail(&e);
     }
-    exec(&spec.command, &spec.env)
+    be_init(&spec.command, &spec.env)
+}
+
+/// The command runs as PID 1's child: as PID 1 it would reap no orphan
+/// and ignore the SIGTERM `stop` sends unless it set a handler. Ends with
+/// the command's status, and the kernel then ends whatever is left. The
+/// terminal's own signals reach the command directly.
+fn be_init(command: &[String], env: &BTreeMap<String, String>) -> ! {
+    let mut caught = SigSet::empty();
+    caught.add(Signal::SIGCHLD);
+    caught.add(Signal::SIGTERM);
+    if let Err(e) = caught.thread_block() {
+        fail(&format!("cannot hold signals for the box's init: {e}"));
+    }
+    // SAFETY: `wormhole` is single-threaded, so the child inherits no
+    // lock another thread held.
+    #[expect(unsafe_code, reason = "the command must be a child of this init")]
+    let command_pid = match unsafe { fork() } {
+        Ok(ForkResult::Child) => {
+            let _ = caught.thread_unblock();
+            exec(command, env)
+        }
+        Ok(ForkResult::Parent { child }) => child,
+        Err(e) => fail(&format!("cannot start the command: {e}")),
+    };
+    loop {
+        if caught.wait() == Ok(Signal::SIGTERM) {
+            let _ = nix::sys::signal::kill(command_pid, Signal::SIGTERM);
+            continue;
+        }
+        // Every child that ended: two endings can arrive as one SIGCHLD.
+        while let Ok(status) = waitpid(None, Some(WaitPidFlag::WNOHANG)) {
+            match status {
+                WaitStatus::Exited(pid, code) if pid == command_pid => exit(code),
+                WaitStatus::Signaled(pid, signal, _) if pid == command_pid => {
+                    exit(exit_code(WaitOutcome::Signaled(signal as i32)));
+                }
+                WaitStatus::StillAlive => break,
+                _ => {}
+            }
+        }
+    }
 }
 
 /// One body for PID 1, every attached session and the build: whichever
