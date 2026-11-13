@@ -28,6 +28,10 @@ Newest first, in plain words. Details are in the git history.
 - **Files your shell left open no longer reach the box.**
 - **The build box is narrowed too:** the same filter, `no_new_privs`,
   and no admin capability.
+- **A reused pid is never taken for a box.** `stop` could kill an
+  unrelated process that took a dead box's pid, and a dead box could
+  look alive. A box now runs while it holds its lock, and `stop` and
+  `attach` hold its PID 1 by a pidfd and check its start time.
 - **A planted link cannot trick a start** into writing or copying your
   files. Paths the agent owns are opened inside their folder.
 - **`role remove` takes only a name.** `role remove ..` deleted all of

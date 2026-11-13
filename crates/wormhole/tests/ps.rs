@@ -52,6 +52,7 @@ fn an_unreadable_entry_does_not_take_the_listing_down_with_it() {
         .join(std::os::unix::process::parent_id().to_string());
     std::fs::create_dir_all(&live_but_corrupt).expect("box dir");
     std::fs::write(live_but_corrupt.join("box.toml"), "pid = \"half a line").expect("corrupt");
+    sandbox.hold_box(&live_but_corrupt);
 
     let output = sandbox.wormhole(&["ps"]);
     assert!(output.status.success(), "{output:?}");
@@ -138,10 +139,27 @@ fn a_dead_box_root_is_deleted_after_the_listing_has_exited() {
 }
 
 #[test]
+fn a_box_whose_lock_is_free_is_dead_though_its_pid_lives() {
+    let sandbox = Sandbox::new();
+    // A box that died, its pid since taken by a live process: this test.
+    let entry = an_entry(
+        std::process::id(),
+        Path::new("/home/me/proj"),
+        "0123456789ab",
+    );
+    let dir = sandbox.register_unlocked(&entry);
+
+    let output = sandbox.wormhole(&["ps"]);
+
+    assert_eq!(stdout(&output), "no boxes running\n");
+    assert!(!dir.exists(), "a dead box's directory was kept");
+}
+
+#[test]
 fn a_dead_box_entry_is_reaped() {
     let sandbox = Sandbox::new();
     let dead = 4_000_000; // beyond any default pid_max
-    write_entry(&sandbox, dead);
+    sandbox.register_unlocked(&an_entry(dead, Path::new("/home/me/proj"), "0123456789ab"));
     let output = sandbox.wormhole(&["ps"]);
     assert!(output.status.success());
     assert_eq!(stdout(&output), "no boxes running\n");

@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use crate::records::{alive, box_dir_pid, read_record, running_entry};
+use crate::records::{self, box_dir_pid, read_record, running_entry};
 use crate::{data_home, image, lock, roles, usage};
 use wormhole_core::{gc, home, manifest, paths, recipe, registry, run};
 
@@ -35,7 +35,7 @@ pub(crate) fn store_items(data_home: &Path) -> Vec<gc::Item> {
     for entry in read_dir(&paths::boxes_dir(data_home)) {
         let path = entry.path();
         let verdict = match box_dir_pid(&path) {
-            Some(pid) if alive(pid) => {
+            Some(pid) if records::running(&path, pid) => {
                 // Under `rootfs = "readonly"` a running box's root is the
                 // image itself, so its digest stays referenced.
                 if let Some(entry) = running_entry(&path) {

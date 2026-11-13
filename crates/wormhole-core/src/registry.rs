@@ -54,6 +54,28 @@ pub fn parse(text: &str) -> Result<Entry, String> {
         .map_err(|e| format!("box.toml is not valid: {}", e.message()))
 }
 
+/// `init.pid`: PID 1's host pid and its start time, in clock ticks since
+/// boot. A pid is reused once its process ends; the pair is not.
+pub fn init_line(pid: u32, started: u64) -> String {
+    format!("{pid} {started}\n")
+}
+
+pub fn parse_init(text: &str) -> Option<(u32, u64)> {
+    let (pid, started) = text.trim().split_once(' ')?;
+    Some((pid.parse().ok()?, started.parse().ok()?))
+}
+
+/// Field 22 of `/proc/<pid>/stat`, counted from the last `)`: the name
+/// before it may hold spaces and parentheses.
+pub fn start_time(stat: &str) -> Option<u64> {
+    stat.rsplit_once(')')?
+        .1
+        .split_whitespace()
+        .nth(19)?
+        .parse()
+        .ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -70,6 +92,20 @@ mod tests {
             alias: None,
             started_unix: 1000,
         }
+    }
+
+    #[test]
+    fn an_init_is_its_pid_and_its_start_time() {
+        assert_eq!(parse_init(&init_line(42, 9001)), Some((42, 9001)));
+        // A pid alone cannot tell the box's init from a process that took its pid.
+        assert_eq!(parse_init("42\n"), None);
+    }
+
+    #[test]
+    fn the_start_time_is_read_past_a_name_with_spaces_and_parentheses() {
+        let stat = "42 (a (b) c) S 1 42 42 0 -1 4194560 100 0 0 0 1 2 0 0 20 0 1 0 9001 1000 50\n";
+        assert_eq!(start_time(stat), Some(9001));
+        assert_eq!(start_time("42 (cut"), None);
     }
 
     #[test]

@@ -36,7 +36,6 @@ protect". The rest:
 | A pinned role is installed with `role add`, not from the panel | fetching and approving should not be one keystroke |
 | An image built but never started from shows as `unreferenced` | that is why `--unreferenced` is its own flag |
 | The root copy is free on Btrfs and XFS, a full copy on ext4 | use `rootfs = "readonly"` there |
-| A reused pid can make a dead box look alive until its folder is removed | fix it if it bites |
 
 ## Tests
 

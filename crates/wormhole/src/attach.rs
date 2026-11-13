@@ -1,6 +1,10 @@
 //! `wormhole attach`: a second terminal into a running box.
 
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
 use std::path::Path;
+
+use nix::errno::Errno;
+use nix::sys::signal::Signal;
 
 use crate::confined::Confined;
 use crate::records::{live_boxes, read_baked_env, report_problems, write_baked_env};
@@ -26,15 +30,60 @@ pub(crate) fn running_box(data_home: &Path, wanted: &str) -> registry::Entry {
         })
 }
 
-/// The host pid of the box's PID 1. `id` is the pid of the `wormhole box`
-/// that owns the box.
-pub(crate) fn init_pid(data_home: &Path, id: u32) -> Result<u32, String> {
-    let file = paths::box_dir(data_home, id).join("init.pid");
-    let text = std::fs::read_to_string(&file)
-        .map_err(|e| format!("cannot read the box's init pid: {e}"))?;
-    text.trim()
-        .parse()
-        .map_err(|_| format!("corrupt init.pid: {text:?}"))
+/// The box's PID 1, held by a pidfd: a signal or a join reaches that
+/// process or nothing, never one that took its pid after it ended.
+pub(crate) struct Init(OwnedFd);
+
+impl Init {
+    /// `None` when it has ended. `id` is the pid of the `wormhole box`
+    /// that owns the box.
+    pub(crate) fn of(data_home: &Path, id: u32) -> Result<Option<Init>, String> {
+        let file = paths::box_dir(data_home, id).join("init.pid");
+        let text = std::fs::read_to_string(&file)
+            .map_err(|e| format!("cannot read the box's init pid: {e}"))?;
+        let (pid, started) =
+            registry::parse_init(&text).ok_or_else(|| format!("corrupt init.pid: {text:?}"))?;
+        // SAFETY: integers in, a new descriptor or -1 out.
+        #[expect(unsafe_code, reason = "pidfd_open has no wrapper in nix")]
+        let fd = unsafe { nix::libc::syscall(nix::libc::SYS_pidfd_open, pid, 0) };
+        let fd = match i32::try_from(fd) {
+            Ok(fd) if fd >= 0 => fd,
+            _ if Errno::last() == Errno::ESRCH => return Ok(None),
+            _ => return Err(format!("cannot hold the box's init: {}", Errno::last())),
+        };
+        // SAFETY: the kernel just returned it, and nothing else owns it.
+        #[expect(unsafe_code, reason = "a raw descriptor becomes owned once")]
+        let init = Init(unsafe { OwnedFd::from_raw_fd(fd) });
+        // Held first, compared second: a pid reused before the hold has
+        // another start time.
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
+        Ok((registry::start_time(&stat) == Some(started)).then_some(init))
+    }
+
+    pub(crate) fn signal(&self, signal: Signal) -> Result<(), String> {
+        // SAFETY: a descriptor this value owns, a signal number, no siginfo.
+        #[expect(unsafe_code, reason = "pidfd_send_signal has no wrapper in nix")]
+        let sent = unsafe {
+            nix::libc::syscall(
+                nix::libc::SYS_pidfd_send_signal,
+                self.0.as_raw_fd(),
+                signal as nix::libc::c_int,
+                std::ptr::null::<nix::libc::siginfo_t>(),
+                0,
+            )
+        };
+        match sent {
+            0 => Ok(()),
+            _ if Errno::last() == Errno::ESRCH => Ok(()),
+            _ => Err(format!("cannot signal the box's init: {}", Errno::last())),
+        }
+    }
+}
+
+impl AsFd for Init {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        self.0.as_fd()
+    }
 }
 
 pub(crate) fn attach(args: &[String]) -> ! {
@@ -63,6 +112,8 @@ fn attach_box(id: &str, command: Vec<String>, env_args: &[run::EnvArg]) -> ! {
     if let Ok(kept) = Confined::beneath(&paths::home_dir(&data_home, &entry.key())) {
         terminfo::carry(&host, &kept);
     }
-    let init = init_pid(&data_home, entry.pid).unwrap_or_else(|e| fail(&e));
-    boundary::attach(init, &entry.workspace, &command, env)
+    let init = Init::of(&data_home, entry.pid)
+        .unwrap_or_else(|e| fail(&e))
+        .unwrap_or_else(|| fail(&format!("box {id} is ending")));
+    boundary::attach(&init, &entry.workspace, &command, env)
 }

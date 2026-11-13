@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 mod common;
 use common::on_a_terminal;
 use common::sandbox::{Sandbox, an_entry, stderr};
+use wormhole_core::registry;
 
 const BOX_ID: &str = "0123456789ab";
 const ALIAS: &str = "api";
@@ -27,7 +28,9 @@ fn a_running_box(sandbox: &Sandbox, pid: u32) {
     let mut entry = an_entry(pid, sandbox.workspace(), BOX_ID);
     entry.alias = Some(ALIAS.to_owned());
     let box_dir = sandbox.register(&entry);
-    std::fs::write(box_dir.join("init.pid"), format!("{pid}\n")).expect("init.pid");
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).expect("the init's stat");
+    let started = registry::start_time(&stat).expect("a start time");
+    std::fs::write(box_dir.join("init.pid"), registry::init_line(pid, started)).expect("init.pid");
 }
 
 /// The kept home behind that box, without which nothing lists it.
@@ -115,6 +118,26 @@ fn stop_ends_the_box_by_either_form() {
             stderr(&out)
         );
         assert!(out.status.success(), "{wanted}: {}", stderr(&out));
+    }
+}
+
+#[test]
+fn stop_never_signals_a_process_that_took_the_inits_pid() {
+    let lines: [fn(u32) -> String; 2] = [|pid| format!("{pid}\n"), |pid| format!("{pid} 1\n")];
+    for line in lines {
+        let sandbox = Sandbox::new();
+        let mut stranger = an_init();
+        a_running_box(&sandbox, stranger.id());
+        let pidfile = wormhole_core::paths::box_dir(sandbox.data(), stranger.id()).join("init.pid");
+        std::fs::write(pidfile, line(stranger.id())).expect("init.pid");
+        a_kept_home(&sandbox);
+
+        let _ = sandbox.wormhole(&["stop", BOX_ID]);
+        std::thread::sleep(Duration::from_millis(200));
+
+        let survived = matches!(stranger.try_wait(), Ok(None));
+        let _ = stranger.kill();
+        assert!(survived, "stop killed a process that is not the box's init");
     }
 }
 

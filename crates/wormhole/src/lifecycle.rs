@@ -5,7 +5,7 @@ use std::path::Path;
 
 use nix::fcntl::Flock;
 
-use crate::attach::{init_pid, running_box};
+use crate::attach::{Init, running_box};
 use crate::records::{Kept, kept_boxes, report_problems, write_box_record};
 use crate::{data_home, fail, here, image, lock, usage};
 use wormhole_core::{help, home, paths, run, tui};
@@ -13,14 +13,10 @@ use wormhole_core::{help, home, paths, run, tui};
 /// Kills the box's PID 1; its own `wormhole box` sees the exit and cleans
 /// up. `id` is the pid of that `wormhole box`.
 pub(crate) fn stop_box(data_home: &Path, id: u32) -> Result<(), String> {
-    let init = init_pid(data_home, id)?;
-    match nix::sys::signal::kill(
-        nix::unistd::Pid::from_raw(init as i32),
-        nix::sys::signal::Signal::SIGKILL,
-    ) {
-        // Gone before the signal landed is the outcome that was wanted.
-        Ok(()) | Err(nix::errno::Errno::ESRCH) => Ok(()),
-        Err(e) => Err(format!("cannot stop the box's init {init}: {e}")),
+    match Init::of(data_home, id)? {
+        Some(init) => init.signal(nix::sys::signal::Signal::SIGKILL),
+        // Gone before the signal was sent is the outcome that was wanted.
+        None => Ok(()),
     }
 }
 

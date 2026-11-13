@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::confined::Confined;
-use crate::{DEAD, fail, image, replace_file};
+use crate::{DEAD, fail, image, lock, replace_file};
 use wormhole_core::{boxenv, home, paths, registry};
 
 /// One unreadable home goes to `problems` and never hides the rest. An
@@ -104,9 +104,8 @@ pub(crate) fn running_entry(box_dir: &Path) -> Option<registry::Entry> {
 /// Every box whose process still runs, oldest first. Reaps the directories
 /// of those that died.
 ///
-/// Liveness is decided from the directory's name, its owner's pid, before
-/// the entry is read: a dead box is reaped whatever its entry says, even
-/// unreadable or absent.
+/// Liveness is decided before the entry is read: a dead box is reaped
+/// whatever its entry says, even unreadable.
 ///
 /// One unreadable entry is returned beside the others. An unreadable
 /// registry is an error: "no boxes running" would be a lie.
@@ -131,7 +130,7 @@ pub(crate) fn live_boxes(data_home: &Path) -> Result<(Vec<registry::Entry>, Vec<
             }
             continue;
         };
-        if !alive(pid) {
+        if !running(&path, pid) {
             reap(&path);
             continue;
         }
@@ -152,13 +151,16 @@ pub(crate) fn box_dir_pid(box_dir: &Path) -> Option<u32> {
     box_dir.file_name()?.to_str()?.parse().ok()
 }
 
-pub(crate) fn alive(pid: u32) -> bool {
-    PathBuf::from("/proc").join(pid.to_string()).is_dir()
+/// Its `wormhole box` holds the lock, or has not registered yet and is
+/// still there. A pid alone would be reused: a dead box would look alive.
+pub(crate) fn running(box_dir: &Path, pid: u32) -> bool {
+    lock::held(&paths::box_lock(box_dir))
+        || !box_dir.join("box.toml").exists() && PathBuf::from(format!("/proc/{pid}")).is_dir()
 }
 
 /// The O(1) rename makes the directory invisible to `live_boxes` at once.
 /// The deletion of its root copy runs detached, so no scan waits for it.
-fn reap(box_dir: &Path) {
+pub(crate) fn reap(box_dir: &Path) {
     let trash = box_dir.with_extension(DEAD);
     if std::fs::rename(box_dir, &trash).is_err() {
         // Another scan got there first, or it is already gone.

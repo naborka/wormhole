@@ -327,8 +327,16 @@ pub(crate) fn run_box(args: &[String]) -> ! {
     // Registered before the multi-second root copy, so `ps` lists the box
     // and `gc` counts its image as in use while it starts.
     let box_dir = paths::box_dir(&data_home, std::process::id());
+    // One left under this pid is a dead box's: this process has the pid now.
+    if box_dir.exists() {
+        crate::records::reap(&box_dir);
+    }
     std::fs::create_dir_all(&box_dir)
         .unwrap_or_else(|e| fail(&format!("cannot create {}: {e}", box_dir.display())));
+    // Held until this process ends, so running is never judged by a pid.
+    let _running = lock::try_lock(&paths::box_lock(&box_dir))
+        .unwrap_or_else(|e| fail(&e))
+        .unwrap_or_else(|| fail("another process holds this box's directory"));
     register_box(
         &box_dir,
         registry::Entry {

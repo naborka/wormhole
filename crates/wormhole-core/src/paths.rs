@@ -160,6 +160,12 @@ pub fn box_dir(data_home: &Path, pid: u32) -> PathBuf {
     boxes_dir(data_home).join(pid.to_string())
 }
 
+/// Held by the box's `wormhole box` for its whole life: a registered box
+/// whose lock is free is dead, whatever process took its pid since.
+pub fn box_lock(box_dir: &Path) -> PathBuf {
+    box_dir.join("lock")
+}
+
 pub fn baked_env(box_dir: &Path) -> PathBuf {
     box_dir.join("env.toml")
 }

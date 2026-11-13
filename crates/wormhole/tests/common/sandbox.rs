@@ -21,6 +21,8 @@ pub struct Sandbox {
     data: PathBuf,
     config: PathBuf,
     host: PathBuf,
+    /// The locks of the boxes `register` plays running, held as long as the sandbox.
+    running: std::cell::RefCell<Vec<Flock<std::fs::File>>>,
     _temp: tempfile::TempDir,
 }
 
@@ -39,6 +41,7 @@ impl Sandbox {
             config: root.join("config"),
             host,
             root,
+            running: std::cell::RefCell::default(),
             _temp: temp,
         }
     }
@@ -166,7 +169,23 @@ impl Sandbox {
     }
 
     /// What a running box leaves in the registry. Returns its directory.
+    /// A box running, as its `wormhole box` leaves it: the entry, and the
+    /// lock held.
     pub fn register(&self, entry: &registry::Entry) -> PathBuf {
+        let dir = self.register_unlocked(entry);
+        self.hold_box(&dir);
+        dir
+    }
+
+    /// Holds a box directory's lock, as its `wormhole box` would.
+    pub fn hold_box(&self, box_dir: &Path) {
+        self.running
+            .borrow_mut()
+            .push(hold(&paths::box_lock(box_dir)));
+    }
+
+    /// What a box that died without its cleanup leaves: the entry, its lock free.
+    pub fn register_unlocked(&self, entry: &registry::Entry) -> PathBuf {
         let dir = paths::box_dir(&self.data, entry.pid);
         std::fs::create_dir_all(&dir).expect("box dir");
         std::fs::write(

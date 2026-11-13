@@ -36,6 +36,7 @@ use wormhole_core::ca;
 use wormhole_core::launch;
 use wormhole_core::limits;
 use wormhole_core::mount_plan::{self, BOX_HOSTNAME, MountOp, Root, User, home_in_box};
+use wormhole_core::registry;
 use wormhole_core::run::{RootMode, WaitOutcome, exit_code};
 use wormhole_core::spec::{self, BoxSpec, RunsAs, Start};
 
@@ -178,39 +179,27 @@ fn boxed(spec: &BoxSpec, limits: &[String]) -> Result<(Command, tempfile::TempDi
     Ok((child, dir))
 }
 
-/// `init` is the host pid of the box's PID 1. `env` is what the session
-/// declares; the box's own names are added here.
-pub fn attach(init: u32, workspace: &Path, command: &[String], env: BTreeMap<String, String>) -> ! {
+/// `env` is what the session declares; the box's own names are added here.
+pub(crate) fn attach(
+    init: &crate::attach::Init,
+    workspace: &Path,
+    command: &[String],
+    env: BTreeMap<String, String>,
+) -> ! {
     let user = match current_user() {
         Ok(user) => user,
         Err(e) => fail(&e),
     };
     let env = spec::box_env(env, &home_in_box(&user));
-    // All five handles are opened before the first setns: once the mount
-    // namespace is joined, `/proc` is the box's and `init` names another
-    // process there.
-    let handles: Vec<(fs::File, CloneFlags)> = [
-        ("user", CloneFlags::CLONE_NEWUSER),
-        ("uts", CloneFlags::CLONE_NEWUTS),
-        ("ipc", CloneFlags::CLONE_NEWIPC),
-        ("pid", CloneFlags::CLONE_NEWPID),
-        ("mnt", CloneFlags::CLONE_NEWNS),
-    ]
-    .into_iter()
-    .map(|(name, flag)| {
-        let path = format!("/proc/{init}/ns/{name}");
-        match fs::File::open(&path) {
-            Ok(file) => (file, flag),
-            Err(e) => fail(&format!("cannot open {path}: {e}; is the box gone?")),
-        }
-    })
-    .collect();
-    // The user namespace comes first: joining it grants the capabilities
-    // the other joins need.
-    for (handle, flag) in &handles {
-        if let Err(e) = nix::sched::setns(handle, *flag) {
-            fail(&format!("cannot join the box's {flag:?}: {e}"));
-        }
+    // One join through the pidfd: every namespace of that process, the
+    // user namespace first, or none.
+    let all = CloneFlags::CLONE_NEWUSER
+        | CloneFlags::CLONE_NEWUTS
+        | CloneFlags::CLONE_NEWIPC
+        | CloneFlags::CLONE_NEWPID
+        | CloneFlags::CLONE_NEWNS;
+    if let Err(e) = nix::sched::setns(init, all) {
+        fail(&format!("cannot join the box: {e}; is it gone?"));
     }
     // SAFETY: `wormhole` is single-threaded, so the child inherits no
     // lock another thread held.
@@ -320,7 +309,15 @@ pub fn boxed_child(args: &[String]) -> ! {
     match forked {
         Ok(ForkResult::Parent { child }) => {
             if let Some(pidfile) = &spec.pidfile
-                && let Err(e) = fs::write(pidfile, child.as_raw().to_string())
+                && let Err(e) = fs::read_to_string(format!("/proc/{child}/stat"))
+                    .and_then(|stat| {
+                        registry::start_time(&stat)
+                            .ok_or_else(|| std::io::Error::other("its stat names no start time"))
+                    })
+                    .and_then(|started| {
+                        let pid = child.as_raw().unsigned_abs();
+                        fs::write(pidfile, registry::init_line(pid, started))
+                    })
             {
                 fail(&format!("cannot write pidfile {}: {e}", pidfile.display()));
             }
