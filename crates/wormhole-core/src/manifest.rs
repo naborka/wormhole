@@ -132,9 +132,13 @@ fn deserialize_run<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<Str
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Access {
-    /// Host paths the box may see, as written. `~` is expanded by the caller.
+    /// Host paths the box may read, as written. `~` is expanded by the
+    /// caller; a relative path is in the workspace.
     #[serde(default)]
     pub grants: Vec<String>,
+    /// The same, read-write.
+    #[serde(default)]
+    pub writable: Vec<String>,
     /// The one resolver the box uses, build and run alike. Absent: the host's
     /// own `/etc/resolv.conf`, bound read-only.
     #[serde(default)]

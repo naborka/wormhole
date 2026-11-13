@@ -16,6 +16,12 @@ Newest first, in plain words. Details are in the git history.
   same text copied to another folder. A `wormhole.toml` that links out
   of its folder is refused. Approvals made before this are asked once
   more.
+- **Grants are read-only.** `writable` asks for write. The alphaca
+  role's `~/.ssh` was writable, so an agent could add a key and log in
+  to your machine over ssh.
+- **The workspace's `.git` is read-only.** A hook or config the agent
+  wrote there ran in your own git, outside the box. A box that commits
+  says `writable = [".git"]`.
 - **A planted link cannot trick a start** into writing or copying your
   files. Paths the agent owns are opened inside their folder.
 - **`role remove` takes only a name.** `role remove ..` deleted all of

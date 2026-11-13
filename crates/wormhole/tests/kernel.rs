@@ -344,18 +344,44 @@ fn the_home_is_kept_between_starts_and_tmp_is_not() {
 }
 
 #[test]
-fn a_granted_path_is_readable_and_writable_in_the_box() {
+fn a_grant_is_read_only_and_a_writable_path_is_not() {
     let granted = tempfile::tempdir().expect("temp dir");
-    let path = granted.path().to_str().expect("utf-8 temp path");
+    let writable = tempfile::tempdir().expect("temp dir");
+    let read = granted.path().to_str().expect("utf-8 temp path");
+    let write = writable.path().to_str().expect("utf-8 temp path");
     std::fs::write(granted.path().join("in"), "granted\n").expect("write");
-    let real = RealBox::new(&format!("[access]\ngrants = [\"{path}\"]\n"));
+    let real = RealBox::new(&format!(
+        "[access]\ngrants = [\"{read}\"]\nwritable = [\"{write}\"]\n"
+    ));
 
-    let seen = real.out(&format!("cat {path}/in && touch {path}/out"));
+    let seen = real.out(&format!(
+        "cat {read}/in; touch {read}/out 2>/dev/null || echo refused; touch {write}/out"
+    ));
 
-    assert_eq!(seen, "granted");
+    assert_eq!(seen, "granted\nrefused");
+    assert!(!granted.path().join("out").exists());
     assert!(
-        granted.path().join("out").exists(),
+        writable.path().join("out").exists(),
         "write did not reach host"
+    );
+}
+
+#[test]
+fn the_workspace_git_cannot_be_written_or_replaced_unless_writable() {
+    let try_git = "echo '[core]' >> .git/config 2>/dev/null || echo config; \
+                   mv .git gone 2>/dev/null || echo moved";
+    let real = RealBox::new("");
+    std::fs::create_dir(real.workspace().join(".git")).expect(".git");
+    std::fs::write(real.workspace().join(".git/config"), "").expect("config");
+
+    assert_eq!(real.out(try_git), "config\nmoved");
+
+    let real = RealBox::new("[access]\nwritable = [\".git\"]\n");
+    std::fs::create_dir(real.workspace().join(".git")).expect(".git");
+    std::fs::write(real.workspace().join(".git/config"), "").expect("config");
+    assert_eq!(
+        real.out("echo '[core]' >> .git/config && echo written"),
+        "written"
     );
 }
 
@@ -371,17 +397,13 @@ fn an_ungranted_host_path_stays_invisible() {
 }
 
 #[test]
-fn a_relative_grant_is_refused() {
-    let real = RealBox::new("[access]\ngrants = [\"relative/path\"]\n");
+fn a_relative_grant_is_a_read_only_path_in_the_workspace() {
+    let real = RealBox::new("[access]\ngrants = [\"notes\"]\n");
+    std::fs::create_dir(real.workspace().join("notes")).expect("notes");
 
-    let output = real.exec(&[], &["/bin/true"]);
+    let told = real.out("touch notes/x 2>/dev/null || echo refused; touch y && echo free");
 
-    assert!(!output.status.success());
-    assert!(
-        stderr(&output).contains("grant must be an absolute path"),
-        "{}",
-        stderr(&output)
-    );
+    assert_eq!(told, "refused\nfree");
 }
 
 /// A nested user namespace starts with every capability again.

@@ -120,7 +120,7 @@ A recipe could not be read, so nothing is proven either way. Reported, never tak
 ### What a box can reach
 
 **Grant**:
-A host path named in `[access] grants`, mounted read-write. There are none by default.
+A host path named in `[access] grants`, mounted read-only, or in `writable`, read-write. A relative one is in the workspace. There are none by default except the workspace's `.git`, read-only.
 _Avoid_: permission, allow rule, exception
 
 **Credential**:

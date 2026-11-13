@@ -20,8 +20,10 @@ pub struct Start {
     pub root: RootMode,
     pub home: PathBuf,
     pub workspace: PathBuf,
-    /// Host paths bound read-write, as the manifest names them.
+    /// Host paths bound read-only, as the manifest names them.
     pub grants: Vec<String>,
+    /// Host paths bound read-write.
+    pub writable: Vec<String>,
     /// `(host file, path relative to the box home)`, bound read-write.
     pub shared_credentials: Vec<(String, String)>,
     /// A host CA bundle bound over the box's own.

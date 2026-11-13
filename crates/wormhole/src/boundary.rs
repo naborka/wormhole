@@ -49,7 +49,9 @@ const ROOT: &str = "root";
 pub fn plan(start: &Start) -> Result<BoxSpec, String> {
     let user = current_user()?;
     let home = home_in_box(&user);
-    let mut grants = resolve_grants(&start.grants)?;
+    let read_only = [&start.grants[..], &[mount_plan::GIT.to_owned()]].concat();
+    let mut grants = resolve_grants(&start.workspace, &read_only, false)?;
+    grants.extend(resolve_grants(&start.workspace, &start.writable, true)?);
     if let Some(ca) = &start.ca {
         let real =
             fs::canonicalize(ca).map_err(|e| format!("cannot resolve the CA bundle {ca}: {e}"))?;
@@ -513,27 +515,31 @@ fn assert_no_unplanned_rw_mount(ops: &[MountOp]) -> Result<(), String> {
 
 /// Reports what the host says each path really is, so a symlink cannot
 /// smuggle in a target. The plan decides whether the grant is allowed.
-fn resolve_grants(requested: &[String]) -> Result<Vec<mount_plan::Grant>, String> {
-    requested
-        .iter()
-        .map(|path| {
-            let requested = PathBuf::from(path);
-            // A relative path goes through as written: the plan refuses
-            // it with its own error.
-            let resolved = if requested.is_absolute() {
-                fs::canonicalize(&requested)
-                    .map_err(|e| format!("cannot resolve grant {path}: {e}"))?
-            } else {
-                requested.clone()
-            };
-            Ok(mount_plan::Grant {
-                target: requested.clone(),
-                requested,
-                resolved,
-                rw: true,
-            })
-        })
-        .collect()
+/// A relative path is in the workspace, and skipped when the workspace
+/// lacks it: one role serves many workspaces.
+fn resolve_grants(
+    workspace: &Path,
+    paths: &[String],
+    rw: bool,
+) -> Result<Vec<mount_plan::Grant>, String> {
+    let mut grants = Vec::with_capacity(paths.len());
+    for path in paths {
+        let requested = workspace.join(path);
+        let resolved = match fs::canonicalize(&requested) {
+            Ok(resolved) => resolved,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && Path::new(path).is_relative() => {
+                continue;
+            }
+            Err(e) => return Err(format!("cannot resolve grant {path}: {e}")),
+        };
+        grants.push(mount_plan::Grant {
+            target: requested.clone(),
+            requested,
+            resolved,
+            rw,
+        });
+    }
+    Ok(grants)
 }
 
 fn current_user() -> Result<User, String> {

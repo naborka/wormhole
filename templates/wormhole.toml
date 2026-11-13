@@ -35,8 +35,11 @@ run = "claude"
 
 # The box is on the host's network. Everything else of yours is opt-in.
 [access]
-# Host paths the agent may read and write.
+# Host paths the agent may read. A relative path is in the workspace.
 # grants = ["~/some/path"]
+# And may write. ".git" lets it commit, and a hook it writes there runs
+# in your own git.
+# writable = [".git"]
 # Leave out to use the host's own resolver.
 dns = "1.1.1.1"
 # "none": /login in the box. "copy": your login, copied in once.

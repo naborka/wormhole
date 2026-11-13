@@ -2071,12 +2071,19 @@ pub fn preview(manifest: &Manifest, source: &str, image_ready: bool) -> String {
     }
     text.push_str("\nthe box will see:\n");
     text.push_str("  workspace (read-write)\n");
-    if manifest.access.grants.is_empty() {
+    let access = &manifest.access;
+    let git = crate::mount_plan::GIT;
+    if access.writable.iter().all(|path| path != git) {
+        text.push_str("  .git: read-only\n");
+    }
+    if access.grants.is_empty() && access.writable.is_empty() {
         text.push_str("  grants: none\n");
-    } else {
-        for grant in &manifest.access.grants {
-            text.push_str(&format!("  {grant}\n"));
-        }
+    }
+    for grant in &access.grants {
+        text.push_str(&format!("  {grant} (read-only)\n"));
+    }
+    for path in &access.writable {
+        text.push_str(&format!("  {path} (read-write)\n"));
     }
     text.push_str(&format!(
         "  host CA bundle: {}\n",
@@ -2355,6 +2362,7 @@ mod tests {
             "rules = \"rules\"\n",
             "[access]\n",
             "grants = [\"~/some/path\"]\n",
+            "writable = [\"~/scratch\"]\n",
             "dns = \"1.1.1.1\"\n",
             "host_ca = true\n",
             "credentials = \"copy\"\n",
@@ -2368,7 +2376,9 @@ mod tests {
             "claude",
             "claude-fable-5",
             "workspace (read-write)",
-            "~/some/path",
+            ".git: read-only",
+            "~/some/path (read-only)",
+            "~/scratch (read-write)",
             "host CA bundle: trusted",
             "dns: 1.1.1.1",
             "credentials: copy — the host's login, copied once",

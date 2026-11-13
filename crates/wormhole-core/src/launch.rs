@@ -153,8 +153,10 @@ pub fn banner(start: &crate::spec::Start) -> Option<String> {
     if start.root == crate::run::RootMode::Readonly {
         parts.push("root: readonly".to_owned());
     }
-    let grants =
-        start.grants.len() + usize::from(start.ca.is_some()) + start.shared_credentials.len();
+    let grants = start.grants.len()
+        + start.writable.len()
+        + usize::from(start.ca.is_some())
+        + start.shared_credentials.len();
     if grants > 0 {
         parts.push(format!("grants: {grants}"));
     }
@@ -293,6 +295,7 @@ mod tests {
             home: PathBuf::from("/data/homes/proj-0123456789ab"),
             workspace: PathBuf::from("/home/n/proj"),
             grants: Vec::new(),
+            writable: Vec::new(),
             shared_credentials: Vec::new(),
             ca: None,
             dns: None,
@@ -313,5 +316,7 @@ mod tests {
             ".claude/.credentials.json".to_owned(),
         )];
         assert_eq!(banner(&args).as_deref(), Some("grants: 3"));
+        args.writable = vec!["/home/n/scratch".to_owned()];
+        assert_eq!(banner(&args).as_deref(), Some("grants: 4"));
     }
 }

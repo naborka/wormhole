@@ -120,7 +120,10 @@ credentials = "none"
 # the host's CA bundle makes that work.
 host_ca = true
 
+# Read-only: git over ssh works, but no key or ProxyCommand can be added.
 grants = ["~/.ssh"]
+# The agent commits, so a hook it writes in .git runs in your own git.
+writable = [".git"]
 
 # CARGO_HOME stays unset: ~/.cargo is in the kept home, so the registry
 # survives between boxes.

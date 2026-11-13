@@ -366,13 +366,8 @@ pub(crate) fn run_box(args: &[String]) -> ! {
         root: manifest.runtime.rootfs,
         home,
         workspace,
-        grants: manifest
-            .access
-            .grants
-            .iter()
-            .map(|g| seed::expand_home(g))
-            .collect::<Result<_, _>>()
-            .unwrap_or_else(|e| fail(&e)),
+        grants: expand_homes(&manifest.access.grants),
+        writable: expand_homes(&manifest.access.writable),
         shared_credentials,
         ca: seed::host_ca(&manifest)
             .unwrap_or_else(|e| fail(&e))
@@ -398,6 +393,15 @@ pub(crate) fn run_box(args: &[String]) -> ! {
     });
     image::discard(&box_dir);
     std::process::exit(code);
+}
+
+/// `~` in a manifest path is the host's home.
+fn expand_homes(paths: &[String]) -> Vec<String> {
+    paths
+        .iter()
+        .map(|path| seed::expand_home(path))
+        .collect::<Result<_, _>>()
+        .unwrap_or_else(|e| fail(&e))
 }
 
 fn box_alias(

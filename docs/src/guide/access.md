@@ -13,9 +13,15 @@ namespace, so the network is the one thing not denied by default.
   With `rootfs = "readonly"` it is the image itself, read-only.
 - **Workspace:** read-write, at its real path. Files the agent writes
   are yours, because the box runs as your user.
-- **Grants:** each named path, at its real path. Symlinks, `..` and
-  overlap with the workspace are refused, so a grant is always what it
-  looks like.
+- **`.git`:** read-only, because your own git runs the hooks and config
+  in it. A box that commits needs `writable = [".git"]`, and then a hook
+  it writes runs on your machine. A repository the agent creates inside
+  the workspace is not protected.
+- **Grants:** each named path, at its real path, read-only, or
+  read-write when named in `writable`. A relative path is in the
+  workspace: `grants = [".vscode"]` keeps the agent from editing it.
+  Symlinks, `..` and a path holding the workspace are refused, so a
+  grant is always what it looks like.
 - **Home:** the box's kept `$HOME`. wormhole writes the instructions,
   the hook, the rules, the agent's first-run answers and, only if you
   chose a credentials mode, your login. Those writes go through a folder

@@ -152,12 +152,14 @@ fixed = ""
 credentials = "none"       # or "copy", "share"
 dns = "1.1.1.1"            # absent: your machine's resolver
 host_ca = false
-# grants = ["~/some/path"] # only when you mean it
+# grants = ["~/some/path"] # read-only, only when you mean it
+# writable = [".git"]       # read-write
 ```
 
 | Key | Meaning |
 |---|---|
-| `grants` | Host paths the box may use, read-write, at their real paths. `~` is your home. Symlinks, `..` and overlap with the workspace are refused |
+| `grants` | Host paths the box may read, at their real paths. `~` is your home; a relative path is in the workspace. Symlinks, `..` and a path holding the workspace are refused |
+| `writable` | The same, read-write. `".git"` lets the agent commit; the workspace's `.git` is read-only otherwise |
 | `credentials` | `"none"` (default), `"copy"` or `"share"`. See [credentials](credentials.md) |
 | `dns` | The resolver for the box and the build. Absent: your machine's `/etc/resolv.conf`, read-only |
 | `host_ca` | Adds your machine's CA bundle to what the box trusts, and points every TLS client at it. The build box too. See [TLS](access.md#tls-and-host_ca) |

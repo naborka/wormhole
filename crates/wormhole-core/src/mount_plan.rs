@@ -132,6 +132,10 @@ impl MountOp {
     }
 }
 
+/// Read-only in the box unless `writable` names it: the host's git runs
+/// the hooks and config the agent would write there.
+pub const GIT: &str = ".git";
+
 /// The build box's throwaway directory, and the only place an artifact may
 /// land. A tmpfs: a file bound anywhere else would leave an empty mount
 /// point in the finished image.
@@ -300,7 +304,7 @@ impl fmt::Display for PlanError {
             ),
             PlanError::GrantOverlapsWorkspace(p) => write!(
                 f,
-                "grant {} overlaps the workspace, which is already mounted rw",
+                "grant {} holds the workspace, which is already mounted rw",
                 p.display()
             ),
         }
@@ -484,7 +488,8 @@ fn validate_and_normalize(workspace: &Path, grants: &[Grant]) -> Result<Vec<Gran
                 resolved: g.resolved.clone(),
             });
         }
-        if g.requested.starts_with(workspace) || workspace.starts_with(&g.requested) {
+        // One inside the workspace is mounted over it: how `.git` is read-only.
+        if workspace.starts_with(&g.requested) {
             return Err(PlanError::GrantOverlapsWorkspace(g.requested.clone()));
         }
     }
@@ -1164,8 +1169,20 @@ mod tests {
     }
 
     #[test]
-    fn grant_overlapping_workspace_is_rejected_both_directions() {
-        for path in ["/home/nabor/proj/sub", "/home/nabor"] {
+    fn a_grant_inside_the_workspace_is_mounted_over_it() {
+        let ops = plan(&[Grant::direct("/home/nabor/proj/.git", false)]).expect("planned");
+        let at = |target: &str| {
+            ops.iter()
+                .position(|op| op.mount_point() == Some(Path::new(target)))
+        };
+        let git = at("/home/nabor/proj/.git").expect("the .git bind");
+        assert!(at("/home/nabor/proj") < Some(git));
+        assert!(matches!(ops[git], MountOp::Bind { rw: false, .. }));
+    }
+
+    #[test]
+    fn a_grant_holding_the_workspace_is_rejected() {
+        for path in ["/home/nabor/proj", "/home/nabor"] {
             let g = Grant::direct(path, false);
             assert_eq!(
                 plan(&[g]),

@@ -17,6 +17,7 @@ else of your machine is there.
 | Stealing the login you did hand over | nothing | your choice |
 | Sending data out | nothing: the box is on your network | your choice |
 | Reading files outside the folder | they are not mounted | strong |
+| A hook or config your own git later runs | the workspace's `.git` is read-only | strong, unless the box commits |
 | A planted link that leads a start onto your files | the kernel opens the agent's paths inside their folder (`openat2`) | strong |
 | Escaping through the kernel | no capabilities, `no_new_privs`, seccomp | weak |
 | Eating CPU, memory or processes | `[limits]`, when the manifest asks | needs systemd |
@@ -68,7 +69,9 @@ A path is there only if this table names it.
 | `/dev/null`, `zero`, `full`, `random`, `urandom`, `tty`, `/dev/pts` | | six devices and the box's own terminals |
 | `/etc/passwd`, `group`, `hosts` | | written by wormhole |
 | `/etc/resolv.conf` | read-only | `[access] dns`, or your machine's file |
-| each grant | read-write | `[access] grants` |
+| the workspace's `.git` | read-only | unless `writable` names it |
+| each grant | read-only | `[access] grants` |
+| each writable path | read-write | `[access] writable` |
 | your CA bundle | read-only | `[access] host_ca` |
 | a shared login file | read-write | `credentials = "share"` |
 
@@ -170,6 +173,10 @@ A box is a kept home with an id, plus the sandbox that runs from it.
    edits. A box used from several folders lets each agent read what the
    others left.
 9. **Taking a grant back.** Stop the box.
+10. **Files your tools run later.** A box with `writable = [".git"]`
+    can plant a git hook, and any box can make a new repository or an
+    `.envrc` inside the workspace. A relative grant makes such a path
+    read-only.
 
 ## Two crates
 
