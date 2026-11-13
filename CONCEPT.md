@@ -133,10 +133,11 @@ A workspace and a role use the same file.
   remote role is a git repository pinned to a commit, and the commit id
   is the proof.
 - **Nothing runs unapproved.** A pinned role is approved at `role add`,
-  per commit. A recipe on this machine is approved by its exact text at
-  its first start, and any change asks again. With no terminal to ask
-  on, the start is refused. This matters because the box can edit its
-  workspace's `wormhole.toml`.
+  per commit. A recipe on this machine is approved by its exact text in
+  its own file at its first start. Any change asks again, and so does
+  the same text in another folder. With no terminal to ask on, the start
+  is refused. This matters because the box can edit its workspace's
+  `wormhole.toml`.
 
 ## Boxes
 

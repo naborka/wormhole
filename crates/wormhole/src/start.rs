@@ -56,12 +56,14 @@ pub(crate) fn init_cmd(args: &[String]) -> ! {
     std::fs::write(&path, STARTER)
         .unwrap_or_else(|e| fail(&format!("cannot write {MANIFEST}: {e}")));
     // Whoever ran `init` asked for exactly this recipe.
-    let approval =
-        paths::recipe_approval(&data_home(), &wormhole_core::sha256_hex(STARTER.as_bytes()));
+    let written = std::env::current_dir()
+        .unwrap_or_else(|e| fail(&format!("cannot resolve this folder: {e}")))
+        .join(MANIFEST);
+    let approval = paths::recipe_approval(&data_home(), &written, STARTER);
     crate::replace_file(&approval, MANIFEST).unwrap_or_else(|e| fail(&e));
     // The starter runs shell on this machine when the image is built, so
     // its preview is printed here, not left for somebody to find.
-    let preview = roles::preview_of(Path::new("."), WORKSPACE_LABEL).unwrap_or_else(|e| fail(&e));
+    let preview = roles::preview(STARTER, WORKSPACE_LABEL).unwrap_or_else(|e| fail(&e));
     print!("{preview}");
     println!("wrote {MANIFEST}; `wormhole box` starts a box from it");
     std::process::exit(0);

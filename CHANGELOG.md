@@ -12,7 +12,10 @@ Newest first, in plain words. Details are in the git history.
   passes.
 - **A box cannot widen itself.** The agent could edit `wormhole.toml`
   and the next start obeyed. Now a recipe runs only once you approve its
-  exact text, and any change asks again.
+  exact text in its own file. Any change asks again, and so does the
+  same text copied to another folder. A `wormhole.toml` that links out
+  of its folder is refused. Approvals made before this are asked once
+  more.
 - **A planted link cannot trick a start** into writing or copying your
   files. Paths the agent owns are opened inside their folder.
 - **`role remove` takes only a name.** `role remove ..` deleted all of

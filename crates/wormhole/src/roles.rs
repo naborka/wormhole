@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use wormhole_core::{manifest, paths, recipe, source};
 
+use crate::confined::Confined;
 use crate::{MANIFEST, config_home, data_home, fail, image, panel, replace_file, usage};
 
 pub(crate) fn role_cmd(args: &[String]) -> ! {
@@ -184,10 +185,26 @@ pub(crate) fn listed(data_home: &Path) -> Vec<wormhole_core::tui::RoleRow> {
 /// One body, so `add`, `show` and the approval screen cannot show
 /// different recipes.
 pub(crate) fn preview_of(dir: &Path, source_line: &str) -> Result<String, String> {
-    let path = dir.join(MANIFEST);
-    let text = std::fs::read_to_string(&path)
-        .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-    let manifest = manifest::parse(&text).map_err(|e| e.to_string())?;
+    preview(&read_recipe(dir)?, source_line)
+}
+
+/// The one read of a recipe. A link out of its folder is refused: a box
+/// may own the folder, and an approval names the file, not a target.
+fn read_recipe(dir: &Path) -> Result<String, String> {
+    Confined::beneath(dir)?
+        .read_text(MANIFEST)?
+        .ok_or_else(|| format!("cannot read {}: no such file", dir.join(MANIFEST).display()))
+}
+
+/// Where a manifest is, however it was reached: `.`, a link, a full path.
+fn placed(dir: &Path) -> Result<PathBuf, String> {
+    std::fs::canonicalize(dir)
+        .map(|dir| dir.join(MANIFEST))
+        .map_err(|e| format!("cannot resolve {}: {e}", dir.display()))
+}
+
+pub(crate) fn preview(text: &str, source_line: &str) -> Result<String, String> {
+    let manifest = manifest::parse(text).map_err(|e| e.to_string())?;
     let image = paths::image_dir(&data_home(), &recipe::digest(&manifest.image));
     Ok(wormhole_core::tui::preview(
         &manifest,
@@ -395,21 +412,23 @@ pub(crate) struct Resolved {
     pub(crate) approval: Approval,
 }
 
-/// What a person must have agreed to before this recipe runs: the text of
-/// every manifest on this machine the start read, by digest. A box can
+/// What a person must have agreed to before this recipe runs: every
+/// manifest on this machine the start read, by place and text. A box can
 /// write its workspace, and a role kept in a directory can change at any
 /// time. A pinned role was approved by its commit and adds nothing here.
 pub(crate) struct Approval {
-    digests: Vec<String>,
+    read: Vec<(PathBuf, String)>,
+    /// The recipe as read once: hashed, parsed, and shown from this.
+    text: String,
     recipe: PathBuf,
     label: String,
 }
 
 impl Approval {
     fn missing(&self, data_home: &Path) -> Vec<PathBuf> {
-        self.digests
+        self.read
             .iter()
-            .map(|digest| paths::recipe_approval(data_home, digest))
+            .map(|(manifest, text)| paths::recipe_approval(data_home, manifest, text))
             .filter(|approval| !approval.is_file())
             .collect()
     }
@@ -436,8 +455,7 @@ impl Approval {
                 self.recipe.display()
             ));
         }
-        let dir = self.recipe.parent().unwrap_or(Path::new("."));
-        if !panel::confirm(&preview_of(dir, &self.label)?)? {
+        if !panel::confirm(&preview(&self.text, &self.label)?)? {
             return Err("not approved; nothing was started".to_owned());
         }
         self.record(data_home)
@@ -481,17 +499,12 @@ pub(crate) fn try_resolve_manifest_in(
     role: Option<&str>,
     fetch: Fetch,
 ) -> Result<Resolved, String> {
-    let workspace_manifest = workspace.join(MANIFEST);
-    let read = |path: &Path| {
-        std::fs::read_to_string(path).map_err(|e| format!("cannot read {}: {e}", path.display()))
-    };
-    let digest = |text: &str| wormhole_core::sha256_hex(text.as_bytes());
     // The workspace's own file is read only when no `--role` was typed,
     // and then it is part of what is approved, whether it is a recipe or
     // one line naming a role: which role a workspace runs is policy too.
     let own = match role {
-        None if workspace_manifest.is_file() => Some(read(&workspace_manifest)?),
-        _ => None,
+        None => Confined::beneath(workspace)?.read_text(MANIFEST)?,
+        Some(_) => None,
     };
     // Asked before the manifest is parsed: one that names a role carries
     // no `[image]`, so it would not parse.
@@ -500,13 +513,16 @@ pub(crate) fn try_resolve_manifest_in(
         (None, Some(text)) => manifest::names_a_role(text).map_err(|e| e.to_string())?,
         (None, None) => None,
     };
-    let mut digests: Vec<String> = own.iter().map(|text| digest(text)).collect();
+    let mut read = Vec::new();
+    if let Some(text) = &own {
+        read.push((placed(workspace)?, text.clone()));
+    }
     let (dir, role, text) = match (named, own) {
         (Some(typed), _) => {
             let at = role_at(&typed, fetch)?;
-            let text = read(&at.dir.join(MANIFEST))?;
+            let text = read_recipe(&at.dir)?;
             if !at.pinned {
-                digests.push(digest(&text));
+                read.push((placed(&at.dir)?, text.clone()));
             }
             let role = Role {
                 source: at.source,
@@ -524,7 +540,8 @@ pub(crate) fn try_resolve_manifest_in(
     };
     let manifest = manifest::parse(&text).map_err(|e| e.to_string())?;
     let approval = Approval {
-        digests,
+        read,
+        text,
         recipe: dir.join(MANIFEST),
         label: role.as_ref().map_or_else(
             || crate::WORKSPACE_LABEL.to_owned(),

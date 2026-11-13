@@ -154,7 +154,7 @@ The fetched commit on disk. Never changed, and shared by every role pinned to it
 _Avoid_: clone, cache
 
 **Approval**:
-Your yes after seeing the whole recipe. A pinned role is approved at `role add`, once per commit, for the whole machine. A recipe on this machine is approved by its exact text at its first start, and any change needs a new yes. With no terminal to ask on, the start is refused.
+Your yes after seeing the whole recipe. A pinned role is approved at `role add`, once per commit, for the whole machine. A recipe on this machine is approved by its exact text in its own file at its first start; any change, or the same text in another file, needs a new yes. With no terminal to ask on, the start is refused.
 _Avoid_: trust, consent, permission
 
 ### Safety

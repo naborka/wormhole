@@ -207,8 +207,9 @@ pub fn approve_under(root: &Path, data: &Path) {
         if kind.is_dir() {
             approve_under(&path, data);
         } else if kind.is_file() && entry.file_name() == "wormhole.toml" {
-            let text = std::fs::read(&path).expect("manifest");
-            let approval = paths::recipe_approval(data, &wormhole_core::sha256_hex(&text));
+            let text = std::fs::read_to_string(&path).expect("manifest");
+            let place = path.canonicalize().expect("canonical manifest");
+            let approval = paths::recipe_approval(data, &place, &text);
             std::fs::create_dir_all(approval.parent().expect("approvals dir")).expect("dir");
             std::fs::write(approval, path.display().to_string()).expect("approval");
         }

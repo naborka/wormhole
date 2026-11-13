@@ -11,8 +11,9 @@ use common::{on_a_terminal, said, shown};
 const NOT_APPROVED: &str = "has not been approved";
 
 fn approval_of(sandbox: &Sandbox, manifest: &std::path::Path) -> std::path::PathBuf {
-    let text = std::fs::read(manifest).expect("manifest");
-    paths::recipe_approval(sandbox.data(), &wormhole_core::sha256_hex(&text))
+    let text = std::fs::read_to_string(manifest).expect("manifest");
+    let place = manifest.canonicalize().expect("canonical manifest");
+    paths::recipe_approval(sandbox.data(), &place, &text)
 }
 
 #[test]
@@ -92,6 +93,43 @@ fn declining_on_a_terminal_starts_nothing() {
 }
 
 #[test]
+fn a_recipe_approved_in_one_place_is_asked_again_in_another() {
+    let sandbox = Sandbox::new();
+    let base = sandbox.rootfs();
+    let wide = "[access]\ngrants = [\"/etc\"]\n";
+    let elsewhere = write_manifest(&sandbox.dir("elsewhere"), &base, wide);
+    let mut there = sandbox.command_unapproved(&["build"]);
+    there.current_dir(&elsewhere);
+    on_a_terminal(there, "enter start", b"\r");
+
+    // What a box could copy into its own workspace.
+    write_manifest(sandbox.workspace(), &base, wide);
+    let refused = sandbox
+        .command_unapproved(&["build"])
+        .output()
+        .expect("spawns");
+
+    assert!(said(&refused).contains(NOT_APPROVED), "{}", said(&refused));
+}
+
+#[test]
+fn a_manifest_linked_from_outside_its_folder_is_refused() {
+    let sandbox = Sandbox::new();
+    let approved = write_manifest(&sandbox.dir("approved"), &sandbox.rootfs(), "");
+    std::os::unix::fs::symlink(
+        approved.join("wormhole.toml"),
+        sandbox.workspace().join("wormhole.toml"),
+    )
+    .expect("link");
+
+    let refused = sandbox.build();
+
+    let why = said(&refused);
+    assert!(!refused.status.success(), "{why}");
+    assert!(why.contains("wormhole.toml"), "{why}");
+}
+
+#[test]
 fn a_role_kept_in_a_directory_is_approved_by_its_text_too() {
     let sandbox = Sandbox::new();
     let role = write_manifest(&sandbox.path().join("role"), &sandbox.rootfs(), "");
@@ -155,13 +193,16 @@ fn init_approves_the_recipe_it_writes() {
 }
 
 #[test]
-fn a_manifest_text_is_what_is_approved_not_the_file() {
+fn an_approval_is_of_one_text_in_one_file() {
     let sandbox = Sandbox::new();
     let text = a_manifest(&Base::nowhere("here"), "");
     let other = a_manifest(&Base::nowhere("there"), "");
+    let file = std::path::Path::new("/w/wormhole.toml");
+    let approval = |file, text| paths::recipe_approval(sandbox.data(), file, text);
 
+    assert_ne!(approval(file, &text), approval(file, &other));
     assert_ne!(
-        paths::recipe_approval(sandbox.data(), &wormhole_core::sha256_hex(text.as_bytes())),
-        paths::recipe_approval(sandbox.data(), &wormhole_core::sha256_hex(other.as_bytes())),
+        approval(file, &text),
+        approval(std::path::Path::new("/v/wormhole.toml"), &text)
     );
 }
