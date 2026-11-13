@@ -112,7 +112,7 @@ fn links_between_pages_point_at_wiki_page_names() {
 
 #[test]
 fn links_that_do_not_name_a_page_are_left_alone() {
-    let untouched = "[Repo](https://github.com/naborka/wormhole/blob/dev/PLAN.md)\n\
+    let untouched = "[Repo](https://github.com/naborka/wormhole/blob/dev/STATUS.md)\n\
                      [Below](#the-manifest)\n\
                      [Manifest](wormhole.toml)\n";
     let book = Book::new();
