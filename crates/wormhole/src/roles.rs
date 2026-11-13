@@ -326,7 +326,7 @@ fn fetch_pin(data_home: &Path, pinned: &source::Source) -> Result<(), String> {
         )
     };
     let fetched = git(&["init", "--quiet"])
-        .and_then(|()| git(&["fetch", "--quiet", "--depth", "1", &pinned.url, &pinned.sha]))
+        .and_then(|()| git(&["fetch", "-q", "--depth=1", "--", &pinned.url, &pinned.sha]))
         .and_then(|()| git(&["checkout", "--quiet", "FETCH_HEAD"]))
         .and_then(|()| {
             if partial.join(MANIFEST).is_file() {

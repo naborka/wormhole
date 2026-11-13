@@ -6,6 +6,10 @@ Newest first, in plain words. Details are in the git history.
 
 ### Safety
 
+- **A role line cannot run a command on your machine.** A manifest
+  could name `--upload-pack=<command>@<sha>` as its role, and `git
+  fetch` ran it before any approval. Now only a repository address
+  passes.
 - **A box cannot widen itself.** The agent could edit `wormhole.toml`
   and the next start obeyed. Now a recipe runs only once you approve its
   exact text, and any change asks again.

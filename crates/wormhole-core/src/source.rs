@@ -28,6 +28,7 @@ pub struct Source {
 pub enum SourceError {
     Unpinned(String),
     NotARepo(String),
+    NotAnAddress(String),
     UnusableName(String),
     BadVersion(String),
     Unreadable(String),
@@ -44,6 +45,11 @@ impl fmt::Display for SourceError {
             SourceError::NotARepo(text) => {
                 write!(f, "{text} is not owner/repo")
             }
+            SourceError::NotAnAddress(text) => write!(
+                f,
+                "{text} is not a repository: use https://, ssh://, git@, file://, \
+                 github: or an absolute path"
+            ),
             SourceError::UnusableName(name) => {
                 write!(f, "{}, so pass --as <name>", unusable_name(name))
             }
@@ -57,6 +63,12 @@ impl fmt::Display for SourceError {
 
 fn is_remote_ref(text: &str) -> bool {
     SCHEMES.iter().any(|scheme| text.starts_with(scheme))
+}
+
+/// What reaches `git fetch` as a repository. Anything else could be read
+/// as an option (`--upload-pack=…`) or a helper program (`ext::…`).
+fn is_address(url: &str) -> bool {
+    is_remote_ref(url) || url.starts_with('/')
 }
 
 /// What a role reference names, before anything on disk is looked at.
@@ -109,8 +121,12 @@ pub fn is_source(text: &str) -> bool {
 /// A remote ref as typed: a URL or `github:owner/repo`, then `@` and the commit.
 pub fn parse_ref(text: &str) -> Result<Source, SourceError> {
     let (address, sha) = pin_of(text).ok_or_else(|| SourceError::Unpinned(text.to_owned()))?;
+    let url = expand(address)?;
+    if !is_address(&url) {
+        return Err(SourceError::NotAnAddress(url));
+    }
     Ok(Source {
-        url: expand(address)?,
+        url,
         sha: sha.to_owned(),
     })
 }
@@ -189,6 +205,9 @@ pub fn parse(text: &str) -> Result<Source, SourceError> {
     // A pointer is hand-editable: a `sha` that is really a branch name would float the role.
     if !is_sha(&source.sha) {
         return Err(SourceError::Unpinned(source.sha));
+    }
+    if !is_address(&source.url) {
+        return Err(SourceError::NotAnAddress(source.url));
     }
     Ok(source)
 }
@@ -482,6 +501,30 @@ mod tests {
         let text = to_toml(&source).expect("serializes");
         assert!(text.contains("version = 1"), "{text}");
         assert_eq!(parse(&text), Ok(source));
+    }
+
+    #[test]
+    fn an_address_git_could_take_for_an_option_or_a_command_is_refused() {
+        for bad in [
+            "--upload-pack=touch x;: /x",
+            "-c",
+            "ext::sh -c touch% x",
+            "relative/mirror",
+        ] {
+            assert!(
+                matches!(
+                    parse_ref(&format!("{bad}@{SHA}")),
+                    Err(SourceError::NotAnAddress(_))
+                ),
+                "{bad}"
+            );
+            let pointer = format!("version = 1\nurl = \"{bad}\"\nsha = \"{SHA}\"\n");
+            assert!(
+                matches!(parse(&pointer), Err(SourceError::NotAnAddress(_))),
+                "{bad}"
+            );
+        }
+        assert!(parse_ref(&format!("/srv/mirrors/role@{SHA}")).is_ok());
     }
 
     #[test]
