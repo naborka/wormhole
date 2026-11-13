@@ -89,5 +89,4 @@ through the pane's process group, and says whether it is working, blocked
 or done. Do not run tmux inside a herdr pane: herdr cannot see an agent
 behind it.
 
-Why each of these, with sources: `docs/research/tmux-free.md`,
-`docs/research/remote-control.md` and ADR 0006.
+Why each of these: ADR 0006, `docs/adr/0006-a-box-keeps-its-terminal.md`.

@@ -61,8 +61,7 @@ fn every_alpine_recipe_installs(packages: &[&str]) {
 }
 
 /// Alpine's `grep`, `find`, `sed`, `diff`, `tar` and `tree` are BusyBox
-/// applets that refuse the GNU flags agents and rtk pass. Measured in
-/// `docs/research/box-tools.md`.
+/// applets that refuse the GNU flags agents and rtk pass.
 #[test]
 fn every_alpine_recipe_this_repo_ships_installs_the_gnu_tools() {
     every_alpine_recipe_installs(&[

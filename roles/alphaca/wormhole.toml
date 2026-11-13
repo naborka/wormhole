@@ -33,7 +33,7 @@ packages = [
   "build-base",
 
   # GNU, not BusyBox. Agents write GNU flags and rtk passes `--null` to
-  # grep; BusyBox refuses both. Measured in docs/research/box-tools.md.
+  # grep; BusyBox refuses both.
   "grep",
   "findutils",
   "sed",

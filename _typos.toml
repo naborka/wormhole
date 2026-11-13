@@ -6,9 +6,7 @@ ratatui = "ratatui"
 ocation = "ocation"
 
 [default.extend-identifiers]
-HashiCorp = "HashiCorp"
-# Seccomp prose: conditions ANDed, rules ORed.
-ANDed = "ANDed"
+# Seccomp prose: rules ORed.
 ORed = "ORed"
 
 [default]
@@ -16,8 +14,4 @@ extend-ignore-re = [
   # Box ids and key fingerprints are hex, not words.
   "\\b[0-9a-f]{12}\\b",
   "\\b[0-9A-F]{4}\\b",
-  # Quoted as a typo on purpose, in the research notes.
-  "`boxs`",
-  # A quoted "(mis)features".
-  "\\(mis\\)",
 ]
