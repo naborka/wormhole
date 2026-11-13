@@ -49,7 +49,7 @@ A name you give a box or a role. Local and changeable; one alias names one box. 
 _Avoid_: name (a manifest has one too), label, tag, handle
 
 **Boundary**:
-The namespaces a box runs behind: user, mount, UTS and PID. No network namespace.
+The namespaces a box runs behind: user, mount, UTS, IPC and PID. No network namespace.
 _Avoid_: jail, isolation level
 
 ### Images

@@ -10,8 +10,8 @@
 //! `clone3` requires it. Its flags sit behind a pointer the filter cannot
 //! read, and ENOSYS sends glibc to `clone`, whose flags it can.
 //!
-//! Inherited across `execve` and by every child. The build box is left
-//! unfiltered: it installs as root-in-userns and holds nothing of the host.
+//! Inherited across `execve` and by every child. The build box gets it
+//! too: it runs package scripts and is on the host's network.
 
 use nix::libc;
 use seccompiler::{

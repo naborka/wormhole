@@ -71,7 +71,7 @@ fn main() {
         "--version" | "-V" => version_cmd(rest),
         // wormhole's own re-entries, not for anybody to type.
         "__boxed" => boundary::boxed_child(rest),
-        "__probe" => probes::child_probe(),
+        "__probe" => probes::child_probe(rest),
         _ => match COMMANDS.iter().find(|(known, _)| *known == name) {
             Some((_, run)) => run(rest),
             None => usage("unknown command"),

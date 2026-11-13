@@ -22,6 +22,12 @@ Newest first, in plain words. Details are in the git history.
 - **The workspace's `.git` is read-only.** A hook or config the agent
   wrote there ran in your own git, outside the box. A box that commits
   says `writable = [".git"]`.
+- **The box cannot reach your machine's abstract sockets** (X11,
+  D-Bus) on Linux 6.12 or newer, and has its own IPC namespace, so no
+  shared memory with your desktop either.
+- **Files your shell left open no longer reach the box.**
+- **The build box is narrowed too:** the same filter, `no_new_privs`,
+  and no admin capability.
 - **A planted link cannot trick a start** into writing or copying your
   files. Paths the agent owns are opened inside their folder.
 - **`role remove` takes only a name.** `role remove ..` deleted all of
@@ -46,7 +52,7 @@ Newest first, in plain words. Details are in the git history.
 - A mistyped command shows its usage. Refusals exit 1, mistakes exit 2.
 - A failed start leaves one box to resume, not a new home per retry.
 - `gc --unreferenced` also removes fetched role commits no role uses.
-- `doctor` runs five checks, each for something a box needs.
+- `doctor` runs six checks, each for something a box needs.
 - Base archives from `docker export`, images with a linked
   `/etc/resolv.conf`, a path inside a granted folder, `package_sources`
   alone, and `share` then `copy` all work now.

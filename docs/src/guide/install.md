@@ -15,7 +15,7 @@ Then check your machine:
 wormhole doctor
 ```
 
-It runs five checks and says what works and what does not. Exit code 0
+It runs six checks and says what works and what does not. Exit code 0
 means boxes will run.
 
 Then read the tool itself. It is one page:
@@ -27,7 +27,7 @@ wormhole help
 ## Requirements
 
 - Rust 1.97 or newer, to build it.
-- Linux 5.6 or newer with unprivileged user namespaces. Most desktop
+- Linux 5.11 or newer with unprivileged user namespaces. Most desktop
   distros have them on.
 - `curl` and `tar`. Btrfs or XFS make image copies free; other
   filesystems work, only slower.

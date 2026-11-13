@@ -41,11 +41,26 @@ pub struct Start {
 pub enum RunsAs {
     /// Your own uid, with no capability and behind the seccomp filter.
     You,
-    /// Uid 0 in the box, capabilities kept. The build only.
+    /// Uid 0 in the box, with what unpacking packages needs. The build only.
     Root,
 }
 
 impl RunsAs {
+    /// The capability bounding set the box keeps, as a mask. The build
+    /// keeps Docker's default set, less the network and audit ones, which
+    /// mean nothing on the host's network: never CAP_SYS_ADMIN.
+    #[must_use]
+    pub fn kept_capabilities(self) -> u64 {
+        match self {
+            RunsAs::You => 0,
+            // CHOWN, DAC_OVERRIDE, FOWNER, FSETID, KILL, SETGID, SETUID,
+            // SETPCAP, SYS_CHROOT, MKNOD, SETFCAP.
+            RunsAs::Root => [0, 1, 3, 4, 5, 6, 7, 8, 18, 27, 31]
+                .iter()
+                .fold(0, |mask, bit| mask | 1 << bit),
+        }
+    }
+
     /// The one line of the box's uid or gid map. Outside is always you.
     #[must_use]
     pub fn id_map(self, id: u32) -> String {

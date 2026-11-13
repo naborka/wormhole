@@ -6,7 +6,7 @@ line, and the one thing a list of mounts cannot show.
 
 ## Inside the box
 
-A box is user, mount, UTS and PID namespaces. There is no network
+A box is user, mount, UTS, IPC and PID namespaces. There is no network
 namespace, so the network is the one thing not denied by default.
 
 - **Root filesystem:** a throwaway copy of the image, deleted on exit.
@@ -62,7 +62,7 @@ Five more things always hold:
   `wormhole` that started it, so closing the terminal stops the agent.
 
 `wormhole attach` gets the same treatment: no capabilities,
-`no_new_privs`, seccomp.
+`no_new_privs`, seccomp, Landlock.
 
 ## What it can connect to
 
@@ -70,10 +70,10 @@ Anything your machine can. wormhole filters no connection. What it
 controls is what of your machine the box can read and write, and which
 login it uses.
 
-That includes UNIX sockets in the abstract namespace, like an X11
-display or a D-Bus bus, because they belong to the network namespace.
-Services that check a credential of their own stay shut: X11 wants a
-cookie file the box does not have.
+UNIX sockets in the abstract namespace, like an X11 display or a D-Bus
+bus, belong to the network namespace, so only Landlock keeps the box
+from them. It needs Linux 6.12; `wormhole doctor` says whether yours
+has it.
 
 A service with no check at all is a way out of every box. Keep two off
 a machine that runs boxes: moshi-hook's gateway on `127.0.0.1:24543`,

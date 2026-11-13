@@ -24,7 +24,8 @@ else of your machine is there.
 
 ## The boundary
 
-wormhole builds the box itself from user, mount, UTS and PID namespaces.
+wormhole builds the box itself from user, mount, UTS, IPC and PID
+namespaces.
 No network namespace, no daemon, no root, no container runtime.
 
 Before the agent runs:
@@ -36,6 +37,14 @@ Before the agent runs:
   `perf_event_open`, `userfaultfd`, `kexec`, modules,
   `open_by_handle_at`, x32 calls, and `TIOCSTI` and `TIOCLINUX`, which
   could type into your shell.
+- **Landlock** stops connections to your machine's abstract sockets,
+  like an X11 display or a D-Bus bus, which no mount can hide. It needs
+  Linux 6.12; `wormhole doctor` says whether yours has it.
+- **Inherited files close.** Whatever your shell left open does not
+  reach the agent.
+
+The build box gets the same narrowing, except that it keeps the
+capabilities unpacking packages needs. Never the admin one.
 
 The filter lists what is denied, not what is allowed: an allow list
 would break builds on calls nobody thought of. A denied call answers

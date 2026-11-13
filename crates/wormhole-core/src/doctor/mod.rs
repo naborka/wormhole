@@ -13,15 +13,17 @@ pub enum Probe {
     ConfinedPaths,
     Limits,
     Reflink,
+    Landlock,
 }
 
 impl Probe {
-    pub const ALL: [Probe; 5] = [
+    pub const ALL: [Probe; 6] = [
         Probe::UserNamespaces,
         Probe::MaxUserNamespaces,
         Probe::ConfinedPaths,
         Probe::Limits,
         Probe::Reflink,
+        Probe::Landlock,
     ];
 
     pub fn name(self) -> &'static str {
@@ -31,6 +33,7 @@ impl Probe {
             Probe::ConfinedPaths => "confined paths (openat2)",
             Probe::Limits => "limits (a systemd scope)",
             Probe::Reflink => "reflink in the data home",
+            Probe::Landlock => "landlock scopes",
         }
     }
 }

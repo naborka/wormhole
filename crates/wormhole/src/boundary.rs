@@ -1,9 +1,9 @@
-//! The boundary: runs a command in fresh user, mount, UTS and PID
+//! The boundary: runs a command in fresh user, mount, UTS, IPC and PID
 //! namespaces, pivoted into a root built from the mount plan. Decisions
 //! live in `wormhole_core`; this module only performs them.
 //!
 //! Three processes: the launcher spawns `__boxed`, which unshares the
-//! user, UTS and PID namespaces and forks. That fork is the box's PID 1:
+//! user, UTS, IPC and PID namespaces and forks. That fork is the box's PID 1:
 //! it unshares the mount namespace, builds the root, pivots into it and
 //! becomes the command. `__boxed` only waits and reports how the box
 //! ended.
@@ -186,12 +186,13 @@ pub fn attach(init: u32, workspace: &Path, command: &[String], env: BTreeMap<Str
         Err(e) => fail(&e),
     };
     let env = spec::box_env(env, &home_in_box(&user));
-    // All four handles are opened before the first setns: once the mount
+    // All five handles are opened before the first setns: once the mount
     // namespace is joined, `/proc` is the box's and `init` names another
     // process there.
     let handles: Vec<(fs::File, CloneFlags)> = [
         ("user", CloneFlags::CLONE_NEWUSER),
         ("uts", CloneFlags::CLONE_NEWUTS),
+        ("ipc", CloneFlags::CLONE_NEWIPC),
         ("pid", CloneFlags::CLONE_NEWPID),
         ("mnt", CloneFlags::CLONE_NEWNS),
     ]
@@ -230,7 +231,7 @@ pub fn attach(init: u32, workspace: &Path, command: &[String], env: BTreeMap<Str
             }
             // After the setns above: the filter this installs denies
             // setns.
-            if let Err(e) = narrow_to_agent() {
+            if let Err(e) = narrow(RunsAs::You) {
                 fail(&e);
             }
             exec(command, &env)
@@ -346,42 +347,75 @@ fn box_init(scratch: &Path, spec: &BoxSpec) -> Infallible {
     if let Err(e) = enter_and_pivot(scratch, &spec.ops, &spec.cwd) {
         fail(&e);
     }
-    // Last, because the mounts above needed CAP_SYS_ADMIN. The build
-    // keeps its capabilities: `apk` needs CAP_CHOWN, CAP_FOWNER and
-    // CAP_MKNOD to unpack, and that box holds nothing of the host.
-    if spec.runs_as == RunsAs::You
-        && let Err(e) = narrow_to_agent()
-    {
+    // Last, because the mounts above needed CAP_SYS_ADMIN.
+    if let Err(e) = narrow(spec.runs_as) {
         fail(&e);
     }
     exec(&spec.command, &spec.env)
 }
 
-/// One body for PID 1 and every attached session: a session that skipped
-/// any step would be a weaker box.
-fn narrow_to_agent() -> Result<(), String> {
-    drop_all_capabilities()?;
+/// One body for PID 1, every attached session and the build: whichever
+/// skipped a step would be the weaker door.
+fn narrow(runs_as: RunsAs) -> Result<(), String> {
+    close_inherited_files()?;
+    drop_capabilities(runs_as.kept_capabilities())?;
+    scope_out_the_host()?;
     crate::seccomp::narrow()
+}
+
+/// Whatever the caller's terminal or shell left open closes at the exec:
+/// a stray descriptor reaches past every mount.
+fn close_inherited_files() -> Result<(), String> {
+    // SAFETY: close_range takes integers only; no memory is passed.
+    #[expect(unsafe_code, reason = "close_range has no safe wrapper in nix")]
+    let done = unsafe {
+        nix::libc::syscall(
+            nix::libc::SYS_close_range,
+            3,
+            nix::libc::c_uint::MAX,
+            nix::libc::CLOSE_RANGE_CLOEXEC,
+        )
+    };
+    if done != 0 {
+        return Err(format!(
+            "cannot close inherited files: {}",
+            std::io::Error::last_os_error()
+        ));
+    }
+    Ok(())
+}
+
+/// An abstract unix socket has no path a mount could hide: the host's
+/// X11, D-Bus and the like. Linux 6.12 scopes them out; an older kernel
+/// enforces nothing here, and `doctor` says so. `true` when enforced.
+pub(crate) fn scope_out_the_host() -> Result<bool, String> {
+    use landlock::{Ruleset, RulesetAttr as _, RulesetStatus, Scope};
+    let status = Ruleset::default()
+        .scope(Scope::AbstractUnixSocket)
+        .and_then(Ruleset::create)
+        .and_then(landlock::RulesetCreated::restrict_self)
+        .map_err(|e| format!("cannot scope the box with landlock: {e}"))?;
+    Ok(status.ruleset == RulesetStatus::FullyEnforced)
 }
 
 /// A capability out of the bounding set cannot be regained by this
 /// process or any child, and no-new-privs means no `execve` raises
 /// privilege.
-fn drop_all_capabilities() -> Result<(), String> {
+fn drop_capabilities(kept: u64) -> Result<(), String> {
     // Asked of the kernel, so a capability newer than this build is
     // dropped too.
-    let last: i32 = fs::read_to_string("/proc/sys/kernel/cap_last_cap")
+    let last: u32 = fs::read_to_string("/proc/sys/kernel/cap_last_cap")
         .map_err(|e| format!("cannot read the kernel's capability count: {e}"))?
         .trim()
         .parse()
         .map_err(|e| format!("the kernel's capability count is not a number: {e}"))?;
-    for capability in 0..=last {
+    for capability in (0..=last).filter(|bit| kept & (1u64 << bit) == 0) {
         // SAFETY: PR_CAPBSET_DROP takes integers only; no memory is passed.
         #[expect(unsafe_code, reason = "prctl has no safe wrapper in nix")]
         let dropped = unsafe {
             nix::libc::prctl(
                 nix::libc::PR_CAPBSET_DROP,
-                nix::libc::c_ulong::try_from(capability).unwrap_or(0),
+                nix::libc::c_ulong::from(capability),
                 0,
                 0,
                 0,
@@ -398,7 +432,7 @@ fn drop_all_capabilities() -> Result<(), String> {
 
     let status = fs::read_to_string("/proc/self/status")
         .map_err(|e| format!("cannot read the box's own status: {e}"))?;
-    launch::refuse_privilege(&status)
+    launch::refuse_privilege(&status, kept)
 }
 
 /// The program is looked up on the `PATH` in `env`, the box's own: this
@@ -473,9 +507,12 @@ fn wait_outcome(status: std::process::ExitStatus) -> WaitOutcome {
 fn enter_namespaces(runs_as: RunsAs) -> Result<(), String> {
     let uid = nix::unistd::getuid().as_raw();
     let gid = nix::unistd::getgid().as_raw();
-    let flags = CloneFlags::CLONE_NEWUSER | CloneFlags::CLONE_NEWUTS | CloneFlags::CLONE_NEWPID;
+    let flags = CloneFlags::CLONE_NEWUSER
+        | CloneFlags::CLONE_NEWUTS
+        | CloneFlags::CLONE_NEWIPC
+        | CloneFlags::CLONE_NEWPID;
     unshare(flags)
-        .map_err(|e| format!("unshare(user, uts, pid) failed: {e}; run `wormhole doctor`"))?;
+        .map_err(|e| format!("unshare(user, uts, ipc, pid) failed: {e}; run `wormhole doctor`"))?;
     write("/proc/self/setgroups", "deny")?;
     write("/proc/self/uid_map", &runs_as.id_map(uid))?;
     write("/proc/self/gid_map", &runs_as.id_map(gid))?;

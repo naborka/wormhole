@@ -27,6 +27,7 @@ fn run(probe: Probe) -> Outcome {
         ),
         Probe::Limits => outcome::limits(limited_scope()),
         Probe::Reflink => outcome::reflink(reflink_copy()),
+        Probe::Landlock => outcome::landlock(landlock_probe()),
     }
 }
 
@@ -78,24 +79,41 @@ fn reflink_copy() -> Result<bool, String> {
 }
 
 /// In a process of its own: an unshare that worked would leave the
-/// doctor itself inside the new user namespace.
-fn userns_probe() -> Result<(), String> {
+/// doctor inside the new user namespace, and a scope cannot be undone.
+/// `Ok(false)` is the child's exit code 3: it ran, and found it missing.
+fn in_a_child(probe: &str) -> Result<bool, String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let output = Command::new(exe)
-        .arg("__probe")
+        .args(["__probe", probe])
         .output()
         .map_err(|e| e.to_string())?;
-    if output.status.success() {
-        Ok(())
-    } else {
-        Err(String::from_utf8_lossy(&output.stderr).trim().to_owned())
+    match output.status.code() {
+        Some(0) => Ok(true),
+        Some(NOT_ENFORCED) => Ok(false),
+        _ => Err(String::from_utf8_lossy(&output.stderr).trim().to_owned()),
     }
 }
 
-pub fn child_probe() -> ! {
-    let entered = nix::sched::unshare(nix::sched::CloneFlags::CLONE_NEWUSER);
-    match entered {
-        Ok(()) => std::process::exit(0),
+const NOT_ENFORCED: i32 = 3;
+
+fn userns_probe() -> Result<(), String> {
+    in_a_child("userns").map(|_| ())
+}
+
+fn landlock_probe() -> Result<bool, String> {
+    in_a_child("landlock")
+}
+
+pub fn child_probe(args: &[String]) -> ! {
+    let probed = match args {
+        [probe] if probe == "landlock" => crate::boundary::scope_out_the_host(),
+        _ => nix::sched::unshare(nix::sched::CloneFlags::CLONE_NEWUSER)
+            .map(|()| true)
+            .map_err(|e| e.to_string()),
+    };
+    match probed {
+        Ok(true) => std::process::exit(0),
+        Ok(false) => std::process::exit(NOT_ENFORCED),
         Err(e) => {
             eprintln!("{e}");
             std::process::exit(1);

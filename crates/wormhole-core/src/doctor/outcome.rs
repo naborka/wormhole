@@ -44,6 +44,19 @@ pub fn limits(made: Result<(), String>) -> Outcome {
 
 /// `copied`: whether `cp --reflink=always` worked where images are kept.
 /// `Err`: the probe could not run.
+/// A start that cannot scope fails the same way, so an error blocks.
+pub fn landlock(scoped: Result<bool, String>) -> Outcome {
+    match scoped {
+        Ok(true) => Outcome::Pass,
+        Ok(false) => Outcome::Info(
+            "not enforced, so a box can reach this machine's abstract sockets (X11, D-Bus); \
+             Linux 6.12 closes that"
+                .to_owned(),
+        ),
+        Err(e) => Outcome::Fail(e),
+    }
+}
+
 pub fn reflink(copied: Result<bool, String>) -> Outcome {
     match copied {
         Ok(true) => Outcome::Pass,
@@ -91,6 +104,16 @@ mod tests {
     fn a_host_that_cannot_limit_a_box_can_still_run_one() {
         assert_eq!(limits(Ok(())), Outcome::Pass);
         assert!(matches!(limits(err()), Outcome::Info(_)));
+    }
+
+    #[test]
+    fn a_kernel_without_landlock_scopes_still_runs_boxes() {
+        assert_eq!(landlock(Ok(true)), Outcome::Pass);
+        assert!(matches!(landlock(Ok(false)), Outcome::Info(_)));
+        assert!(matches!(
+            landlock(Err("EPERM".to_owned())),
+            Outcome::Fail(_)
+        ));
     }
 
     #[test]

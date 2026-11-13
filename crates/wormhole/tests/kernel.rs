@@ -128,6 +128,16 @@ fn image_tarball() -> &'static (String, String) {
     })
 }
 
+/// The same tools and curl, for the one test that needs a socket client:
+/// curl's libraries would slow every other box.
+fn curl_tarball() -> &'static (String, String) {
+    static TARBALL: std::sync::OnceLock<(String, String)> = std::sync::OnceLock::new();
+    TARBALL.get_or_init(|| {
+        let dir = tempfile::tempdir().expect("temp dir").keep();
+        rootfs_with(&dir, &[TOOLS, &["curl"]].concat())
+    })
+}
+
 fn signal(child: &Child, signal: nix::sys::signal::Signal) {
     let pid = nix::unistd::Pid::from_raw(i32::try_from(child.id()).expect("pid fits"));
     nix::sys::signal::kill(pid, signal).expect("the signal should be deliverable");
@@ -406,6 +416,62 @@ fn a_relative_grant_is_a_read_only_path_in_the_workspace() {
     assert_eq!(told, "refused\nfree");
 }
 
+#[test]
+fn the_box_has_its_own_ipc_namespace() {
+    let host = std::fs::read_link("/proc/self/ns/ipc").expect("the host's ipc namespace");
+
+    let seen = RealBox::new("").out("ls -l /proc/self/ns/ipc");
+
+    assert!(!seen.contains(host.to_str().expect("utf-8")), "{seen}");
+}
+
+#[test]
+fn the_box_cannot_reach_an_abstract_socket_outside_it() {
+    use std::os::linux::net::SocketAddrExt as _;
+    let name = format!("wormhole-test-{}", std::process::id());
+    let address = std::os::unix::net::SocketAddr::from_abstract_name(&name).expect("a name");
+    let _listening = std::os::unix::net::UnixListener::bind_addr(&address).expect("listening");
+
+    let sandbox = Sandbox::new();
+    built_on(curl_tarball(), &sandbox, "");
+
+    let told = RealBox { sandbox }.out(&format!(
+        "curl -s -m 3 --abstract-unix-socket {name} http://host/; echo $?"
+    ));
+
+    // 7 is curl's "could not connect"; a connection would time out, 28.
+    assert_eq!(told, "7");
+}
+
+#[test]
+fn a_file_the_caller_left_open_does_not_reach_the_box() {
+    use std::os::fd::AsRawFd as _;
+    let real = RealBox::new("");
+    let null = std::fs::File::open("/dev/null").expect("/dev/null");
+    let inherited = nix::unistd::dup(&null).expect("a copy without close-on-exec");
+
+    let fd = inherited.as_raw_fd();
+    let seen = real.out(&format!(
+        "test -e /proc/self/fd/{fd} && echo leaked || echo closed"
+    ));
+
+    assert_eq!(seen, "closed");
+}
+
+#[test]
+fn the_build_box_is_narrowed_too() {
+    let sandbox = Sandbox::new();
+
+    let said = built_from(
+        &sandbox,
+        "build = [\"unshare -Ur true 2>/dev/null || echo no namespace; \
+         grep NoNewPrivs /proc/self/status\"]\n",
+    );
+
+    assert!(said.contains("no namespace"), "{said}");
+    assert!(said.contains("NoNewPrivs:\t1"), "{said}");
+}
+
 /// A nested user namespace starts with every capability again.
 #[test]
 fn a_box_cannot_open_a_nested_user_namespace() {
@@ -491,7 +557,10 @@ fn an_attached_session_is_narrowed_like_the_box_itself() {
 /// Builds the sandbox's image from a recipe body appended after `[image]`,
 /// and returns what the build said.
 fn built_from(sandbox: &Sandbox, image_body: &str) -> String {
-    let (tarball, digest) = image_tarball();
+    built_on(image_tarball(), sandbox, image_body)
+}
+
+fn built_on((tarball, digest): &(String, String), sandbox: &Sandbox, image_body: &str) -> String {
     write_manifest(
         sandbox.workspace(),
         &Base::file(tarball, digest),

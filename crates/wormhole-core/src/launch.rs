@@ -19,10 +19,11 @@ pub fn refuse_unplanned_rw_mounts(mountinfo: &str, planned: &[&Path]) -> Result<
 }
 
 /// Refuses a box that has not provably given up privilege, from its own
-/// `/proc/self/status`: an empty capability bounding set, and
-/// no-new-privs, without which a setuid file in the image raises it again.
-pub fn refuse_privilege(status: &str) -> Result<(), String> {
-    let retained = retained_capabilities(status)
+/// `/proc/self/status`: a capability bounding set with nothing beyond
+/// `kept`, and no-new-privs, without which a setuid file in the image
+/// raises it again.
+pub fn refuse_privilege(status: &str, kept: u64) -> Result<(), String> {
+    let retained = retained_capabilities(status, kept)
         .ok_or("the box's status names no readable capability bounding set")?;
     let mut violations: Vec<String> = retained
         .into_iter()
@@ -127,14 +128,14 @@ const CAPABILITY_NAMES: [&str; 41] = [
     "CAP_CHECKPOINT_RESTORE",
 ];
 
-fn retained_capabilities(status: &str) -> Option<Vec<String>> {
+fn retained_capabilities(status: &str, kept: u64) -> Option<Vec<String>> {
     let mask = status
         .lines()
         .find_map(|line| line.strip_prefix("CapBnd:"))
         .and_then(|hex| u64::from_str_radix(hex.trim(), 16).ok())?;
     Some(
         (0..64)
-            .filter(|bit| mask & (1u64 << bit) != 0)
+            .filter(|bit| mask & !kept & (1u64 << bit) != 0)
             .map(|bit| {
                 CAPABILITY_NAMES
                     .get(bit)
@@ -224,7 +225,7 @@ mod tests {
     #[test]
     fn an_empty_bounding_set_starts() {
         let status = "Name:\tsh\nCapBnd:\t0000000000000000\nNoNewPrivs:\t1\nSeccomp:\t0\n";
-        assert_eq!(refuse_privilege(status), Ok(()));
+        assert_eq!(refuse_privilege(status, 0), Ok(()));
     }
 
     #[test]
@@ -234,7 +235,7 @@ mod tests {
             "CapBnd:\t0000000000000000\n",
         ] {
             assert_eq!(
-                refuse_privilege(status),
+                refuse_privilege(status, 0),
                 Err("no-new-privs is not set, so an exec could raise privilege".to_owned()),
                 "{status:?}"
             );
@@ -246,7 +247,7 @@ mod tests {
         // CAP_SYS_ADMIN is bit 21, CAP_CHOWN is bit 0.
         let status = format!("CapBnd:\t{:016x}\nNoNewPrivs:\t1\n", (1u64 << 21) | 1);
         assert_eq!(
-            refuse_privilege(&status),
+            refuse_privilege(&status, 0),
             Err(concat!(
                 "capability CAP_CHOWN is still in the bounding set; ",
                 "capability CAP_SYS_ADMIN is still in the bounding set"
@@ -259,15 +260,26 @@ mod tests {
     fn a_capability_this_build_has_no_name_for_is_reported_by_number() {
         let status = format!("CapBnd:\t{:016x}\nNoNewPrivs:\t1\n", 1u64 << 60);
         assert_eq!(
-            refuse_privilege(&status),
+            refuse_privilege(&status, 0),
             Err("capability 60 is still in the bounding set".to_owned())
         );
     }
 
     #[test]
+    fn the_build_keeps_only_what_unpacking_packages_needs() {
+        let kept = crate::spec::RunsAs::Root.kept_capabilities();
+        let status = |mask: u64| format!("CapBnd:\t{mask:016x}\nNoNewPrivs:\t1\n");
+        let sys_admin = 1u64 << 21;
+
+        assert_eq!(kept & sys_admin, 0);
+        assert_eq!(refuse_privilege(&status(kept), kept), Ok(()));
+        assert!(refuse_privilege(&status(kept | sys_admin), kept).is_err());
+    }
+
+    #[test]
     fn a_status_that_does_not_say_is_refused() {
-        assert!(refuse_privilege("Name:\tsh\nNoNewPrivs:\t1\n").is_err());
-        assert!(refuse_privilege("CapBnd:\tnot hex\nNoNewPrivs:\t1\n").is_err());
+        assert!(refuse_privilege("Name:\tsh\nNoNewPrivs:\t1\n", 0).is_err());
+        assert!(refuse_privilege("CapBnd:\tnot hex\nNoNewPrivs:\t1\n", 0).is_err());
     }
 
     #[test]
