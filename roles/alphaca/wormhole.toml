@@ -119,6 +119,8 @@ credentials = "none"
 # rustup fetches the toolchain over TLS; on an intercepting network only
 # the host's CA bundle makes that work.
 host_ca = true
+# This machine's network, every service on it in reach: no pasta here.
+network = "host"
 
 # Read-only: git over ssh works, but no key or ProxyCommand can be added.
 grants = ["~/.ssh"]
