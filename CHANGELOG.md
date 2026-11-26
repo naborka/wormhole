@@ -41,6 +41,9 @@ Newest first, in plain words. Details are in the git history.
   and whatever listened on your other addresses. pasta now gives it the
   internet and nothing of your machine, and cloud metadata is refused
   too. `network = "host"` opts out. Needs pasta (package `passt`).
+- **The `alphaca` role opts out of that.** It sets `network = "host"`,
+  so its boxes still reach every service on your machine. Remove the
+  line to give them a network of their own; that needs pasta.
 - **A planted link cannot trick a start** into writing or copying your
   files. Paths the agent owns are opened inside their folder.
 - **`role remove` takes only a name.** `role remove ..` deleted all of
