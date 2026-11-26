@@ -21,6 +21,7 @@ pub mod source;
 pub mod spec;
 pub mod table;
 pub mod terminfo;
+pub mod transfer;
 pub mod tui;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

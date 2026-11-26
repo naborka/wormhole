@@ -250,6 +250,14 @@ impl Base {
         }
     }
 
+    /// A tarball a server serves.
+    pub fn url(url: &str, sha256: &str) -> Self {
+        Base {
+            url: url.to_owned(),
+            sha256: sha256.to_owned(),
+        }
+    }
+
     /// A base no fetch can reach: a start that gets to its image stops there,
     /// off the network. `name` is in the URL the failure prints.
     pub fn nowhere(name: &str) -> Self {

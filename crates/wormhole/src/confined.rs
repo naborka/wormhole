@@ -284,12 +284,7 @@ fn remove_file_if_there(path: &Path) -> std::io::Result<()> {
 }
 
 fn remove_tree_if_there(path: &Path) -> std::io::Result<()> {
-    let removed = match std::fs::symlink_metadata(path) {
-        Ok(meta) if meta.is_dir() => std::fs::remove_dir_all(path),
-        Ok(_) => std::fs::remove_file(path),
-        Err(e) => Err(e),
-    };
-    match removed {
+    match crate::image::remove_tree(path) {
         Err(e) if e.kind() != ErrorKind::NotFound => Err(e),
         _ => Ok(()),
     }

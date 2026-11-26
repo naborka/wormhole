@@ -24,13 +24,28 @@ pub fn ensure_base(manifest: &Manifest, data_home: &Path) -> Result<PathBuf, Str
     create(&partial)?;
 
     let tarball = partial.join("rootfs.tar");
+    let tree = partial.join("tree");
     println!("fetching {}", manifest.image.base);
     fetch(&manifest.image.base, &tarball)?;
     verify(&tarball, &manifest.image.base_sha256, "rootfs")?;
-    extract(&tarball, &partial)?;
-    remove(&tarball)?;
+    create(&tree)?;
+    extract(&tarball, &tree)?;
 
-    finish(&partial, &base)
+    finish(&root_of(&tree), &base)?;
+    remove(&partial)?;
+    Ok(base)
+}
+
+/// Arch's bootstrap keeps its root one folder down, in `root.x86_64`,
+/// beside two files that describe it. `symlink_metadata`: a link by that
+/// name is a file of the rootfs, never a way out of it.
+fn root_of(tree: &Path) -> PathBuf {
+    let wrapped = tree.join(format!("root.{}", std::env::consts::ARCH));
+    if wrapped.symlink_metadata().is_ok_and(|meta| meta.is_dir()) {
+        wrapped
+    } else {
+        tree.to_owned()
+    }
 }
 
 /// One artifact, fetched on the host and cached under its digest.
@@ -69,8 +84,12 @@ pub fn copy(from: &Path, target: &Path) -> Result<(), String> {
 }
 
 /// Until this rename nothing can take a half-built tree for a usable
-/// one.
+/// one. A tree is opened up first, so every copy of it and its removal
+/// need nothing more than its owner.
 pub fn finish(partial: &Path, final_dir: &Path) -> Result<PathBuf, String> {
+    if fs::symlink_metadata(partial).is_ok_and(|meta| meta.is_dir()) {
+        open_up(partial).map_err(|e| format!("cannot open up {}: {e}", partial.display()))?;
+    }
     if let Some(parent) = final_dir.parent() {
         create(parent)?;
     }
@@ -90,7 +109,12 @@ pub fn discard(path: &Path) {
 pub fn discard_detached(path: &Path) {
     use std::process::Stdio;
     let _ = Command::new("sh")
-        .args(["-c", "rm -rf -- \"$1\" &", "sh"])
+        // `remove_tree`'s rule in shell: `chmod -R` follows no link it meets.
+        .args([
+            "-c",
+            "{ rm -rf -- \"$1\" || { chmod -R u+rwx -- \"$1\"; rm -rf -- \"$1\"; }; } 2>/dev/null &",
+            "sh",
+        ])
         .arg(path)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -98,15 +122,36 @@ pub fn discard_detached(path: &Path) {
         .status();
 }
 
+/// The Arch archive is one server that drops or stalls a transfer now and
+/// then. A stall is a failure, and a failure a retry can fix is retried.
 fn fetch(url: &str, target: &Path) -> Result<(), String> {
-    run(
-        Command::new("curl")
+    let mut tries = 1;
+    loop {
+        let output = Command::new("curl")
             .args(["--fail", "--silent", "--show-error", "--location"])
+            .args(["--speed-limit", "1024", "--speed-time", "30"])
+            .args(["--write-out", "%{http_code}"])
             .arg("--output")
             .arg(target)
-            .arg(url),
-        &format!("fetch {url}"),
-    )
+            .arg(url)
+            .output()
+            .map_err(|e| format!("cannot fetch {url}: {e}; is curl installed?"))?;
+        if output.status.success() {
+            return Ok(());
+        }
+        let http = String::from_utf8_lossy(&output.stdout);
+        let again = output
+            .status
+            .code()
+            .is_some_and(|status| wormhole_core::transfer::worth_another_try(status, http.trim()));
+        if !again || tries == 3 {
+            let detail = String::from_utf8_lossy(&output.stderr);
+            return Err(format!("cannot fetch {url}: {}", detail.trim()));
+        }
+        println!("fetching {url} broke off; trying again");
+        std::thread::sleep(std::time::Duration::from_secs(tries));
+        tries += 1;
+    }
 }
 
 /// The only thing between a manifest and arbitrary code in the box. One
@@ -135,6 +180,9 @@ fn extract(tarball: &Path, into: &Path) -> Result<(), String> {
             .arg("--extract")
             .arg("--auto-compress")
             .arg("--no-same-owner")
+            // Arch's bootstrap names files of a read-only directory after
+            // other members: its mode is set once everything is out.
+            .arg("--delay-directory-restore")
             // Anchored: only the archive's own top-level `dev`, spelled
             // with or without the leading `./`.
             .args(["--anchored", "--exclude=./dev/*", "--exclude=dev/*"])
@@ -163,14 +211,111 @@ pub fn create(dir: &Path) -> Result<(), String> {
 
 /// Makes a path not exist, file or directory. Absence is success.
 pub fn remove(path: &Path) -> Result<(), String> {
-    let gone = if path.is_dir() {
-        fs::remove_dir_all(path)
-    } else {
-        fs::remove_file(path)
-    };
-    match gone {
+    match remove_tree(path) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(format!("cannot clear {}: {e}", path.display())),
+    }
+}
+
+/// A link itself, never what it leads to. A tree may hold directories its
+/// owner cannot write into, as any agent can make in its home: those are
+/// opened up, and only when the plain removal fails.
+pub fn remove_tree(path: &Path) -> std::io::Result<()> {
+    if !fs::symlink_metadata(path)?.is_dir() {
+        return fs::remove_file(path);
+    }
+    match fs::remove_dir_all(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+            open_up(path)?;
+            fs::remove_dir_all(path)
+        }
+        done => done,
+    }
+}
+
+/// Every directory becomes its owner's to change and every file its
+/// owner's to read. Arch ships both kinds locked: `cadir` is `r-x`,
+/// `dbus-daemon-launch-helper` is `--s--x---`. Group and other bits stay
+/// as the package set them; links are never followed.
+fn open_up(dir: &Path) -> std::io::Result<()> {
+    add_mode(dir, 0o700)?;
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let kind = entry.file_type()?;
+        if kind.is_dir() {
+            open_up(&entry.path())?;
+        } else if kind.is_file() {
+            add_mode(&entry.path(), 0o400)?;
+        }
+    }
+    Ok(())
+}
+
+fn add_mode(path: &Path, bits: u32) -> std::io::Result<()> {
+    let mode = fs::symlink_metadata(path)?.permissions().mode();
+    if mode & bits == bits {
+        return Ok(());
+    }
+    fs::set_permissions(path, fs::Permissions::from_mode(mode | bits))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    /// A directory its owner may not write into, as Arch's
+    /// `/etc/ca-certificates/extracted/cadir` and as an agent can make in its home.
+    fn locked(dir: &Path) -> PathBuf {
+        let tree = dir.join("tree");
+        let cadir = tree.join("etc/cadir");
+        fs::create_dir_all(&cadir).expect("tree");
+        fs::write(cadir.join("ca.pem"), "x").expect("file");
+        fs::set_permissions(&cadir, fs::Permissions::from_mode(0o555)).expect("locked");
+        tree
+    }
+
+    #[test]
+    fn a_tree_goes_whatever_its_directories_allow() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let tree = locked(dir.path());
+
+        remove(&tree).expect("removed");
+
+        assert!(!tree.exists());
+    }
+
+    #[test]
+    fn a_detached_discard_takes_a_locked_tree_too() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let tree = locked(dir.path());
+
+        discard_detached(&tree);
+
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while tree.exists() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!tree.exists());
+    }
+
+    #[test]
+    fn removing_a_tree_opens_up_nothing_a_link_leads_to() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let tree = locked(dir.path());
+        let outside = dir.path().join("outside");
+        fs::create_dir(&outside).expect("outside");
+        fs::set_permissions(&outside, fs::Permissions::from_mode(0o555)).expect("locked");
+        std::os::unix::fs::symlink(&outside, tree.join("link")).expect("link");
+
+        remove(&tree).expect("removed");
+
+        let mode = fs::metadata(&outside)
+            .expect("still there")
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o555);
+        fs::set_permissions(&outside, fs::Permissions::from_mode(0o755)).expect("unlocked");
     }
 }
