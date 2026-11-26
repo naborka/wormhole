@@ -2,8 +2,10 @@
 # Runs the kernel tests in a qemu VM, for a place where user namespaces are
 # denied: inside a wormhole box, or any default container.
 #
-# Needs Alpine (`apk`), python3, cargo. No root, no KVM. The first run
-# fetches qemu, a kernel and a small rootfs (about 80 MB) into the cache.
+# Needs curl, python3, cargo. No root, no KVM. The first run fetches
+# qemu, a kernel and a small rootfs (about 80 MB) into the cache. The VM
+# is Alpine whatever the host: a kernel with namespaces built in, and
+# BusyBox for an init.
 #
 #   tools/kernel-tests-in-vm.sh [test-name-filter]
 set -euo pipefail
@@ -19,10 +21,20 @@ rootfs=$cache/rootfs
 version=2
 if [ "$(cat "$cache/ready" 2>/dev/null)" != "$version" ]; then
   rm -rf "$cache"
-  mkdir -p "$cache/apk-qemu" "$cache/apk-rootfs" "$qemu" "$kernel" "$rootfs"
+  mkdir -p "$cache/apk/root" "$cache/apk-qemu" "$cache/apk-rootfs" "$qemu" "$kernel" "$rootfs"
+  # Alpine's own static apk, so a host of any distro fetches the VM's
+  # packages, each checked against Alpine's keys.
+  alpine=https://dl-cdn.alpinelinux.org/alpine/v3.22
+  curl -fsS "$alpine/main/x86_64/APKINDEX.tar.gz" | tar -xzO APKINDEX >"$cache/apk/index"
+  for package in apk-tools-static alpine-keys; do
+    release=$(awk -v name="$package" '/^P:/ { p = substr($0, 3) } /^V:/ && p == name { print substr($0, 3) }' "$cache/apk/index")
+    curl -fsS "$alpine/main/x86_64/$package-$release.apk" | tar -xz -C "$cache/apk" 2>/dev/null
+  done
   # A mirror that stalls must end the run, not hang it.
   fetch() {
-    timeout 900 apk fetch --no-cache "$@" >/dev/null ||
+    timeout 900 "$cache/apk/sbin/apk.static" --root "$cache/apk/root" --arch x86_64 \
+      --repositories-file /dev/null --keys-dir "$cache/apk/etc/apk/keys" \
+      -X "$alpine/main" -X "$alpine/community" --no-cache fetch "$@" >/dev/null ||
       { echo "could not fetch the VM's packages (apk fetch $*)" >&2; exit 1; }
   }
   fetch -R -o "$cache/apk-qemu" qemu-system-x86_64
@@ -38,7 +50,7 @@ if [ "$(cat "$cache/ready" 2>/dev/null)" != "$version" ]; then
     tar -xzf "$package" -C "$rootfs" 2>/dev/null
   done
   chmod -R u+r "$rootfs"
-  rm -rf "$cache/apk-qemu" "$cache/apk-rootfs"
+  rm -rf "$cache/apk" "$cache/apk-qemu" "$cache/apk-rootfs"
   echo "$version" >"$cache/ready"
 fi
 
@@ -68,6 +80,14 @@ cp -a "$rootfs" "$stage"
 mkdir -p "$stage$repo/target/debug" "$stage$repo/crates/wormhole" "$stage/home/a" "$stage/tmp" "$stage/proc" "$stage/sys" "$stage/dev" "$stage/run" "$stage$(dirname "$tests")"
 cp "$repo/target/debug/wormhole" "$stage$repo/target/debug/wormhole"
 cp "$tests" "$stage$tests"
+# Built on a glibc host, both need its libraries at the paths they name;
+# a static build names none.
+for binary in "$repo/target/debug/wormhole" "$tests"; do
+  for library in $(ldd "$binary" 2>/dev/null | grep -o '/[^ ]*' || true); do
+    mkdir -p "$stage$(dirname "$library")"
+    cp -L "$library" "$stage$library"
+  done
+done
 echo 'a:x:1000:1000::/home/a:/bin/sh' >>"$stage/etc/passwd"
 echo 'a:x:1000:' >>"$stage/etc/group"
 echo 'nameserver 10.0.2.3' >"$stage/etc/resolv.conf"

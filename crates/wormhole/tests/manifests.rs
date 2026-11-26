@@ -33,54 +33,60 @@ fn every_manifest_this_repo_ships_parses() {
     }
 }
 
-/// Every Alpine recipe this repository ships, the starter included,
-/// installs each named package.
-fn every_alpine_recipe_installs(packages: &[&str]) {
-    let mut recipes = shipped_manifests();
-    recipes.push(repo_root().join("templates/wormhole.toml"));
-    let mut checked = 0;
-    for path in &recipes {
-        let text = std::fs::read_to_string(path).expect("manifest");
-        let parsed = manifest::parse(&text).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-        if !parsed.image.base.contains("alpine") {
-            continue;
-        }
-        checked += 1;
-        for package in packages {
+/// Every recipe this repository ships, the starter included.
+fn every_recipe() -> Vec<(PathBuf, manifest::Manifest)> {
+    let mut paths = shipped_manifests();
+    paths.push(repo_root().join("templates/wormhole.toml"));
+    paths
+        .into_iter()
+        .map(|path| {
+            let text = std::fs::read_to_string(&path).expect("manifest");
+            let parsed =
+                manifest::parse(&text).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+            (path, parsed)
+        })
+        .collect()
+}
+
+/// `base` brings the GNU tools agents and rtk pass flags to, procps for
+/// codex's `ps -p`, zoneinfo, the CA store and libstdc++. Not diff.
+#[test]
+fn every_recipe_this_repo_ships_installs_base_and_diff() {
+    for (path, recipe) in every_recipe() {
+        for package in ["base", "diffutils"] {
             assert!(
-                parsed.image.packages.iter().any(|p| p == package),
-                "{} is an Alpine recipe without the `{package}` package",
+                recipe.image.packages.iter().any(|p| p == package),
+                "{} does not install `{package}`",
                 path.display()
             );
         }
     }
-    assert!(
-        checked > 1,
-        "only {checked} Alpine recipes were found to check"
-    );
 }
 
-/// Alpine's `grep`, `find`, `sed`, `diff`, `tar` and `tree` are BusyBox
-/// applets that refuse the GNU flags agents and rtk pass.
+/// The archive serves one day's repositories forever, so a recipe's
+/// packages are the same on every machine. A live mirror moves under it.
 #[test]
-fn every_alpine_recipe_this_repo_ships_installs_the_gnu_tools() {
-    every_alpine_recipe_installs(&[
-        "grep",
-        "findutils",
-        "sed",
-        "coreutils",
-        "diffutils",
-        "gawk",
-        "tree",
-        "tar",
-    ]);
-}
-
-/// A minirootfs has no zoneinfo, so `TZ=Europe/Belgrade date` is UTC and
-/// PostgreSQL answers "time zone not recognized".
-#[test]
-fn every_alpine_recipe_this_repo_ships_carries_zoneinfo() {
-    every_alpine_recipe_installs(&["tzdata"]);
+fn every_recipe_this_repo_ships_takes_its_packages_from_one_archived_day() {
+    // The archive and Arch's own mirror of it serve the same days.
+    const ARCHIVES: [&str; 2] = [
+        "https://archive.archlinux.org/repos/",
+        "https://umea.archive.pkgbuild.com/repos/",
+    ];
+    for (path, recipe) in every_recipe() {
+        let days: std::collections::BTreeSet<&str> = recipe
+            .image
+            .package_sources
+            .iter()
+            .map(|source| {
+                let day = ARCHIVES
+                    .iter()
+                    .find_map(|archive| source.strip_prefix(archive))
+                    .and_then(|rest| rest.get(..10));
+                day.unwrap_or_else(|| panic!("{}: {source} is no archived day", path.display()))
+            })
+            .collect();
+        assert_eq!(days.len(), 1, "{}: {days:?}", path.display());
+    }
 }
 
 /// The build box maps one uid, so root there cannot `chown` to another, and
@@ -115,53 +121,4 @@ fn no_shipped_manifest_carries_a_placeholder_digest() {
             path.display()
         );
     }
-}
-
-/// Codex's app-server runs `ps -p <pid> -o stat= -o lstart=` and fails the
-/// start when that exits non-zero. BusyBox `ps` has no `-p`; `procps-ng` has.
-#[test]
-fn every_alpine_recipe_that_runs_codex_installs_procps() {
-    let mut checked = 0;
-    for path in shipped_manifests() {
-        let text = std::fs::read_to_string(&path).expect("manifest");
-        let parsed = manifest::parse(&text).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-        let runs_codex = parsed.agent.run.iter().any(|product| product == "codex");
-        if !parsed.image.base.contains("alpine") || !runs_codex {
-            continue;
-        }
-        checked += 1;
-        assert!(
-            parsed.image.packages.iter().any(|p| p == "procps-ng"),
-            "{} runs codex on Alpine without the `procps-ng` package",
-            path.display()
-        );
-    }
-    assert!(
-        checked > 0,
-        "no Alpine recipe that runs codex was found to check"
-    );
-}
-
-/// Kilo's musl build links `libstdc++.so.6`, which an Alpine minirootfs lacks.
-#[test]
-fn every_alpine_recipe_that_runs_kilo_installs_libstdcxx() {
-    let mut checked = 0;
-    for path in shipped_manifests() {
-        let text = std::fs::read_to_string(&path).expect("manifest");
-        let parsed = manifest::parse(&text).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-        let runs_kilo = parsed.agent.run.iter().any(|product| product == "kilo");
-        if !parsed.image.base.contains("alpine") || !runs_kilo {
-            continue;
-        }
-        checked += 1;
-        assert!(
-            parsed.image.packages.iter().any(|p| p == "libstdc++"),
-            "{} runs kilo on Alpine without the `libstdc++` package",
-            path.display()
-        );
-    }
-    assert!(
-        checked > 0,
-        "no Alpine recipe that runs kilo was found to check"
-    );
 }

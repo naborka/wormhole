@@ -62,6 +62,14 @@ Newest first, in plain words. Details are in the git history.
 
 ### Fixes
 
+- A download the network broke is tried again, up to three times; a
+  file that is not there fails at once.
+- The `alphaca` hook replaces a CLI that no longer runs, such as a musl
+  `claude` an Alpine image left in the home, so an old box moves to Arch
+  with its home intact.
+- A tree whose folders or files lock out their own owner is still
+  copied and removed. Arch ships such files, and an agent can make them
+  in its home, where they stopped `reset` and `remove`.
 - `--env` works the same on `box` and `attach`.
 - `build` takes only `--role`.
 - Declaring `HOME`, `HOSTNAME` or `PATH` is refused; they were ignored.
@@ -78,6 +86,11 @@ Newest first, in plain words. Details are in the git history.
 
 ### Features
 
+- **Boxes run Arch Linux, as it stood on one day.** A recipe names a day
+  of the Arch Linux Archive, and every package is that day's version on
+  every machine and every rebuild. Updating is moving the date. Tools
+  are close to their latest releases, and glibc runs what musl could
+  not.
 - **Network and login.** The box has its own network. `credentials =
   "none"`, `"copy"` or `"share"` picks its login; `--credentials` picks
   for one start. `dns` sets the resolver.
@@ -103,6 +116,8 @@ Newest first, in plain words. Details are in the git history.
 
 ### Removed
 
+- Alpine recipes. A `package_sources` line without `$repo` is refused
+  by name.
 - The broker. See below.
 - Commands: `allow`, `deny`, `usage`, `env` (now `ps <id>`), `tui` (now
   bare `wormhole`), `run` (now `box -- CMD`).

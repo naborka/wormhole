@@ -46,27 +46,60 @@ pub fn referenced_digests(image: &Image) -> Vec<String> {
     digests
 }
 
+const MIRRORLIST: &str = "/etc/pacman.d/mirrorlist";
+
 /// `None` when the recipe has no source, package or build line.
 #[must_use]
 pub fn build_script(image: &Image) -> Option<String> {
     let mut steps = String::new();
     if !image.package_sources.is_empty() {
-        steps.push_str("mkdir -p /etc/apk\n: > /etc/apk/repositories\n");
+        steps.push_str(&format!(": > {MIRRORLIST}\n"));
         for source in &image.package_sources {
-            steps.push_str(&format!("echo {source} >> /etc/apk/repositories\n"));
+            let line = crate::shell_quote(&format!("Server = {source}"));
+            steps.push_str(&format!("echo {line} >> {MIRRORLIST}\n"));
         }
     }
     if !image.packages.is_empty() {
-        steps.push_str(&step(&format!(
-            "apk add --no-cache {}",
-            image.packages.join(" ")
-        )));
+        // Arch's bootstrap carries the keys but no keyring to check with.
+        steps.push_str(&step("pacman-key --init"));
+        steps.push_str(&step("pacman-key --populate"));
+        steps.push_str(&install(&image.packages));
         steps.push_str(&assert_trust_store());
     }
     for line in &image.build {
         steps.push_str(&step(line));
     }
     (!steps.is_empty()).then(|| format!("set -eu\n{steps}"))
+}
+
+/// The keyring first, as Arch advises: a bootstrap older than the sources'
+/// day lacks newer packagers' keys. Then `-uu` moves every package already
+/// there to that day, back as well as forward, so only the sources' date
+/// decides versions. Downloads stay in the build scratch: the image keeps
+/// none, and a run after a stall keeps what the last one fetched.
+/// `--disable-sandbox`: the build box maps one uid, so pacman's downloader
+/// cannot switch to a user of its own, and the build box is the sandbox.
+fn install(packages: &[String]) -> String {
+    let cache = format!("{}/pacman", crate::mount_plan::BUILD_SCRATCH);
+    let flags =
+        format!("--noconfirm --needed --noprogressbar --disable-sandbox --cachedir {cache}");
+    let names: Vec<String> = packages
+        .iter()
+        .map(|name| crate::shell_quote(name))
+        .collect();
+    let pacman = format!(
+        "pacman -Sy {flags} archlinux-keyring && pacman -Suu {flags} {}",
+        names.join(" ")
+    );
+    format!(
+        "mkdir -p {cache}\n{}tries=1\nuntil {pacman}; do\n\
+         \x20 [ \"$tries\" -lt 3 ] || exit 1\n\
+         \x20 sleep $((tries * 5))\n\
+         \x20 tries=$((tries + 1))\n\
+         \x20 {}done\n",
+        say(&pacman),
+        say("pacman failed; again, as the archive stalls now and then"),
+    )
 }
 
 /// Said before it runs: a shell under `set -eu` dies without naming the command.
@@ -81,9 +114,9 @@ fn say(message: &str) -> String {
     )
 }
 
-/// Alpine's `ca-certificates` trigger discards `update-ca-certificates`'s
-/// output and exits 0, so a bundle it failed to write passes as installed.
-/// An absent bundle is not judged; only one holding no certificate fails.
+/// A pacman hook that runs after the install cannot abort it, so a bundle
+/// `update-ca-trust` failed to write passes as installed. An absent bundle
+/// is not judged; only one holding no certificate fails.
 fn assert_trust_store() -> String {
     let bundle = crate::ca::CA_BUNDLE_IN_BOX;
     let refusal = say("the packages left an empty CA store; \
@@ -187,36 +220,109 @@ mod tests {
         assert_eq!(build_script(&bare()), None);
     }
 
+    const SOURCE: &str = "https://a.test/repos/2026/11/25/$repo/os/$arch";
+
     #[test]
     fn package_sources_alone_are_written_because_the_digest_names_them() {
         let sourced = Image {
-            package_sources: list(&["http://cdn.test/main"]),
+            package_sources: list(&[SOURCE]),
             ..bare()
         };
         assert_ne!(digest(&sourced), digest(&bare()));
         let script = build_script(&sourced).expect("script");
+        // Quoted: `$repo` and `$arch` are pacman's to fill in, not the shell's.
         assert!(
-            script.contains("echo http://cdn.test/main >> /etc/apk/repositories\n"),
+            script.contains(&format!(
+                "echo 'Server = {SOURCE}' >> /etc/pacman.d/mirrorlist\n"
+            )),
             "{script}"
         );
-        assert!(!script.contains("apk add"), "{script}");
+        assert!(!script.contains("pacman -S"), "{script}");
     }
 
     #[test]
-    fn the_script_writes_package_sources_then_installs_then_builds() {
+    fn the_script_writes_package_sources_trusts_their_keys_installs_then_builds() {
         let image = Image {
-            package_sources: list(&["http://cdn.test/main"]),
+            package_sources: list(&[SOURCE]),
             packages: list(&["nodejs", "npm"]),
             build: list(&["npm i -g claude"]),
             ..bare()
         };
         let script = build_script(&image).expect("script");
-        let sources = script.find("/etc/apk/repositories").expect("sources");
-        let install = script.find("apk add").expect("install");
+        let sources = script.find("/etc/pacman.d/mirrorlist").expect("sources");
+        let keys = script.find("pacman-key --init").expect("keyring");
+        let install = script.find("pacman -Suu").expect("install");
         let build = script.find("npm i -g claude").expect("build");
         assert!(script.starts_with("set -eu\n"), "{script}");
-        assert!(sources < install && install < build, "{script}");
-        assert!(script.contains("apk add --no-cache nodejs npm"), "{script}");
+        assert!(
+            sources < keys && keys < install && install < build,
+            "{script}"
+        );
+        assert!(script.contains(" 'nodejs' 'npm';"), "{script}");
+    }
+
+    #[test]
+    fn a_package_is_one_word_to_the_shell() {
+        let image = Image {
+            packages: list(&["python>=3.13"]),
+            ..bare()
+        };
+        let script = build_script(&image).expect("script");
+        assert!(script.contains(" 'python>=3.13';"), "{script}");
+    }
+
+    #[test]
+    fn downloaded_packages_stay_in_the_build_scratch() {
+        let image = Image {
+            packages: list(&["git"]),
+            ..bare()
+        };
+        let script = build_script(&image).expect("script");
+        let cache = format!("--cachedir {}/", crate::mount_plan::BUILD_SCRATCH);
+        assert!(script.contains(&cache), "{script}");
+    }
+
+    /// The archive is one server and stalls now and then; pacman gives up
+    /// on a file after ten silent seconds.
+    #[test]
+    fn a_stalled_install_is_tried_again_a_bounded_number_of_times() {
+        let image = Image {
+            packages: list(&["git"]),
+            ..bare()
+        };
+        let script = build_script(&image).expect("script");
+        assert!(script.contains("until pacman -Sy "), "{script}");
+        assert!(script.contains("-lt 3 ] || exit 1"), "{script}");
+        assert!(script.contains("sleep $((tries * 5))"), "{script}");
+    }
+
+    /// The build box maps one uid, so pacman's downloader cannot switch to
+    /// its own user. The build box is the sandbox.
+    #[test]
+    fn pacman_downloads_without_a_user_of_its_own() {
+        let image = Image {
+            packages: list(&["git"]),
+            ..bare()
+        };
+        let script = build_script(&image).expect("script");
+        assert!(script.contains(" --disable-sandbox "), "{script}");
+    }
+
+    /// A bootstrap older than the sources' day lacks the keys of newer
+    /// packagers; Arch's own answer is to move the keyring first.
+    #[test]
+    fn the_keyring_moves_before_anything_it_must_verify() {
+        let image = Image {
+            packages: list(&["git"]),
+            ..bare()
+        };
+        let script = build_script(&image).expect("script");
+        let keyring = script
+            .find("pacman -Sy --noconfirm --needed --noprogressbar --disable-sandbox")
+            .expect("keyring moved");
+        let rest = script.find("pacman -Suu").expect("the rest moved");
+        assert!(keyring < rest, "{script}");
+        assert!(script.contains(" archlinux-keyring &&"), "{script}");
     }
 
     #[test]
@@ -230,11 +336,11 @@ mod tests {
         let said = script.find("wormhole: npm i -g claude").expect("announced");
         let ran = script.find("\nnpm i -g claude\n").expect("ran");
         assert!(said < ran, "{script}");
-        assert!(script.contains("wormhole: apk add"), "{script}");
+        assert!(script.contains("wormhole: pacman -Sy "), "{script}");
     }
 
     #[test]
-    fn an_empty_trust_store_stops_the_build_where_apk_would_not() {
+    fn an_empty_trust_store_stops_the_build_where_the_package_would_not() {
         let image = Image {
             packages: list(&["ca-certificates"]),
             build: list(&["wget https://x.test/f"]),

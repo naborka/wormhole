@@ -210,7 +210,7 @@ fn image_root(image: &Path, rw: bool) -> MountOp {
 
 /// `/etc`: synthetic `passwd`, `group`, `hosts` and `resolv.conf` are written
 /// there on every start, and the image's own contents must stay visible.
-/// `/var`: `apk` keeps its state, locks and caches there.
+/// `/var`: the package manager keeps its state, locks and caches there.
 const WRITABLE_OVER_READONLY: [&str; 2] = ["/etc", "/var"];
 
 fn device_ops() -> Vec<MountOp> {
@@ -226,8 +226,8 @@ fn device_ops() -> Vec<MountOp> {
     ops
 }
 
-/// Alpine's `/etc/profile` resets `PATH`, then sources `profile.d`: the box's
-/// `PATH` is read back here.
+/// A login shell's `/etc/profile` may reset `PATH` before it sources
+/// `profile.d`: the box's `PATH` is read back here.
 const PROFILE_D_PATH: &str = "/etc/profile.d/00-wormhole.sh";
 
 fn profile_op(home: &Path) -> MountOp {

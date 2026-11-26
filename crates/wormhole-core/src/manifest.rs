@@ -48,11 +48,12 @@ pub struct Image {
     pub base: String,
     /// The tarball's SHA-256, lowercase hex. The build refuses anything else.
     pub base_sha256: String,
-    /// Replaces `/etc/apk/repositories` before anything is installed. A
-    /// minirootfs ships none that is usable, so packages need this.
+    /// pacman `Server` lines, replacing `/etc/pacman.d/mirrorlist` before
+    /// anything is installed. Arch's bootstrap ships none enabled, so
+    /// packages need this.
     #[serde(default)]
     pub package_sources: Vec<String>,
-    /// Packages for `apk add`, installed once when the image is built.
+    /// Packages for pacman, installed once when the image is built.
     #[serde(default)]
     pub packages: Vec<String>,
     /// Shell lines run inside the image after the packages, in order.
@@ -232,6 +233,8 @@ pub enum ManifestError {
     Sha256NotHex(String),
     ArtifactPath(String),
     ArtifactWithNoBuild(String),
+    /// A `package_sources` line without `$repo`.
+    PackageSource(String),
     UnknownProduct(String),
     DuplicateProduct(String),
     ModelOnManyRuns,
@@ -285,6 +288,12 @@ impl fmt::Display for ManifestError {
                 f,
                 "[[image.artifact]] {url} is fetched for a recipe with no `build` line \
                  at all, so nothing could read it and the image would be the same without it"
+            ),
+            ManifestError::PackageSource(source) => write!(
+                f,
+                "package source {source} has no `$repo`, so pacman would fetch every \
+                 repository from one address; wormhole builds Arch Linux, and a source \
+                 reads like https://archive.archlinux.org/repos/2026/11/25/$repo/os/$arch"
             ),
             ManifestError::UnknownProduct(name) => write!(
                 f,
@@ -392,6 +401,14 @@ pub fn parse(text: &str) -> Result<Manifest, ManifestError> {
         {
             return Err(ManifestError::ArtifactPath(artifact.into.clone()));
         }
+    }
+    if let Some(source) = manifest
+        .image
+        .package_sources
+        .iter()
+        .find(|source| !source.contains("$repo"))
+    {
+        return Err(ManifestError::PackageSource(source.clone()));
     }
     if manifest.image.build.is_empty()
         && let Some(first) = manifest.image.artifacts.first()
@@ -683,6 +700,20 @@ mod tests {
                 "{bad} was accepted"
             );
         }
+    }
+
+    #[test]
+    fn a_package_source_leaves_the_repository_to_pacman() {
+        let alpine =
+            image("package_sources = [\"http://dl-cdn.alpinelinux.org/alpine/v3.22/main\"]\n");
+        assert!(matches!(
+            parse(&alpine),
+            Err(ManifestError::PackageSource(_))
+        ));
+        let arch = image(
+            "package_sources = [\"https://archive.archlinux.org/repos/2026/11/25/$repo/os/$arch\"]\n",
+        );
+        assert!(parse(&arch).is_ok());
     }
 
     #[test]

@@ -3,10 +3,10 @@
 //! enough: most TLS clients read it only when told, and Node reads no
 //! filesystem store at all.
 
-/// The path a fresh Alpine image already uses, so a client with a compiled-in default finds it.
+/// The path Arch, Debian and Alpine all use, so a client with a compiled-in default finds it.
 pub const CA_BUNDLE_IN_BOX: &str = "/etc/ssl/certs/ca-certificates.crt";
 
-/// Not the run box's path: `apk add ca-certificates` writes that file mid-build, and a read-only
+/// Not the run box's path: the `ca-certificates` package writes that file mid-build, and a read-only
 /// bind over it breaks the install. Not on the build scratch: an artifact's `into` could name it.
 pub const CA_BUNDLE_IN_BUILD: &str = "/run/wormhole-ca.crt";
 

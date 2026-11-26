@@ -124,8 +124,8 @@ pub fn build(
         .collect();
     let mut env = BTreeMap::new();
     if let Some(ca) = &ca {
-        // Never over the image's own bundle: `apk add ca-certificates`
-        // writes that one while the build runs.
+        // Never over the image's own bundle: the `ca-certificates`
+        // package writes that one while the build runs.
         bound.push((PathBuf::from(ca), PathBuf::from(ca::CA_BUNDLE_IN_BUILD)));
         env.extend(
             ca::readers_pointing_at(ca::CA_BUNDLE_IN_BUILD)

@@ -126,7 +126,7 @@ image's, not swapped in for them. The trade-off is the one your machine
 already made: the middlebox can read the box's TLS traffic.
 
 In the build box the bundle sits at `/run/wormhole-ca.crt` instead.
-`apk add ca-certificates` writes the usual path during the build, and
+Installing `ca-certificates` writes the usual path during the build, and
 `/tmp` is where artifacts go. `/run` is wormhole's own memory folder, so
 the image does not keep your bundle.
 

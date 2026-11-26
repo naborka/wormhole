@@ -117,7 +117,7 @@ Installed in this box. Prefer them: they skip what you do not want to read and p
 | regex edits to code | `ast-grep run -p '<pattern>' -r '<rewrite>' -l <lang>` | Matches syntax, not text |
 | `time` | `hyperfine` | Warmup, repeats, a table |
 
-`rg --files` beats `find . -type f`. `fd -e rs` beats `find . -name '*.rs'`. `grep`, `find`, `sed`, `diff`, `tar` and `tree` are GNU here, not BusyBox: usual flags work.
+`rg --files` beats `find . -type f`. `fd -e rs` beats `find . -name '*.rs'`. `grep`, `find`, `sed`, `diff`, `tar` and `tree` are GNU: usual flags work.
 
 No shell aliases for these: non-interactive shell never reads them. Call real names.
 

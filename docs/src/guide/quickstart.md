@@ -7,7 +7,7 @@ wormhole init
 ```
 
 This writes `wormhole.toml` in your workspace, the whole recipe for the
-box: Alpine, Node, Claude Code, a network of its own, and no login of
+box: Arch Linux, Node, Claude Code, a network of its own, and no login of
 yours. On
 the first start you log in with `/login` inside the box, and the box
 keeps that login. [Credentials](credentials.md) shows the other two

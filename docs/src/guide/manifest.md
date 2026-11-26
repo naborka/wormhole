@@ -40,10 +40,10 @@ next start rebuilds. Change anything else and it does not.
 
 ```toml
 [image]
-base = "https://example.invalid/rootfs.tar.gz"
+base = "https://archive.archlinux.org/iso/2026.11.01/archlinux-bootstrap-2026.11.01-x86_64.tar.zst"
 base_sha256 = "<64 lowercase hex>"
-package_sources = ["http://dl-cdn.alpinelinux.org/alpine/v3.22/main"]
-packages = ["bash", "nodejs", "npm", "git", "ca-certificates"]
+package_sources = ["https://archive.archlinux.org/repos/2026/11/25/$repo/os/$arch"]
+packages = ["base", "nodejs", "npm", "git"]
 build = ["npm install -g --offline /tmp/claude-code.tgz"]
 
 [[image.artifact]]
@@ -54,18 +54,34 @@ into = "/tmp/claude-code.tgz"
 
 | Key | Meaning |
 |---|---|
-| `base` | URL of the root filesystem tarball. `file://` works |
+| `base` | URL of the root filesystem tarball. `file://` works. Arch's bootstrap keeps its root in `root.x86_64`; wormhole takes that folder as the root |
 | `base_sha256` | Its digest, 64 lowercase hex, checked before anything is unpacked |
-| `package_sources` | Written to `/etc/apk/repositories`. `http` is fine: `apk` checks signatures |
-| `packages` | `apk add`, once, at build time |
+| `package_sources` | pacman `Server` lines, written to `/etc/pacman.d/mirrorlist`. Each names `$repo`, which pacman fills in |
+| `packages` | Installed with pacman, once, at build time, after every package already there is moved to what `package_sources` serve |
 | `build` | Shell lines run as root after the packages, in order. Each is printed before it runs, so the last one shown is the one that failed |
 | `[[image.artifact]]` | Files fetched on your machine and checked by digest |
 
 For a real base and digest, run `wormhole init`.
 
-A build whose packages leave the CA store empty is refused. Alpine's
-`ca-certificates` can fail without saying so, and every later `https`
-fetch would then fail with no clue why.
+A build whose packages leave the CA store empty is refused. A package
+can fail to write it without saying so, and every later `https` fetch
+would then fail with no clue why.
+
+### One day pins every package
+
+The [Arch Linux Archive](https://archive.archlinux.org) keeps the
+repositories as they stood on every day. A source that names a day,
+like `repos/2026/11/25/`, serves the same versions forever, so the
+packages are the same on every machine and every rebuild. The build
+moves the bootstrap's own packages to that day too. The archive is one
+server and stalls now and then, so the shipped recipes name Arch's own
+mirror of it, `umea.archive.pkgbuild.com`, second: the same day, never
+a live mirror, which would mix days.
+
+To update, move the date and run `wormhole build`; the diff of
+`wormhole.toml` is the whole change. The archive serves only `https`,
+so on a network that intercepts TLS, set
+[`host_ca`](access.md#tls-and-host_ca).
 
 ### `[[image.artifact]]`
 
@@ -180,7 +196,7 @@ copy on ext4.
 
 `rootfs = "readonly"` makes no copy. The image is mounted read-only, with
 `/etc` and `/var` writable in memory. Starts are faster, but nothing can
-be installed with `apk` while the box runs.
+be installed with `pacman` while the box runs.
 
 ## `[limits]`
 

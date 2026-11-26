@@ -6,6 +6,7 @@ set -eu
 
 run="${WORMHOLE_RUN:?wormhole: WORMHOLE_RUN is unset; the start did not bind a product}"
 bin="$HOME/.local/bin"
+# codex and rtk ship Linux only as static musl builds, which run here too.
 musl="$(uname -m)-unknown-linux-musl"
 mkdir -p "$bin"
 
@@ -37,16 +38,17 @@ fetch_release() {
     web -fsSL "$url" | tar -xz -C "$dir" "$@"
 }
 
+# A claude that does not run is no claude: a musl build an Alpine image
+# left in the home cannot even update itself on Arch.
 install_claude() {
     version() { claude --version 2>/dev/null; }
-    if command -v claude >/dev/null 2>&1; then
+    if version >/dev/null; then
         if claude update </dev/null; then
             echo "[preflight] claude: $(version)"
         else
             echo "[preflight] WARN: claude update failed; keeping $(version)" >&2
         fi
-    elif web -fsSL https://claude.ai/install.sh | bash \
-        && command -v claude >/dev/null 2>&1; then
+    elif web -fsSL https://claude.ai/install.sh | bash && version >/dev/null; then
         echo "[preflight] installed claude $(version)"
     else
         echo "[preflight] ERROR: claude install failed; nothing to run" >&2
@@ -115,7 +117,7 @@ fetch_kilo() {
         aarch64) arch=arm64 ;;
         *) return 1 ;;
     esac
-    asset="kilo-linux-$arch-musl.tar.gz"
+    asset="kilo-linux-$arch.tar.gz"
     url="https://github.com/$1/releases/download/$2"
     want=$(web -fsSL "$url/kilo-cli-SHA256SUMS" \
         | awk -v asset="$asset" '$2 == asset { print $1 }')

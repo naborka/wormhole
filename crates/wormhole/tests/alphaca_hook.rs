@@ -1,6 +1,8 @@
-//! What the shipped `alphaca` hook writes into a box: kilo's rtk plugin. It
-//! may rewrite a command only where kilo's rules give every bash command one
-//! verdict. Driven with node, a stand-in for kilo's client and a fake rtk.
+//! What the shipped `alphaca` hook does in a box. Kilo's rtk plugin may
+//! rewrite a command only where kilo's rules give every bash command one
+//! verdict; it is driven with node, a stand-in for kilo's client and a fake
+//! rtk. A CLI an older image left in the home is replaced when it no longer
+//! runs.
 
 use std::fs;
 use std::path::Path;
@@ -198,4 +200,69 @@ fn rtk_has_the_last_word_and_can_be_turned_off() {
     let spec = call(Some("code"), json!([]));
     assert_eq!(kilo.runs(&spec, &[("RTK_DECLINES", "1")]), "git status");
     assert_eq!(kilo.runs(&spec, &[("RTK_DISABLED", "1")]), "git status");
+}
+
+/// The hook's own shell functions, cut from it: running the whole hook
+/// would install real CLIs from the network.
+fn hook_functions(names: &[&str]) -> String {
+    let hook = fs::read_to_string(repo_root().join("roles/alphaca/hooks/preflight.sh"))
+        .expect("the alphaca hook");
+    names
+        .iter()
+        .map(|name| {
+            let start = hook
+                .find(&format!("\n{name}() {{\n"))
+                .unwrap_or_else(|| panic!("the hook defines {name}"));
+            let end = start + hook[start..].find("\n}\n").expect("the function ends") + 3;
+            hook[start..end].to_owned()
+        })
+        .collect()
+}
+
+/// An Alpine image left a musl `claude` in the home; on Arch it cannot run,
+/// and `claude update` is the one thing it cannot do.
+#[test]
+fn a_claude_the_image_can_no_longer_run_is_installed_again() {
+    let home = TempDir::new().expect("temp dir");
+    let bin = home.path().join(".local/bin");
+    let stubs = home.path().join("stubs");
+    fs::create_dir_all(&bin).expect("bin");
+    fs::create_dir_all(&stubs).expect("stubs");
+    fs::write(bin.join("claude"), "#!/bin/sh\nexit 127\n").expect("old claude");
+    make_executable(&bin.join("claude"));
+    // `curl` serves the installer, which lays down a claude that runs.
+    let installer = "mkdir -p \"$HOME/.local/bin\"\n\
+                     printf '#!/bin/sh\\necho 9.9.9 \\(Claude Code\\)\\n' > \"$HOME/.local/bin/claude\"\n\
+                     chmod +x \"$HOME/.local/bin/claude\"\n";
+    fs::write(stubs.join("installer"), installer).expect("installer");
+    fs::write(
+        stubs.join("curl"),
+        format!("#!/bin/sh\ncat {}\n", stubs.join("installer").display()),
+    )
+    .expect("fake curl");
+    make_executable(&stubs.join("curl"));
+    let script = format!(
+        "set -eu\n{}install_claude\n",
+        hook_functions(&["web", "install_claude"])
+    );
+
+    let output = Command::new("sh")
+        .args(["-c", &script])
+        .env("HOME", home.path())
+        .env(
+            "PATH",
+            format!("{}:{}:/usr/bin:/bin", bin.display(), stubs.display()),
+        )
+        .output()
+        .expect("sh runs");
+
+    assert!(output.status.success(), "{}", stderr(&output));
+    let now = Command::new(bin.join("claude"))
+        .arg("--version")
+        .output()
+        .expect("claude runs");
+    assert_eq!(
+        String::from_utf8_lossy(&now.stdout),
+        "9.9.9 (Claude Code)\n"
+    );
 }

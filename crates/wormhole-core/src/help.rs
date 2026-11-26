@@ -234,7 +234,7 @@ MANIFEST
   [image]
   base = "https://.../rootfs.tar.gz"
   base_sha256 = "<64 hex>"          # checked before anything is extracted
-  packages = ["git", "nodejs"]      # apk add, once, when the image is built
+  packages = ["git", "nodejs"]      # pacman, once, when the image is built
   build = ["npm i -g some-tool"]    # shell lines, in order, as root
 
   [[image.artifact]]                # a file fetched on the HOST and proved

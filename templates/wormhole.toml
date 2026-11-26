@@ -5,30 +5,36 @@ version = 1
 
 # Change anything here and the next start rebuilds the image.
 [image]
-base = "https://dl-cdn.alpinelinux.org/alpine/v3.22/releases/x86_64/alpine-minirootfs-3.22.2-x86_64.tar.gz"
-base_sha256 = "412454ed98025ad9cd910d13f3d448b184e81502baa83180e89f98d0f13674be"
+# Arch Linux as it stood on one day: the build moves every package to the
+# archive's snapshot of the date in package_sources. Move it to update.
+base = "https://archive.archlinux.org/iso/2026.11.01/archlinux-bootstrap-2026.11.01-x86_64.tar.zst"
+base_sha256 = "655bc99849b80859173fa39338a6c910185e952173f6a1a61526cfa34ab8339c"
 package_sources = [
-  "http://dl-cdn.alpinelinux.org/alpine/v3.22/main",
-  "http://dl-cdn.alpinelinux.org/alpine/v3.22/community",
+  "https://archive.archlinux.org/repos/2026/11/25/$repo/os/$arch",
+  # Arch's own mirror of the archive: the same day, for when the first stalls.
+  "https://umea.archive.pkgbuild.com/repos/2026/11/25/$repo/os/$arch",
 ]
-# The GNU ones replace BusyBox's: agents write GNU flags, BusyBox refuses them.
-packages = [
-  "bash", "nodejs", "npm", "git", "ca-certificates",
-  "grep", "findutils", "sed", "coreutils", "diffutils", "gawk", "tree", "tar",
-  # Zoneinfo: without it TZ names fall back to UTC.
-  "tzdata",
-]
-# Shell lines, run as root while the image is built.
-build = ["npm install -g @anthropic-ai/claude-code"]
+# base: GNU tools, zoneinfo, CA store. diffutils is not in it.
+packages = ["base", "diffutils", "nodejs", "npm", "git"]
+# Shell lines, run as root while the image is built. `--offline` proves
+# the two files below are all npm needs.
+# npm 12 runs only the install scripts it is told to; Claude Code's
+# links its native binary.
+build = ["npm install -g --offline --allow-scripts=@anthropic-ai/claude-code /tmp/claude-code.tgz /tmp/claude-code-linux-x64.tgz"]
 
 # A file the build would otherwise fetch: wormhole fetches it on the host,
 # checks the digest, and binds it read-only under /tmp. Put these tables
-# after every plain [image] key.
-#
-# [[image.artifact]]
-# url = "https://example.test/tool.tar.gz"
-# sha256 = "<64 lowercase hex characters>"
-# into = "/tmp/tool.tar.gz"
+# after every plain [image] key. Claude Code, pinned: the platform build
+# is an optional dependency npm would otherwise fetch.
+[[image.artifact]]
+url = "https://registry.npmjs.org/@anthropic-ai/claude-code/-/claude-code-2.1.332.tgz"
+sha256 = "8d8ac8379d14f7de86bff9c3a687d70c3f3487f734e7cda66f563da1fd176d36"
+into = "/tmp/claude-code.tgz"
+
+[[image.artifact]]
+url = "https://registry.npmjs.org/@anthropic-ai/claude-code-linux-x64/-/claude-code-linux-x64-2.1.332.tgz"
+sha256 = "1c89f2f1e0bee93742cff8de9181fc07c702ce0651f1492bb3b97487d3a84af1"
+into = "/tmp/claude-code-linux-x64.tgz"
 
 [agent]
 run = "claude"
@@ -55,3 +61,7 @@ host_ca = true
 # `ask = true`: asked once, kept for every box, and masked.
 [env.SHELL]
 fixed = "/bin/bash"
+
+# Without a locale glibc speaks ASCII.
+[env.LANG]
+fixed = "C.UTF-8"

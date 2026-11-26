@@ -208,7 +208,9 @@ the wrong crate.
   and Docker blocks new user namespaces by default. That is why wormhole
   cannot start a box inside such a container.
 - **Anything unpinned makes two builds differ.** Hence digests for the
-  base, the artifacts and the image.
+  base, the artifacts and the image, and one archived day for the
+  packages. Alpine keeps only the newest build of each package, so its
+  packages could not be pinned at all.
 - **A rotating refresh token has one writer.** That is why `copy`
   exists.
 - **A guest kernel brings its own hole.** libkrun's file server trusted

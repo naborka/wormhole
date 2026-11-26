@@ -12,53 +12,38 @@ version = 1
 name = "Alphaca"
 
 [image]
-base = "https://dl-cdn.alpinelinux.org/alpine/v3.22/releases/x86_64/alpine-minirootfs-3.22.2-x86_64.tar.gz"
-base_sha256 = "412454ed98025ad9cd910d13f3d448b184e81502baa83180e89f98d0f13674be"
-
-# http on purpose: a fresh rootfs has no CA store; apk verifies signatures.
+# Arch Linux as it stood on one day. The build moves every package,
+# the bootstrap's own too, to the archive's snapshot of that day, so the
+# date in package_sources is the version of everything pacman installs.
+# To update, move that date.
+base = "https://archive.archlinux.org/iso/2026.11.01/archlinux-bootstrap-2026.11.01-x86_64.tar.zst"
+base_sha256 = "655bc99849b80859173fa39338a6c910185e952173f6a1a61526cfa34ab8339c"
 package_sources = [
-  "http://dl-cdn.alpinelinux.org/alpine/v3.22/main",
-  "http://dl-cdn.alpinelinux.org/alpine/v3.22/community",
+  "https://archive.archlinux.org/repos/2026/11/25/$repo/os/$arch",
+  # Arch's own mirror of the archive: the same day, for when the first stalls.
+  "https://umea.archive.pkgbuild.com/repos/2026/11/25/$repo/os/$arch",
 ]
 
 packages = [
-  "bash",
+  # GNU tools, procps, zoneinfo, CA store, curl, zstd.
+  "base",
+  # cc and make, for crates and npm packages with C in them.
+  "base-devel",
+  # Not in base, and agents diff.
+  "diffutils",
   "nodejs",
   "npm",
   "git",
-  "curl",
   "github-cli",
-  "openssh-client",
-  "ca-certificates",
-  "build-base",
-
-  # GNU, not BusyBox. Agents write GNU flags and rtk passes `--null` to
-  # grep; BusyBox refuses both.
-  "grep",
-  "findutils",
-  "sed",
-  "coreutils",
-  "diffutils",
-  "gawk",
+  "openssh",
   "tree",
-  "tar",
-  # Zoneinfo: without it TZ names fall back to UTC and PostgreSQL refuses them.
-  "tzdata",
   # Skills ship python scripts.
-  "python3",
+  "python",
   # JavaScript build; a packageManager pin switches to the same kind.
   "pnpm",
   # Disposable test database; rules/box.md says how.
-  "postgresql17",
-  "postgresql-pgvector",
-
-  # procps, not BusyBox: codex's app-server records its child with
-  # `ps -p <pid> -o stat= -o lstart=` and codex dies at start when ps
-  # refuses it. BusyBox ps has neither flag.
-  "procps-ng",
-  # Kilo's musl build links it; a minirootfs has none.
-  "libstdc++",
-
+  "postgresql",
+  "pgvector",
   "jq",
   "ripgrep",
   "fd",
@@ -70,39 +55,23 @@ packages = [
   # Gates on this repository's own shell and prose.
   "shellcheck",
   "typos",
+  # Toolchains at the version a project names, not Arch's newest `rust`.
+  "rustup",
+  "cargo-nextest",
   # For a person in `wormhole attach`; the agent is not sent to them.
   "btop",
   "ncdu",
-  "zstd",
 ]
 
 # The product and rtk are not in the image: the preflight hook keeps the
-# latest of both in the box home, on its ~/.local/bin. zstd is here
-# because grok's installer prefers the zstd build; the others ignore it.
+# latest of both in the box home, on its ~/.local/bin.
 build = [
-  # rustup-init reads its own argv[0], so it keeps its name.
-  "mkdir -p /tmp/rustup && cp /tmp/rustup-init /tmp/rustup/ && chmod +x /tmp/rustup/rustup-init",
-  "RUSTUP_HOME=/usr/local/rustup CARGO_HOME=/usr/local/cargo /tmp/rustup/rustup-init -y --no-modify-path --profile minimal --default-toolchain 1.97.1 -c rustfmt -c clippy -c rust-analyzer",
-  "ln -s /usr/local/cargo/bin/* /usr/local/bin/",
-  "tar -xzf /tmp/cargo-nextest.tar.gz --no-same-owner -C /usr/local/bin cargo-nextest",
-  # Alpine keeps postgres under /usr/libexec with nothing on PATH.
-  "for f in /usr/libexec/postgresql17/*; do [ -x \"$f\" ] || continue; ln -sf \"$f\" /usr/local/bin/; done",
+  # The toolchain Cargo.toml and CI name.
+  "RUSTUP_HOME=/usr/local/rustup rustup toolchain install 1.97.1 --profile minimal -c rustfmt -c clippy -c rust-analyzer",
+  "RUSTUP_HOME=/usr/local/rustup rustup default 1.97.1",
   # A cc that links with mold; CARGO_TARGET_*_LINKER below points at it.
   "printf '#!/bin/sh\\nexec cc -fuse-ld=mold \"$@\"\\n' > /usr/local/bin/cc-mold && chmod 0755 /usr/local/bin/cc-mold",
 ]
-
-# Rust from rustup, not apk: Alpine 3.22 pins rustc 1.87 for good.
-[[image.artifact]]
-url = "https://static.rust-lang.org/rustup/archive/1.29.0/x86_64-unknown-linux-musl/rustup-init"
-sha256 = "9cd3fda5fd293890e36ab271af6a786ee22084b5f6c2b83fd8323cec6f0992c1"
-into = "/tmp/rustup-init"
-
-# A prebuilt musl binary, not the apk package: that one depends on Alpine's
-# own cargo and would install rustc 1.87 beside the rustup toolchain.
-[[image.artifact]]
-url = "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-0.9.143/cargo-nextest-0.9.143-x86_64-unknown-linux-musl.tar.gz"
-sha256 = "6d891c18105ec2d33f6e441a4f92b7ccab47ba263e22055c8bb66884243f3389"
-into = "/tmp/cargo-nextest.tar.gz"
 
 [agent]
 run = ["claude", "codex", "grok", "kilo"]
@@ -134,7 +103,7 @@ fixed = "/usr/local/rustup"
 
 # The linker is part of cargo's fingerprint: changing it rebuilds the
 # tree, so it is fixed here and never toggled per session.
-[env.CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER]
+[env.CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER]
 fixed = "/usr/local/bin/cc-mold"
 
 # nextest otherwise prints one line per passing test: 59 KB for this
@@ -175,7 +144,12 @@ default = ""
 [env.SHELL]
 fixed = "/bin/bash"
 
-# Alpine cannot run Playwright's browsers. A host `npx playwright run-server`
-# can serve the box; its ws:// address crosses here, empty otherwise.
+# Without a locale glibc speaks ASCII. Arch's login shells pick this one,
+# and the agent is no login shell.
+[env.LANG]
+fixed = "C.UTF-8"
+
+# The image has no browser. A host `npx playwright run-server` can serve
+# the box; its ws:// address crosses here, empty otherwise.
 [env.PW_TEST_CONNECT_WS_ENDPOINT]
 default = ""
