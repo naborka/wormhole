@@ -43,6 +43,7 @@ next start rebuilds. Change anything else and it does not.
 base = "https://archive.archlinux.org/iso/2026.11.01/archlinux-bootstrap-2026.11.01-x86_64.tar.zst"
 base_sha256 = "<64 lowercase hex>"
 package_sources = ["https://archive.archlinux.org/repos/2026/11/25/$repo/os/$arch"]
+package_caches = ["https://geo.mirror.pkgbuild.com/$repo/os/$arch"]
 packages = ["base", "nodejs", "npm", "git"]
 build = ["npm install -g --offline /tmp/claude-code.tgz"]
 
@@ -57,6 +58,7 @@ into = "/tmp/claude-code.tgz"
 | `base` | URL of the root filesystem tarball. `file://` works. Arch's bootstrap keeps its root in `root.x86_64`; wormhole takes that folder as the root |
 | `base_sha256` | Its digest, 64 lowercase hex, checked before anything is unpacked |
 | `package_sources` | pacman `Server` lines, written to `/etc/pacman.d/mirrorlist`. Each names `$repo`, which pacman fills in |
+| `package_caches` | pacman `CacheServer` lines: live mirrors asked first for each package and never for the list of packages. Needs `package_sources` |
 | `packages` | Installed with pacman, once, at build time, after every package already there is moved to what `package_sources` serve |
 | `build` | Shell lines run as root after the packages, in order. Each is printed before it runs, so the last one shown is the one that failed |
 | `[[image.artifact]]` | Files fetched on your machine and checked by digest |
@@ -73,10 +75,16 @@ The [Arch Linux Archive](https://archive.archlinux.org) keeps the
 repositories as they stood on every day. A source that names a day,
 like `repos/2026/11/25/`, serves the same versions forever, so the
 packages are the same on every machine and every rebuild. The build
-moves the bootstrap's own packages to that day too. The archive is one
-server and stalls now and then, so the shipped recipes name Arch's own
-mirror of it, `umea.archive.pkgbuild.com`, second: the same day, never
-a live mirror, which would mix days.
+moves the bootstrap's own packages to that day too.
+
+The archive is one server, and a whole image from it alone stalls. So
+`package_caches` names live mirrors: pacman asks them first for each
+package, but takes the list of packages only from `package_sources`.
+The day still decides every version, a package is checked against that
+day's list whichever server sent it, and a version a mirror no longer
+holds comes from the archive. A live mirror as a source would mix days.
+The shipped recipes also name Arch's own copy of the archive,
+`umea.archive.pkgbuild.com`, as a second source for the list.
 
 To update, move the date and run `wormhole build`; the diff of
 `wormhole.toml` is the whole change. The archive serves only `https`,

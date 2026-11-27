@@ -53,6 +53,11 @@ pub struct Image {
     /// packages need this.
     #[serde(default)]
     pub package_sources: Vec<String>,
+    /// pacman `CacheServer` lines: live mirrors asked first for a package,
+    /// never for the list of packages, so the sources' day still decides
+    /// every version. The archive is one slow server; a mirror is not.
+    #[serde(default)]
+    pub package_caches: Vec<String>,
     /// Packages for pacman, installed once when the image is built.
     #[serde(default)]
     pub packages: Vec<String>,
@@ -235,6 +240,8 @@ pub enum ManifestError {
     ArtifactWithNoBuild(String),
     /// A `package_sources` line without `$repo`.
     PackageSource(String),
+    /// `package_caches` with no `package_sources` to take the day's list from.
+    CacheWithoutSource(String),
     UnknownProduct(String),
     DuplicateProduct(String),
     ModelOnManyRuns,
@@ -294,6 +301,11 @@ impl fmt::Display for ManifestError {
                 "package source {source} has no `$repo`, so pacman would fetch every \
                  repository from one address; wormhole builds Arch Linux, and a source \
                  reads like https://archive.archlinux.org/repos/2026/11/25/$repo/os/$arch"
+            ),
+            ManifestError::CacheWithoutSource(cache) => write!(
+                f,
+                "package cache {cache} has no package_sources beside it, and pacman \
+                 asks a cache only for packages, never for the list of them"
             ),
             ManifestError::UnknownProduct(name) => write!(
                 f,
@@ -406,9 +418,15 @@ pub fn parse(text: &str) -> Result<Manifest, ManifestError> {
         .image
         .package_sources
         .iter()
+        .chain(&manifest.image.package_caches)
         .find(|source| !source.contains("$repo"))
     {
         return Err(ManifestError::PackageSource(source.clone()));
+    }
+    if manifest.image.package_sources.is_empty()
+        && let Some(cache) = manifest.image.package_caches.first()
+    {
+        return Err(ManifestError::CacheWithoutSource(cache.clone()));
     }
     if manifest.image.build.is_empty()
         && let Some(first) = manifest.image.artifacts.first()
@@ -744,6 +762,26 @@ mod tests {
             "package_sources = [\"https://archive.archlinux.org/repos/2026/11/25/$repo/os/$arch\"]\n",
         );
         assert!(parse(&arch).is_ok());
+    }
+
+    #[test]
+    fn a_package_cache_leaves_the_repository_to_pacman_and_needs_a_source() {
+        let fixed =
+            image("package_caches = [\"https://geo.mirror.pkgbuild.com/extra/os/x86_64\"]\n");
+        assert!(matches!(
+            parse(&fixed),
+            Err(ManifestError::PackageSource(_))
+        ));
+        let cache = "https://geo.mirror.pkgbuild.com/$repo/os/$arch";
+        let alone = image(&format!("package_caches = [\"{cache}\"]\n"));
+        assert!(matches!(
+            parse(&alone),
+            Err(ManifestError::CacheWithoutSource(_))
+        ));
+        let named = image(&format!(
+            "package_sources = [\"https://a.test/$repo\"]\npackage_caches = [\"{cache}\"]\n"
+        ));
+        assert_eq!(parse(&named).expect("valid").image.package_caches, [cache]);
     }
 
     #[test]

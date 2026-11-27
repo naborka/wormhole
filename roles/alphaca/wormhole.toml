@@ -23,6 +23,13 @@ package_sources = [
   # Arch's own mirror of the archive: the same day, for when the first stalls.
   "https://umea.archive.pkgbuild.com/repos/2026/11/25/$repo/os/$arch",
 ]
+# Live mirrors pacman asks first for each package and never for the list,
+# so the day above still decides every version. The archive alone stalls
+# on a whole image.
+package_caches = [
+  "https://geo.mirror.pkgbuild.com/$repo/os/$arch",
+  "https://mirror.rackspace.com/archlinux/$repo/os/$arch",
+]
 
 packages = [
   # GNU tools, procps, zoneinfo, CA store, curl, zstd.

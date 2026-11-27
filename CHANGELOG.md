@@ -90,7 +90,8 @@ Newest first, in plain words. Details are in the git history.
   of the Arch Linux Archive, and every package is that day's version on
   every machine and every rebuild. Updating is moving the date. Tools
   are close to their latest releases, and glibc runs what musl could
-  not.
+  not. `package_caches` names live mirrors that serve the packages
+  themselves, since the archive alone stalls on a whole image.
 - **Network and login.** The box has its own network. `credentials =
   "none"`, `"copy"` or `"share"` picks its login; `--credentials` picks
   for one start. `dns` sets the resolver.

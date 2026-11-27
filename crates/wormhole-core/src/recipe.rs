@@ -12,6 +12,9 @@ pub fn text(image: &Image) -> String {
     for source in &image.package_sources {
         text.push_str(&format!("repository {source}\n"));
     }
+    for cache in &image.package_caches {
+        text.push_str(&format!("cache {cache}\n"));
+    }
     for package in &image.packages {
         text.push_str(&format!("package {package}\n"));
     }
@@ -54,8 +57,10 @@ pub fn build_script(image: &Image) -> Option<String> {
     let mut steps = String::new();
     if !image.package_sources.is_empty() {
         steps.push_str(&format!(": > {MIRRORLIST}\n"));
-        for source in &image.package_sources {
-            let line = crate::shell_quote(&format!("Server = {source}"));
+        let caches = image.package_caches.iter().map(|url| ("CacheServer", url));
+        let sources = image.package_sources.iter().map(|url| ("Server", url));
+        for (kind, url) in caches.chain(sources) {
+            let line = crate::shell_quote(&format!("{kind} = {url}"));
             steps.push_str(&format!("echo {line} >> {MIRRORLIST}\n"));
         }
     }
@@ -142,6 +147,7 @@ mod tests {
             base: "https://example.test/rootfs.tar.gz".to_owned(),
             base_sha256: BASE.to_owned(),
             package_sources: Vec::new(),
+            package_caches: Vec::new(),
             packages: Vec::new(),
             build: Vec::new(),
             artifacts: Vec::new(),
@@ -178,6 +184,7 @@ mod tests {
         let image = Image {
             base: "u".to_owned(),
             package_sources: list(&["s"]),
+            package_caches: list(&["c"]),
             packages: list(&["p"]),
             build: list(&["b"]),
             artifacts: vec![artifact(PINNED)],
@@ -186,7 +193,7 @@ mod tests {
         assert_eq!(
             text(&image),
             format!(
-                "rootfs u\nsha256 {BASE}\nrepository s\npackage p\n\
+                "rootfs u\nsha256 {BASE}\nrepository s\ncache c\npackage p\n\
                  artifact u {PINNED} /tmp/f\nsetup b\n"
             )
         );
@@ -211,6 +218,28 @@ mod tests {
     }
 
     const SOURCE: &str = "https://a.test/repos/2026/11/25/$repo/os/$arch";
+    const CACHE: &str = "https://mirror.test/$repo/os/$arch";
+
+    /// pacman asks a cache server first, and only for packages: the day's
+    /// list still comes from the source, so the day still decides versions.
+    #[test]
+    fn a_package_cache_is_asked_first_and_only_for_packages() {
+        let image = Image {
+            package_sources: list(&[SOURCE]),
+            package_caches: list(&[CACHE]),
+            ..bare()
+        };
+        let script = build_script(&image).expect("script");
+        let cache = script
+            .find(&format!(
+                "echo 'CacheServer = {CACHE}' >> /etc/pacman.d/mirrorlist\n"
+            ))
+            .expect("the cache is written");
+        let source = script
+            .find(&format!("echo 'Server = {SOURCE}'"))
+            .expect("the source is written");
+        assert!(cache < source, "{script}");
+    }
 
     #[test]
     fn package_sources_alone_are_written_because_the_digest_names_them() {

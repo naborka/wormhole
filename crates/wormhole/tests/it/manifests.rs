@@ -75,6 +75,11 @@ fn every_recipe_this_repo_ships_takes_its_packages_from_one_archived_day() {
             })
             .collect();
         assert_eq!(days.len(), 1, "{}: {days:?}", path.display());
+        assert!(
+            !recipe.image.package_caches.is_empty(),
+            "{}: the archive alone is too slow for a whole image; name a live mirror",
+            path.display()
+        );
     }
 }
 
