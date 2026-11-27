@@ -143,6 +143,15 @@ fn curl_tarball() -> &'static (String, String) {
     })
 }
 
+/// The same tools and the agent's client, for the one test of a lent key.
+fn ssh_add_tarball() -> &'static (String, String) {
+    static TARBALL: std::sync::OnceLock<(String, String)> = std::sync::OnceLock::new();
+    TARBALL.get_or_init(|| {
+        let dir = tempfile::tempdir().expect("temp dir").keep();
+        rootfs_with(&dir, &[TOOLS, &["ssh-add"]].concat())
+    })
+}
+
 fn signal(child: &Child, signal: nix::sys::signal::Signal) {
     let pid = nix::unistd::Pid::from_raw(i32::try_from(child.id()).expect("pid fits"));
     nix::sys::signal::kill(pid, signal).expect("the signal should be deliverable");
@@ -798,6 +807,36 @@ fn a_shared_login_is_the_host_file_in_the_box() {
         std::fs::read_to_string(&login).expect("there"),
         "refreshed\n"
     );
+}
+
+#[test]
+fn a_lent_key_signs_through_the_agent_and_never_enters_the_box() {
+    let sandbox = Sandbox::new();
+    let ssh = sandbox.host_home().join(".ssh");
+    std::fs::create_dir_all(&ssh).expect("host .ssh");
+    for name in ["id", "github"] {
+        let made = Command::new("ssh-keygen")
+            .args(["-q", "-t", "ed25519", "-N", "", "-C", name, "-f"])
+            .arg(ssh.join(name))
+            .status()
+            .expect("ssh-keygen runs");
+        assert!(made.success());
+    }
+    let host_key = std::fs::read_to_string(ssh.join("github.pub")).expect("host key");
+    std::fs::write(ssh.join("known_hosts"), format!("github.com {host_key}")).expect("known");
+    built_on(
+        ssh_add_tarball(),
+        &sandbox,
+        "[access.ssh]\nkey = \"~/.ssh/id\"\nhosts = [\"github.com\"]\n",
+    );
+
+    let told = RealBox { sandbox }.out(
+        "ssh-add -l | grep -c ' id (ED25519)$'; \
+         grep -c '^github.com ssh-ed25519 ' /etc/ssh/ssh_known_hosts; \
+         ls ~/.ssh 2>/dev/null | grep -c . ; true",
+    );
+
+    assert_eq!(told.split_whitespace().collect::<Vec<_>>(), ["1", "1", "0"]);
 }
 
 #[test]

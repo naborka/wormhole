@@ -17,7 +17,8 @@ use crate::records::{
 };
 use crate::secrets::{ask_secrets, read_secrets};
 use crate::{
-    boundary, data_home, here, host_env, image, lock, now_unix, panel, roles, seed, terminfo, usage,
+    boundary, data_home, here, host_env, image, lock, now_unix, panel, roles, seed, ssh_agent,
+    terminfo, usage,
 };
 use wormhole_core::{
     boxenv, help, home, launch, manifest, paths, product, recipe, registry, run, spec, tui,
@@ -371,6 +372,11 @@ pub(crate) fn run_box(args: &[String]) -> ! {
         },
     )
     .unwrap_or_else(|e| fail(&e));
+    // Held, like the claim, until this process exits, and the agent with it.
+    let agent = manifest.access.ssh.as_ref().map(|lent| {
+        let known = seed::expand_home("~/.ssh/known_hosts").unwrap_or_else(|e| fail(&e));
+        ssh_agent::start(lent, Path::new(&known), &box_dir).unwrap_or_else(|e| fail(&e))
+    });
     // A read-only root is the image itself, shared by every box using it.
     let root = match manifest.runtime.rootfs {
         run::RootMode::Readonly => image.clone(),
@@ -388,6 +394,7 @@ pub(crate) fn run_box(args: &[String]) -> ! {
         ca: seed::host_ca(&manifest)
             .unwrap_or_else(|e| fail(&e))
             .inspect(|bundle| println!("trusting host CA bundle {bundle}")),
+        ssh: agent.as_ref().map(|agent| agent.lent.clone()),
         dns: manifest.access.dns,
         env: boxenv::to_env(&baked),
         command,

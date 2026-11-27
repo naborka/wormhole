@@ -30,6 +30,7 @@ pub struct Start {
     pub shared_credentials: Vec<(String, String)>,
     /// A host CA bundle bound over the box's own.
     pub ca: Option<String>,
+    pub ssh: Option<SshAgent>,
     /// `None` is the host's own `/etc/resolv.conf`, bound read-only.
     pub dns: Option<IpAddr>,
     /// The declared environment, before the box's own names are added.
@@ -37,6 +38,17 @@ pub struct Start {
     pub command: Vec<String>,
     /// Where the host pid of the box's PID 1 is written, for `attach`.
     pub pidfile: PathBuf,
+}
+
+/// The box's own ssh-agent, running on the host.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SshAgent {
+    /// Bound at [`crate::ssh::AGENT_IN_BOX`].
+    pub socket: PathBuf,
+    /// Bound at [`crate::ssh::KNOWN_HOSTS_IN_BOX`].
+    pub known_hosts: PathBuf,
+    /// The only servers the agent signs for.
+    pub hosts: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

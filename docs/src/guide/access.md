@@ -173,4 +173,28 @@ hand it an account that has Jira. Use `credentials = "none"` with a
 separate account, or detach the connectors.
 
 The same goes for grants. `~/.ssh` is not a folder: it is every server
-those keys open.
+those keys open. Lend a key with `[access.ssh]` instead.
+
+## SSH keys
+
+```toml
+[access.ssh]
+key = "~/.ssh/id_ed25519"
+hosts = ["github.com"]
+```
+
+Each start runs an ssh-agent of the box's own on your machine and adds
+the key to it with `ssh-add -h` for each host. The box gets the agent's
+socket, as `SSH_AUTH_SOCK`, and the lines of your `~/.ssh/known_hosts`
+for those hosts. It never gets the key file, so the key cannot be
+copied out.
+
+The agent signs only on a connection to a listed host, proved by that
+host's key. Not to your machine's sshd, not to any other server, even
+on `network = "host"`. It loads no PKCS#11 or FIDO library a box asks
+for. It dies with the start.
+
+A key with a passphrase asks for it at every start: use a key of its own
+for git. A host missing from `known_hosts` stops the start; connect to it
+once from your machine. Your `~/.ssh/config` does not reach the box, so
+use the real host name in remotes, not an alias.

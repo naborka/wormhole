@@ -18,7 +18,7 @@ kernel=$cache/kernel
 rootfs=$cache/rootfs
 
 # Bumped whenever the VM needs something new, so a cache made before it is fetched again.
-version=2
+version=3
 if [ "$(cat "$cache/ready" 2>/dev/null)" != "$version" ]; then
   rm -rf "$cache"
   mkdir -p "$cache/apk/root" "$cache/apk-qemu" "$cache/apk-rootfs" "$qemu" "$kernel" "$rootfs"
@@ -39,7 +39,8 @@ if [ "$(cat "$cache/ready" 2>/dev/null)" != "$version" ]; then
   }
   fetch -R -o "$cache/apk-qemu" qemu-system-x86_64
   fetch -o "$cache/apk-qemu" linux-virt
-  fetch -R -o "$cache/apk-rootfs" alpine-base busybox coreutils curl tar musl-utils passt
+  fetch -R -o "$cache/apk-rootfs" alpine-base busybox coreutils curl tar musl-utils passt \
+    openssh-client-default openssh-keygen
   for package in "$cache"/apk-qemu/*.apk; do
     case $package in
       *linux-virt*) tar -xzf "$package" -C "$kernel" 2>/dev/null ;;

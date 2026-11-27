@@ -2117,6 +2117,14 @@ pub fn preview(manifest: &Manifest, source: &str, image_ready: bool) -> String {
             "  credentials: share — the host's login file, bound read-write\n"
         }
     });
+    match &manifest.access.ssh {
+        Some(ssh) => text.push_str(&format!(
+            "  ssh: {} signs in to {} only; the key stays on this machine\n",
+            ssh.key,
+            ssh.hosts.join(", ")
+        )),
+        None => text.push_str("  ssh: no key\n"),
+    }
     text.push_str(match manifest.agent.resume {
         crate::manifest::Resume::Here => "  home: kept per box; each workspace starts its own\n",
         crate::manifest::Resume::Anywhere => {
@@ -2367,6 +2375,8 @@ mod tests {
                         "dns = \"1.1.1.1\"\n",
                         "host_ca = true\n",
                         "credentials = \"copy\"\n",
+                        "[access.ssh]\nkey = \"~/.ssh/git\"\n",
+                        "hosts = [\"github.com\", \"gitlab.example.com\"]\n",
                         "[env.SHELL]\nfixed = \"/bin/bash\"\n",
                         "[env.ANTHROPIC_API_KEY]\ndefault = \"\"\n",
                     ),
@@ -2386,6 +2396,8 @@ mod tests {
                     "host CA bundle: trusted",
                     "dns: 1.1.1.1",
                     "credentials: copy — the host's login, copied once",
+                    "ssh: ~/.ssh/git signs in to github.com, gitlab.example.com only; \
+                     the key stays on this machine",
                     "SHELL = /bin/bash",
                     "ANTHROPIC_API_KEY (host value, empty default)",
                     "preflight: hooks/preflight.sh",
@@ -2410,6 +2422,7 @@ mod tests {
                     "host CA bundle: not shared",
                     "dns: the host's resolver",
                     "credentials: none — /login in the box",
+                    "ssh: no key",
                     "env: none",
                     "preflight: none",
                     "rules: none",

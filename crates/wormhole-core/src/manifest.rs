@@ -159,6 +159,20 @@ pub struct Access {
     pub host_ca: bool,
     #[serde(default)]
     pub network: Network,
+    /// A host key the box may sign with, through an agent of its own. The key
+    /// itself stays on the host.
+    #[serde(default)]
+    pub ssh: Option<Ssh>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Ssh {
+    /// The private key's host path. `~` is expanded by the caller.
+    pub key: String,
+    /// The only servers the agent signs for. Each must be in the host's
+    /// `~/.ssh/known_hosts`: the constraint is checked against its key.
+    pub hosts: Vec<String>,
 }
 
 /// What the box reaches over the network.
@@ -259,6 +273,8 @@ pub enum ManifestError {
     RoleAndImage,
     /// A recipe was wanted and this manifest hands its box to a role.
     HandsToARole,
+    /// `[access.ssh] hosts` empty, or holding what is not a bare host name.
+    SshHosts(Vec<String>),
 }
 
 impl fmt::Display for ManifestError {
@@ -344,6 +360,20 @@ impl fmt::Display for ManifestError {
                  drop one of them"
             ),
             ManifestError::NoProduct => write!(f, "no agent named, so there is nothing to run"),
+            ManifestError::SshHosts(hosts) if hosts.is_empty() => write!(
+                f,
+                "[access.ssh] names no host, and a key lent for no host is lent for all; \
+                 name each server the box may sign in to, like hosts = [\"github.com\"]"
+            ),
+            ManifestError::SshHosts(hosts) => write!(
+                f,
+                "[access.ssh] hosts takes bare host names, like github.com, not {}",
+                hosts
+                    .iter()
+                    .map(|host| format!("\"{host}\""))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
         }
     }
 }
@@ -440,6 +470,17 @@ pub fn parse(text: &str) -> Result<Manifest, ManifestError> {
             return Err(ManifestError::DuplicateProduct(name.clone()));
         }
     }
+    if let Some(ssh) = &manifest.access.ssh {
+        let bad: Vec<String> = ssh
+            .hosts
+            .iter()
+            .filter(|host| !crate::ssh::is_plain_host(host))
+            .cloned()
+            .collect();
+        if ssh.hosts.is_empty() || !bad.is_empty() {
+            return Err(ManifestError::SshHosts(bad));
+        }
+    }
     if manifest.agent.run.len() > 1 && manifest.agent.model.is_some() {
         return Err(ManifestError::ModelOnManyRuns);
     }
@@ -493,6 +534,11 @@ pub fn declarations(manifest: &Manifest, product: Option<&Product>) -> BTreeMap<
                 .entry(name.to_owned())
                 .or_insert_with(|| fixed(bundle));
         }
+    }
+    if manifest.access.ssh.is_some() {
+        declared
+            .entry(crate::ssh::AUTH_SOCK.to_owned())
+            .or_insert_with(|| fixed(crate::ssh::AGENT_IN_BOX.to_owned()));
     }
     declared
 }
@@ -957,5 +1003,57 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn an_ssh_key_is_lent_for_the_hosts_the_role_names() {
+        let manifest = full(
+            "[access.ssh]\nkey = \"~/.ssh/id_ed25519\"\nhosts = [\"github.com\", \"gitlab.example.com\"]\n",
+        );
+        assert_eq!(
+            manifest.access.ssh,
+            Some(Ssh {
+                key: "~/.ssh/id_ed25519".to_owned(),
+                hosts: vec!["github.com".to_owned(), "gitlab.example.com".to_owned()],
+            })
+        );
+        assert_eq!(full("").access.ssh, None);
+    }
+
+    #[test]
+    fn an_ssh_key_for_no_host_or_for_more_than_a_host_is_refused() {
+        for (case, hosts) in [
+            ("no host at all would lend the key everywhere", "[]"),
+            ("an option, not a host", "[\"-oProxyCommand=x\"]"),
+            ("a user rides along", "[\"git@github.com\"]"),
+            ("a hop chain", "[\"jump>github.com\"]"),
+            ("a space", "[\"github.com x\"]"),
+            (
+                "a port is a known_hosts form, not a host",
+                "[\"[github.com]:22\"]",
+            ),
+            ("empty", "[\"\"]"),
+        ] {
+            let text = text(&format!(
+                "[access.ssh]\nkey = \"~/.ssh/id\"\nhosts = {hosts}\n"
+            ));
+            assert!(
+                matches!(parse(&text), Err(ManifestError::SshHosts(_))),
+                "{case}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_lent_ssh_key_points_the_box_at_its_agent() {
+        let with = full("[access.ssh]\nkey = \"~/.ssh/id\"\nhosts = [\"github.com\"]\n");
+        let env = box_env(&with, &BTreeMap::new());
+        assert_eq!(
+            env.get(crate::ssh::AUTH_SOCK).map(String::as_str),
+            Some(crate::ssh::AGENT_IN_BOX)
+        );
+        // The host's own agent never reaches a box that was lent no key.
+        let host = host(&[(crate::ssh::AUTH_SOCK, "/run/user/1000/agent")]);
+        assert!(!box_env(&full(""), &host).contains_key(crate::ssh::AUTH_SOCK));
     }
 }

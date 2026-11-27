@@ -178,6 +178,10 @@ dns = "1.1.1.1"            # absent: your machine's resolver
 host_ca = false
 # grants = ["~/some/path"] # read-only, only when you mean it
 # writable = [".git"]       # read-write
+
+# [access.ssh]             # git over ssh, the key kept on your machine
+# key = "~/.ssh/id_ed25519"
+# hosts = ["github.com"]
 ```
 
 | Key | Meaning |
@@ -187,6 +191,7 @@ host_ca = false
 | `credentials` | `"none"` (default), `"copy"` or `"share"`. See [credentials](credentials.md) |
 | `network` | `"own"` (default): the internet through pasta, nothing of your machine. `"host"`: your machine's network, every service on it in reach |
 | `dns` | The resolver for the box and the build. Absent: your machine's resolver, through pasta, or its `/etc/resolv.conf` with `network = "host"` |
+| `ssh` | A key the box signs in with, through an ssh-agent of its own. `hosts` lists the only servers it signs for. See [SSH keys](access.md#ssh-keys) |
 | `host_ca` | Adds your machine's CA bundle to what the box trusts, and points every TLS client at it. The build box too. See [TLS](access.md#tls-and-host_ca) |
 
 Beyond `network`, nothing filters connections. `[access]` decides what

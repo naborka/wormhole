@@ -98,10 +98,14 @@ host_ca = true
 # This machine's network, every service on it in reach: no pasta here.
 network = "host"
 
-# Read-only: git over ssh works, but no key or ProxyCommand can be added.
-grants = ["~/.ssh"]
 # The agent commits, so a hook it writes in .git runs in your own git.
 writable = [".git"]
+
+# git over ssh. Box signs through own agent, for these hosts only; key
+# stays on host.
+[access.ssh]
+key = "~/.ssh/id_ed25519"
+hosts = ["github.com"]
 
 # CARGO_HOME stays unset: ~/.cargo is in the kept home, so the registry
 # survives between boxes.

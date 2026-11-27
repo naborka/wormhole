@@ -254,7 +254,8 @@ MANIFEST
   credentials = "none"              # or "copy" / "share" — see above
   dns = "1.1.1.1"                   # absent: the host's own resolver
   host_ca = true                    # trust what the host trusts (TLS)
-  grants = ["~/some/path"]          # more host paths, read-write
+  grants = ["~/some/path"]          # more host paths, read-only
+  ssh = { key = "~/.ssh/id_ed25519", hosts = ["github.com"] }  # key stays here
 
   [env.SOME_VAR]                    # TERM and friends are built in
   fixed = "1"                       # the box cannot override this
@@ -332,7 +333,6 @@ WHERE THINGS ARE
   ~/.local/share/wormhole/images/   built images, by recipe digest
 
 EXIT  0 did it  ·  1 refused, and said why  ·  2 the command was wrong
-
 Full guide: https://naborka.github.io/wormhole
 "#;
 

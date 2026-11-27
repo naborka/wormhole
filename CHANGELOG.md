@@ -6,6 +6,12 @@ Newest first, in plain words. Details are in the git history.
 
 ### Safety
 
+- **A box can use an SSH key without holding it.** `[access.ssh]`
+  names a key and the hosts it is for. Each box gets its own ssh-agent
+  on your machine, and the agent signs only for those hosts. The key
+  never enters the box, and the box cannot use it to log in to your
+  machine. Both alphaca roles use it in place of reading `~/.ssh`,
+  which let an agent copy every key and log in to this machine.
 - **A role line cannot run a command on your machine.** A manifest
   could name `--upload-pack=<command>@<sha>` as its role, and `git
   fetch` ran it before any approval. Now only a repository address

@@ -13,6 +13,7 @@ mod roles;
 mod seccomp;
 mod secrets;
 mod seed;
+mod ssh_agent;
 mod start;
 mod store;
 mod terminfo;

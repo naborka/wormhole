@@ -19,6 +19,7 @@ pub mod secrets;
 pub mod seed;
 pub mod source;
 pub mod spec;
+pub mod ssh;
 pub mod table;
 pub mod terminfo;
 pub mod transfer;

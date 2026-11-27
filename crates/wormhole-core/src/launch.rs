@@ -169,6 +169,9 @@ pub fn banner(start: &crate::spec::Start) -> Option<String> {
     if grants > 0 {
         parts.push(format!("grants: {grants}"));
     }
+    if let Some(ssh) = &start.ssh {
+        parts.push(format!("ssh: {}", ssh.hosts.join(", ")));
+    }
     (!parts.is_empty()).then(|| parts.join(" · "))
 }
 
@@ -319,6 +322,15 @@ mod tests {
             banner(&args).as_deref(),
             Some("dns: 1.1.1.1 · root: readonly · grants: 2")
         );
+        args.ssh = Some(crate::spec::SshAgent {
+            socket: PathBuf::from("/data/boxes/1/ssh-agent.sock"),
+            known_hosts: PathBuf::from("/data/boxes/1/ssh_known_hosts"),
+            hosts: vec!["github.com".to_owned(), "gitlab.example.com".to_owned()],
+        });
+        assert_eq!(
+            banner(&args).as_deref(),
+            Some("dns: 1.1.1.1 · root: readonly · grants: 2 · ssh: github.com, gitlab.example.com")
+        );
     }
 
     fn run_args() -> crate::spec::Start {
@@ -332,6 +344,7 @@ mod tests {
             network: crate::manifest::Network::Own,
             shared_credentials: Vec::new(),
             ca: None,
+            ssh: None,
             dns: None,
             env: std::collections::BTreeMap::new(),
             command: vec!["sh".to_owned()],

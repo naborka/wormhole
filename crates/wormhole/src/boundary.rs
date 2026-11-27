@@ -40,6 +40,7 @@ use wormhole_core::mount_plan::{self, BOX_HOSTNAME, MountOp, Root, User, home_in
 use wormhole_core::registry;
 use wormhole_core::run::{RootMode, WaitOutcome, exit_code};
 use wormhole_core::spec::{self, BoxSpec, RunsAs, Start};
+use wormhole_core::ssh;
 
 use crate::confined::{Confined, procfd};
 use crate::network;
@@ -59,6 +60,16 @@ pub fn plan(start: &Start) -> Result<BoxSpec, String> {
         let real =
             fs::canonicalize(ca).map_err(|e| format!("cannot resolve the CA bundle {ca}: {e}"))?;
         grants.push(mount_plan::Grant::bound(real, ca::CA_BUNDLE_IN_BOX, false));
+    }
+    if let Some(agent) = &start.ssh {
+        for (source, target) in [
+            (&agent.socket, ssh::AGENT_IN_BOX),
+            (&agent.known_hosts, ssh::KNOWN_HOSTS_IN_BOX),
+        ] {
+            let real = fs::canonicalize(source)
+                .map_err(|e| format!("cannot resolve {}: {e}", source.display()))?;
+            grants.push(mount_plan::Grant::bound(real, target, false));
+        }
     }
     for (source, relative) in &start.shared_credentials {
         let real = fs::canonicalize(source)
@@ -238,10 +249,11 @@ pub(crate) fn attach(
     }
 }
 
-/// The claim ends with the launcher, so a box that outlived it would run
-/// unclaimed. The parent-death signal fires when the thread that forked
-/// dies, so this is sound only while `wormhole` is single-threaded.
-fn die_with_launcher(child: &mut Command) {
+/// The claim ends with the launcher, so a box or its ssh-agent that
+/// outlived it would run unclaimed. The parent-death signal fires when the
+/// thread that forked dies, so this is sound only while `wormhole` is
+/// single-threaded.
+pub(crate) fn die_with_launcher(child: &mut Command) {
     use std::os::unix::process::CommandExt as _;
     let launcher = std::process::id();
     #[expect(
