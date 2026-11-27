@@ -781,68 +781,32 @@ fn mirror(root: &Confined, image: &Path, dir: &Path, except: &[OsString]) -> Res
     Ok(())
 }
 
-/// Mounts on the descriptor of the mount point, never on its name: the
-/// name was resolved once, inside the root, and is not resolved again.
+/// Mounts on descriptors, never on names: the mount point was resolved
+/// once, inside the root, and the source once, refusing any link.
 fn bind(root: &Confined, source: &Path, target: &Path, rw: bool) -> Result<(), String> {
-    let point = if source.is_dir() {
-        root.make_dir(target)?
-    } else {
-        root.make_file(target)?
-    };
-    mount(
-        Some(source),
-        &procfd(&point),
-        None::<&str>,
-        MsFlags::MS_BIND | MsFlags::MS_REC,
-        None::<&str>,
-    )
-    .map_err(|e| {
+    let failed = |e: std::io::Error| {
         format!(
             "cannot bind {} -> {}: {e}",
             source.display(),
             target.display()
         )
-    })?;
-    if rw {
-        Ok(())
+    };
+    let opened = crate::tree::open_source(source)?;
+    let tree = crate::tree::clone(&opened).map_err(failed)?;
+    if !rw {
+        crate::tree::make_read_only(&tree).map_err(failed)?;
+    }
+    let is_dir = nix::sys::stat::fstat(&opened)
+        .map_err(|e| failed(e.into()))?
+        .st_mode
+        & nix::libc::S_IFMT
+        == nix::libc::S_IFDIR;
+    let point = if is_dir {
+        root.make_dir(target)?
     } else {
-        // Opened again: the first descriptor is what the bind covered.
-        remount_ro(&procfd(&root.handle(target)?), target)
-    }
-}
-
-/// The kernel refuses to drop flags a less privileged userns inherited,
-/// so every flag the mount carries is repeated beside MS_RDONLY.
-fn remount_ro(mounted: &Path, target: &Path) -> Result<(), String> {
-    use nix::sys::statvfs::{FsFlags, statvfs};
-
-    let held = statvfs(mounted)
-        .map_err(|e| format!("cannot statvfs {}: {e}", target.display()))?
-        .flags();
-    // musl's statvfs has no ST_RELATIME bit, so nix omits the constant
-    // there; the box binary only needs it on the glibc host.
-    #[cfg(target_env = "gnu")]
-    const RELATIME: &[(FsFlags, MsFlags)] = &[(FsFlags::ST_RELATIME, MsFlags::MS_RELATIME)];
-    #[cfg(not(target_env = "gnu"))]
-    const RELATIME: &[(FsFlags, MsFlags)] = &[];
-
-    let mut flags = MsFlags::MS_BIND | MsFlags::MS_REMOUNT | MsFlags::MS_RDONLY;
-    for &(fs_flag, ms_flag) in [
-        (FsFlags::ST_NOSUID, MsFlags::MS_NOSUID),
-        (FsFlags::ST_NODEV, MsFlags::MS_NODEV),
-        (FsFlags::ST_NOEXEC, MsFlags::MS_NOEXEC),
-        (FsFlags::ST_NOATIME, MsFlags::MS_NOATIME),
-        (FsFlags::ST_NODIRATIME, MsFlags::MS_NODIRATIME),
-    ]
-    .iter()
-    .chain(RELATIME)
-    {
-        if held.contains(fs_flag) {
-            flags |= ms_flag;
-        }
-    }
-    mount(None::<&str>, mounted, None::<&str>, flags, None::<&str>)
-        .map_err(|e| format!("cannot remount {} read-only: {e}", target.display()))
+        root.make_file(target)?
+    };
+    crate::tree::attach(&tree, &point).map_err(failed)
 }
 
 fn mount_tmpfs(target: &Path, mode: u32) -> Result<(), String> {

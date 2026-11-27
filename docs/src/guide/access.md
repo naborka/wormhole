@@ -20,7 +20,9 @@ A box is user, mount, UTS, IPC, PID and network namespaces.
   read-write when named in `writable`. A relative path is in the
   workspace: `grants = [".vscode"]` keeps the agent from editing it.
   Symlinks, `..` and a path holding the workspace are refused, so a
-  grant is always what it looks like.
+  grant is always what it looks like. Read-only covers every mount
+  inside the path too. A path that gains a link between the check and
+  the mount is refused, not followed.
 - **Home:** the box's kept `$HOME`. wormhole writes the instructions,
   the hook, the rules, the agent's first-run answers and, only if you
   chose a credentials mode, your login. Those writes go through a folder

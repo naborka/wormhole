@@ -17,6 +17,7 @@ mod ssh_agent;
 mod start;
 mod store;
 mod terminfo;
+mod tree;
 
 use std::collections::BTreeMap;
 use std::io::Write as _;
@@ -501,8 +502,13 @@ fn config_home() -> PathBuf {
     xdg_dir("XDG_CONFIG_HOME", ".config")
 }
 
+/// Resolved: images and homes are bound from here, and a bind refuses a
+/// source with a link in its path.
 fn data_home() -> PathBuf {
-    xdg_dir("XDG_DATA_HOME", ".local/share")
+    let dir = xdg_dir("XDG_DATA_HOME", ".local/share");
+    std::fs::create_dir_all(&dir)
+        .and_then(|()| std::fs::canonicalize(&dir))
+        .unwrap_or_else(|e| fail(&format!("cannot open {}: {e}", dir.display())))
 }
 
 fn xdg_dir(var: &str, home_suffix: &str) -> PathBuf {

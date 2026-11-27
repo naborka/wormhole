@@ -18,7 +18,7 @@ kernel=$cache/kernel
 rootfs=$cache/rootfs
 
 # Bumped whenever the VM needs something new, so a cache made before it is fetched again.
-version=3
+version=4
 if [ "$(cat "$cache/ready" 2>/dev/null)" != "$version" ]; then
   rm -rf "$cache"
   mkdir -p "$cache/apk/root" "$cache/apk-qemu" "$cache/apk-rootfs" "$qemu" "$kernel" "$rootfs"
@@ -40,7 +40,7 @@ if [ "$(cat "$cache/ready" 2>/dev/null)" != "$version" ]; then
   fetch -R -o "$cache/apk-qemu" qemu-system-x86_64
   fetch -o "$cache/apk-qemu" linux-virt
   fetch -R -o "$cache/apk-rootfs" alpine-base busybox coreutils curl tar musl-utils passt \
-    openssh-client-default openssh-keygen
+    openssh-client-default openssh-keygen util-linux-misc
   for package in "$cache"/apk-qemu/*.apk; do
     case $package in
       *linux-virt*) tar -xzf "$package" -C "$kernel" 2>/dev/null ;;
@@ -180,7 +180,8 @@ timeout 1800 "$qemu/lib/ld-musl-x86_64.so.1" --library-path "$qemu/usr/lib:$qemu
   -kernel "$kernel/boot/vmlinuz-virt" -initrd "$work/initrd.gz" \
   -append "console=ttyS0 rdinit=/init quiet panic=-1" >"$work/vm.log" 2>&1 || true
 
-grep -a -E '^(test |failures:|    [a-z_]+$|---- |thread |assertion|  left|  right|test result)' "$work/vm.log" | grep -a -v '\.\.\. ok' || true
+# Each failed test and everything it printed, then the summary.
+awk '/^test .*FAILED/ || /^failures:/ { shown = 1 } shown || /^test result/ { print } /^test result/ { shown = 0 }' "$work/vm.log"
 # `|| true`: no match must reach the check below, which shows the log.
 code=$(grep -a -o 'kernel-tests-exit [0-9]*' "$work/vm.log" | tail -1 | cut -d' ' -f2 || true)
 [ -n "$code" ] || { echo "the VM never finished; its log:" >&2; tail -40 "$work/vm.log" >&2; exit 1; }

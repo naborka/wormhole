@@ -6,6 +6,12 @@ Newest first, in plain words. Details are in the git history.
 
 ### Safety
 
+- **A grant mounts what was checked.** A path was checked, then mounted
+  by name, so another box could swap a folder for a link in between and
+  get, say, your home mounted writable. Now the path is opened once, a
+  link in it is refused, and the mount uses what was opened. Read-only
+  grants are read-only all the way down: a writable mount inside one
+  stopped the box before. Needs Linux 5.12.
 - **A box can use an SSH key without holding it.** `[access.ssh]`
   names a key and the hosts it is for. Each box gets its own ssh-agent
   on your machine, and the agent signs only for those hosts. The key

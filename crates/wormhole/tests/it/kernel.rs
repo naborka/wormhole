@@ -427,6 +427,70 @@ fn a_grant_is_read_only_and_a_writable_path_is_not() {
 }
 
 #[test]
+fn a_mount_inside_a_read_only_grant_is_read_only_too() {
+    let real = RealBox::new("");
+    let granted = real.sandbox.host_home().join("granted");
+    let mounted = granted.join("mounted");
+    std::fs::create_dir_all(&mounted).expect("mount point");
+    let path = granted.to_str().expect("utf-8 temp path");
+    real.rewrite(&format!(
+        "[access]\nnetwork = \"host\"\ngrants = [\"{path}\"]\n"
+    ));
+    let inner = real.wormhole(&[
+        "box",
+        "--",
+        "/bin/sh",
+        "-c",
+        &format!(
+            "echo {MARK}; grep -c ' {path}/mounted ' /proc/self/mountinfo; \
+             touch {path}/mounted/x 2>/dev/null || echo refused"
+        ),
+    ]);
+
+    // Only root in a namespace of its own lets a test mount: there, a
+    // writable tmpfs inside the grant, then the box as this user again.
+    let mut outer = Command::new("unshare");
+    outer
+        .args(["--map-root-user", "--mount", "--", "sh", "-c"])
+        .arg(
+            "mount -t tmpfs tmpfs \"$0\" && \
+             exec unshare --map-user=\"$uid\" --map-group=\"$gid\" -- \"$@\"",
+        )
+        .arg(&mounted)
+        .env("uid", nix::unistd::getuid().to_string())
+        .env("gid", nix::unistd::getgid().to_string())
+        .arg(inner.get_program())
+        .args(inner.get_args())
+        .current_dir(inner.get_current_dir().expect("workspace"));
+    for (name, value) in inner.get_envs() {
+        if let Some(value) = value {
+            outer.env(name, value);
+        }
+    }
+    let output = outer.output().expect("unshare runs");
+
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(after_mark(&stdout(&output)), "1\nrefused");
+}
+
+/// Every bind source is a path with no link in it, so a mount can refuse
+/// one that gained a link since the plan: the data directory is resolved.
+#[test]
+fn a_data_directory_reached_through_a_link_still_starts_a_box() {
+    let real = RealBox::new("");
+    let link = real.sandbox.host_home().join("data-link");
+    std::os::unix::fs::symlink(real.sandbox.data(), &link).expect("link");
+
+    let output = real
+        .wormhole(&["box", "--", "/bin/true"])
+        .env("XDG_DATA_HOME", &link)
+        .output()
+        .expect("wormhole runs");
+
+    assert!(output.status.success(), "{}", stderr(&output));
+}
+
+#[test]
 fn the_workspace_git_cannot_be_written_or_replaced_unless_writable() {
     let try_git = "echo '[core]' >> .git/config 2>/dev/null || echo config; \
                    mv .git gone 2>/dev/null || echo moved";

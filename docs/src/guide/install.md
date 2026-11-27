@@ -27,7 +27,7 @@ wormhole help
 ## Requirements
 
 - Rust 1.97 or newer, to build it.
-- Linux 5.11 or newer with unprivileged user namespaces. Most desktop
+- Linux 5.12 or newer with unprivileged user namespaces. Most desktop
   distros have them on.
 - `curl`, GNU `tar` and `zstd`: Arch's bootstrap is a `.tar.zst`.
   Btrfs or XFS make image copies free; other filesystems work, only
