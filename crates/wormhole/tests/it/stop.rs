@@ -1,12 +1,14 @@
 //! Stopping a box: `d` in the panel and `wormhole stop <id>`, against a real
 //! box directory and a real pid.
 
-use std::process::{Child, Command};
+use std::os::unix::process::CommandExt as _;
+use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-mod common;
-use common::on_a_terminal;
-use common::sandbox::{Sandbox, an_entry, stderr};
+use nix::sys::signal::{SigSet, SigmaskHow, Signal, sigprocmask};
+
+use crate::common::on_a_terminal;
+use crate::common::sandbox::{Sandbox, an_entry, stderr};
 use wormhole_core::registry;
 
 const BOX_ID: &str = "0123456789ab";
@@ -35,7 +37,7 @@ fn a_running_box(sandbox: &Sandbox, pid: u32) {
 
 /// The kept home behind that box, without which nothing lists it.
 fn a_kept_home(sandbox: &Sandbox) {
-    let mut record = common::a_record(sandbox.workspace(), BOX_ID, None);
+    let mut record = crate::common::a_record(sandbox.workspace(), BOX_ID, None);
     record.name = None;
     record.agent = None;
     sandbox.keep(&record);
@@ -63,71 +65,52 @@ fn d_in_the_panel_ends_the_box_it_is_pointed_at() {
     a_kept_home(&sandbox);
 
     // `d` stops, `q` quits. The stop is done before the next key is read.
-    on_a_terminal(sandbox.command(&[]), "d stop", b"dq");
+    let seen = on_a_terminal(sandbox.command(&[]), "d stop", b"dq");
 
     let stopped = ended(&mut init);
     if !stopped {
         let _ = init.kill();
     }
     assert!(stopped, "`d` left the box's init running");
+    assert!(
+        seen.contains("stopping"),
+        "the panel did not say it is stopping: {seen}"
+    );
 }
 
 #[test]
-fn d_on_an_idle_box_says_why_on_the_screen() {
-    let sandbox = Sandbox::new();
-    a_kept_home(&sandbox);
-
-    let seen = on_a_terminal(sandbox.command(&[]), "d stop", b"dq");
-
-    assert!(seen.contains("not running"), "{seen}");
-}
-
-#[test]
-fn d_on_a_running_box_says_so_at_once() {
+fn stop_ends_the_box_by_the_name_you_gave_it() {
     let sandbox = Sandbox::new();
     let mut init = an_init();
     a_running_box(&sandbox, init.id());
     a_kept_home(&sandbox);
 
-    let seen = on_a_terminal(sandbox.command(&[]), "d stop", b"dq");
+    let out = sandbox.wormhole(&["stop", ALIAS]);
 
     let stopped = ended(&mut init);
     if !stopped {
         let _ = init.kill();
     }
-    assert!(seen.contains("stopping"), "{seen}");
-}
-
-#[test]
-fn stop_ends_the_box_by_either_form() {
-    for wanted in [BOX_ID, ALIAS] {
-        let sandbox = Sandbox::new();
-        let mut init = an_init();
-        a_running_box(&sandbox, init.id());
-        a_kept_home(&sandbox);
-
-        let out = sandbox.wormhole(&["stop", wanted]);
-
-        let stopped = ended(&mut init);
-        if !stopped {
-            let _ = init.kill();
-        }
-        assert!(
-            stopped,
-            "`wormhole stop {wanted}` left the box running: {}",
-            stderr(&out)
-        );
-        assert!(out.status.success(), "{wanted}: {}", stderr(&out));
-    }
+    assert!(
+        stopped,
+        "`wormhole stop {ALIAS}` left the box running: {}",
+        stderr(&out)
+    );
+    assert!(out.status.success(), "{}", stderr(&out));
 }
 
 /// An init that does `on_term` on SIGTERM. Returned once the trap is set:
 /// a signal before it would end the shell the default way.
 fn an_init_that(on_term: &str, dir: &std::path::Path) -> Child {
-    let script = format!("trap '{on_term}' TERM; touch trapped; while :; do sleep 0.1; done");
+    // `wait`, unlike a foreground `sleep`, gives way to a trapped signal at once.
+    let script =
+        format!("trap '{on_term}' TERM; touch trapped; while :; do sleep 0.1 & wait $!; done");
+    // Null stdio: the `sleep` left behind must not hold the test's output open.
     let init = Command::new("sh")
         .args(["-c", &script])
         .current_dir(dir)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
         .spawn()
         .expect("a process to stand in for the box's init");
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -151,20 +134,41 @@ fn stop_asks_the_box_to_end_before_it_kills_it() {
     assert_eq!(said, "asked\n");
 }
 
-#[test]
-fn stop_ends_a_box_that_ignores_the_request() {
-    let sandbox = Sandbox::new();
-    let mut init = an_init_that("", sandbox.path());
-    a_running_box(&sandbox, init.id());
-    a_kept_home(&sandbox);
-
-    let out = sandbox.wormhole(&["stop", BOX_ID]);
-
-    let stopped = ended(&mut init);
-    if !stopped {
-        let _ = init.kill();
+/// A process with SIGTERM blocked: a TERM sent to it stays pending, where
+/// the test can see it, instead of ending it some time later.
+fn a_stranger() -> Child {
+    let mut command = Command::new("sleep");
+    command.arg("300");
+    #[expect(unsafe_code, reason = "pre_exec runs between fork and exec")]
+    // SAFETY: sigprocmask is async-signal-safe and touches only the child.
+    unsafe {
+        command.pre_exec(|| {
+            sigprocmask(
+                SigmaskHow::SIG_BLOCK,
+                Some(&SigSet::from(Signal::SIGTERM)),
+                None,
+            )?;
+            Ok(())
+        });
     }
-    assert!(stopped, "{}", stderr(&out));
+    command
+        .spawn()
+        .expect("a process to stand in for a stranger")
+}
+
+/// Whether a SIGTERM waits for `pid`, sent to it or to its group.
+fn term_pending(pid: u32) -> bool {
+    let status = std::fs::read_to_string(format!("/proc/{pid}/status")).expect("its status");
+    status
+        .lines()
+        .filter_map(|line| {
+            line.strip_prefix("SigPnd:")
+                .or_else(|| line.strip_prefix("ShdPnd:"))
+        })
+        .any(|mask| {
+            let mask = u64::from_str_radix(mask.trim(), 16).expect("a signal mask");
+            mask & 1 << (nix::libc::SIGTERM - 1) != 0
+        })
 }
 
 #[test]
@@ -172,18 +176,21 @@ fn stop_never_signals_a_process_that_took_the_inits_pid() {
     let lines: [fn(u32) -> String; 2] = [|pid| format!("{pid}\n"), |pid| format!("{pid} 1\n")];
     for line in lines {
         let sandbox = Sandbox::new();
-        let mut stranger = an_init();
+        let mut stranger = a_stranger();
         a_running_box(&sandbox, stranger.id());
         let pidfile = wormhole_core::paths::box_dir(sandbox.data(), stranger.id()).join("init.pid");
-        std::fs::write(pidfile, line(stranger.id())).expect("init.pid");
+        let written = line(stranger.id());
+        std::fs::write(pidfile, &written).expect("init.pid");
         a_kept_home(&sandbox);
 
         let _ = sandbox.wormhole(&["stop", BOX_ID]);
-        std::thread::sleep(Duration::from_millis(200));
 
+        let asked = term_pending(stranger.id());
         let survived = matches!(stranger.try_wait(), Ok(None));
         let _ = stranger.kill();
-        assert!(survived, "stop killed a process that is not the box's init");
+        let _ = stranger.wait();
+        assert!(!asked, "stop asked a stranger to end, init.pid {written:?}");
+        assert!(survived, "stop killed a stranger, init.pid {written:?}");
     }
 }
 

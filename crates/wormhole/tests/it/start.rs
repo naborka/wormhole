@@ -6,14 +6,13 @@ use std::path::Path;
 
 use wormhole_core::paths;
 
-mod common;
-use common::said;
-use common::sandbox::{
+use crate::common::said;
+use crate::common::sandbox::{
     Base, REACHED_THE_IMAGE, RUNS_CLAUDE, Sandbox, stderr, stdout, write_manifest,
 };
 
 /// A workspace whose image is built, so a start gets as far as seeding.
-/// `agent` is the body of `[agent]`.
+/// `agent` is the body of `[agent]`, and any tables after it.
 fn built(agent: &str) -> Sandbox {
     let sandbox = Sandbox::new();
     write_manifest(
@@ -23,15 +22,6 @@ fn built(agent: &str) -> Sandbox {
     );
     assert!(sandbox.build().status.success());
     sandbox
-}
-
-/// Adds to the workspace's manifest and builds what it now names.
-fn rebuilt_with(sandbox: &Sandbox, more: &str) {
-    let manifest = sandbox.workspace().join("wormhole.toml");
-    let mut text = std::fs::read_to_string(&manifest).expect("manifest");
-    text.push_str(more);
-    std::fs::write(&manifest, text).expect("manifest");
-    assert!(sandbox.build().status.success());
 }
 
 fn plant(link: &Path, to: &Path) {
@@ -97,59 +87,16 @@ fn box_seeds_the_kept_home_with_the_instructions() {
 }
 
 #[test]
-fn box_seeds_the_preflight_hook_into_the_kept_home() {
-    let sandbox = Sandbox::new();
-    let role = write_manifest(
-        &sandbox.config().join("wormhole/roles/tester"),
-        &sandbox.rootfs(),
-        "[agent]\nrun = \"claude\"\npreflight = \"hooks/preflight.sh\"\n",
-    );
-    std::fs::create_dir_all(role.join("hooks")).expect("hooks dir");
-    std::fs::write(role.join("hooks/preflight.sh"), "echo ready\n").expect("hook written");
-
-    assert!(
-        sandbox
-            .wormhole(&["build", "--role", "tester"])
-            .status
-            .success()
-    );
-    sandbox.start(&["--role", "tester"]);
-
-    assert_eq!(
-        std::fs::read_to_string(sandbox.kept_home().join(".wormhole/preflight"))
-            .expect("hook seeded"),
-        "echo ready\n"
-    );
-}
-
-#[test]
-fn a_missing_preflight_script_is_refused_before_the_box_starts() {
-    let sandbox = Sandbox::new();
-    write_manifest(
-        sandbox.workspace(),
-        &sandbox.rootfs(),
-        "[agent]\nrun = \"claude\"\npreflight = \"hooks/preflight.sh\"\n",
-    );
-    assert!(sandbox.build().status.success());
-
-    let output = sandbox.start(&[]);
-    assert!(!output.status.success());
-    assert!(
-        stderr(&output).contains("hooks/preflight.sh"),
-        "{}",
-        stderr(&output)
-    );
-}
-
-#[test]
-fn box_seeds_the_rules_dir_into_the_kept_home_freshly() {
+fn box_seeds_the_hook_and_the_rules_freshly() {
     let sandbox = Sandbox::new();
     let base = sandbox.rootfs();
     let role = write_manifest(
         &sandbox.config().join("wormhole/roles/tester"),
         &base,
-        "[agent]\nrun = \"claude\"\nrules = \"rules\"\n",
+        "[agent]\nrun = \"claude\"\npreflight = \"hooks/preflight.sh\"\nrules = \"rules\"\n",
     );
+    std::fs::create_dir_all(role.join("hooks")).expect("hooks dir");
+    std::fs::write(role.join("hooks/preflight.sh"), "echo ready\n").expect("hook written");
     std::fs::create_dir_all(role.join("rules")).expect("rules dir");
     std::fs::write(role.join("rules/rust.md"), "Rust rules.\n").expect("rule written");
     std::fs::write(role.join("rules/old.md"), "Dropped later.\n").expect("rule written");
@@ -161,16 +108,21 @@ fn box_seeds_the_rules_dir_into_the_kept_home_freshly() {
             .success()
     );
     sandbox.start(&["--role", "tester"]);
+    let hook = sandbox.kept_home().join(".wormhole/preflight");
     let seeded = sandbox.kept_home().join("rules");
+    assert_eq!(
+        std::fs::read_to_string(&hook).expect("hook seeded"),
+        "echo ready\n"
+    );
     assert_eq!(
         std::fs::read_to_string(seeded.join("rust.md")).expect("rule seeded"),
         "Rust rules.\n"
     );
-    assert!(seeded.join("old.md").is_file());
+    assert!(seeded.join("old.md").is_file(), "a rule was not seeded");
 
     std::fs::remove_file(role.join("rules/old.md")).expect("rule dropped");
     sandbox.start(&["--role", "tester"]);
-    assert!(seeded.join("rust.md").is_file());
+    assert!(seeded.join("rust.md").is_file(), "a kept rule was lost");
     assert!(!seeded.join("old.md").exists(), "a dropped rule survived");
 
     write_manifest(&role, &base, RUNS_CLAUDE);
@@ -179,21 +131,26 @@ fn box_seeds_the_rules_dir_into_the_kept_home_freshly() {
         !seeded.exists(),
         "rules survived the manifest dropping them"
     );
+    assert!(!hook.exists(), "the hook survived the manifest dropping it");
 }
 
 #[test]
-fn a_missing_rules_dir_is_refused_before_the_box_starts() {
-    let sandbox = Sandbox::new();
-    write_manifest(
-        sandbox.workspace(),
-        &sandbox.rootfs(),
-        "[agent]\nrun = \"claude\"\nrules = \"rules\"\n",
-    );
-    assert!(sandbox.build().status.success());
+fn a_file_the_manifest_names_must_be_there_before_the_box_starts() {
+    let sandbox = built("run = \"claude\"\n");
 
-    let output = sandbox.start(&[]);
-    assert!(!output.status.success());
-    assert!(stderr(&output).contains("rules"), "{}", stderr(&output));
+    for (key, path) in [("preflight", "hooks/ready.sh"), ("rules", "house-rules")] {
+        // `[agent]` is not in the recipe, so the image built above serves.
+        write_manifest(
+            sandbox.workspace(),
+            &sandbox.rootfs(),
+            &format!("[agent]\nrun = \"claude\"\n{key} = \"{path}\"\n"),
+        );
+
+        let output = sandbox.start(&[]);
+
+        assert!(!output.status.success(), "{key}: {}", stderr(&output));
+        assert!(stderr(&output).contains(path), "{key}: {}", stderr(&output));
+    }
 }
 
 #[test]
@@ -283,46 +240,42 @@ fn a_manifest_cannot_name_a_host_file_as_its_instructions() {
 }
 
 #[test]
-fn a_copy_after_a_share_brings_the_login_and_not_an_empty_file() {
+fn a_copy_brings_the_host_login_once_and_keeps_the_one_the_box_has() {
     let sandbox = built("run = \"claude\"\n");
-    let login = sandbox.host_home().join(".claude/.credentials.json");
-    std::fs::write(&login, "{\"login\": true}\n").expect("host login");
-    sandbox.start(&["--credentials", "share"]);
-
-    sandbox.start(&["--credentials", "copy"]);
-
-    assert_eq!(
+    std::fs::write(
+        sandbox.host_home().join(".claude/.credentials.json"),
+        "host\n",
+    )
+    .expect("host login");
+    let login = || {
         std::fs::read_to_string(sandbox.kept_home().join(".claude/.credentials.json"))
-            .expect("there"),
-        "{\"login\": true}\n"
-    );
-}
+            .expect("a login in the box")
+    };
 
-#[test]
-fn a_copy_keeps_the_login_the_box_already_has() {
-    let sandbox = built("run = \"claude\"\n");
-    let login = sandbox.host_home().join(".claude/.credentials.json");
-    std::fs::write(&login, "host\n").expect("host login");
+    sandbox.start(&["--credentials", "share"]);
     sandbox.start(&["--credentials", "copy"]);
+    assert_eq!(
+        login(),
+        "host\n",
+        "a copy after a share left the empty file the share made"
+    );
+
     std::fs::write(
         sandbox.kept_home().join(".claude/.credentials.json"),
         "box\n",
     )
-    .expect("refreshed");
-
+    .expect("refreshed in the box");
     sandbox.start(&["--credentials", "copy"]);
-
     assert_eq!(
-        std::fs::read_to_string(sandbox.kept_home().join(".claude/.credentials.json"))
-            .expect("there"),
-        "box\n"
+        login(),
+        "box\n",
+        "a copy wrote over the login the box already had"
     );
 }
 
 #[test]
 fn a_box_of_its_own_network_on_a_host_without_pasta_says_how_to_fix_it() {
-    let sandbox = built("run = \"claude\"\n");
-    rebuilt_with(&sandbox, "[runtime]\nrootfs = \"readonly\"\n");
+    let sandbox = built("run = \"claude\"\n[runtime]\nrootfs = \"readonly\"\n");
 
     let refused = sandbox
         .command(&["box", "--", "/bin/true"])
@@ -340,12 +293,10 @@ fn a_box_of_its_own_network_on_a_host_without_pasta_says_how_to_fix_it() {
 
 #[test]
 fn a_limit_on_a_host_with_nothing_to_make_a_scope_is_refused_by_name() {
-    let sandbox = built("run = \"claude\"\n");
     // Read-only and on the host's network, so the start copies no root
     // and needs no tool on PATH but the one this test is about.
-    rebuilt_with(
-        &sandbox,
-        "[access]\nnetwork = \"host\"\n[runtime]\nrootfs = \"readonly\"\n\
+    let sandbox = built(
+        "run = \"claude\"\n[access]\nnetwork = \"host\"\n[runtime]\nrootfs = \"readonly\"\n\
          [limits]\nmemory = \"64M\"\n",
     );
 
@@ -365,11 +316,8 @@ fn a_limit_on_a_host_with_nothing_to_make_a_scope_is_refused_by_name() {
 
 #[test]
 fn a_limit_that_cannot_be_read_is_refused_before_anything_runs() {
-    let sandbox = built("run = \"claude\"\n");
-    rebuilt_with(
-        &sandbox,
-        "[runtime]\nrootfs = \"readonly\"\n[limits]\nmemory = \"lots\"\n",
-    );
+    let sandbox =
+        built("run = \"claude\"\n[runtime]\nrootfs = \"readonly\"\n[limits]\nmemory = \"lots\"\n");
 
     let refused = sandbox.start(&[]);
 
@@ -444,16 +392,16 @@ fn a_start_records_its_name_and_its_role_where_each_belongs() {
 }
 
 #[test]
-fn a_name_is_kept_across_starts_and_never_taken_twice() {
+fn a_name_another_box_holds_is_refused_naming_that_box() {
     let sandbox = Sandbox::new();
-    let mut kept = common::a_record(sandbox.workspace(), "0123456789ab", None);
+    let mut kept = crate::common::a_record(sandbox.workspace(), "0123456789ab", None);
     kept.name = None;
     kept.agent = None;
     sandbox.keep(&kept);
     // The name is settled before anything is built: the base need not exist.
     write_manifest(sandbox.workspace(), &Base::nowhere("here"), "");
 
-    let mut other = common::a_record(sandbox.workspace(), "aabbccddeeff", Some("api"));
+    let mut other = crate::common::a_record(sandbox.workspace(), "aabbccddeeff", Some("api"));
     other.name = None;
     other.agent = None;
     other.started_unix = 3;
@@ -506,7 +454,7 @@ fn a_record_left_in_the_home_moves_host_side_at_the_next_start() {
     let sandbox = Sandbox::new();
     write_manifest(sandbox.workspace(), &sandbox.rootfs(), "");
     let id = sandbox.box_id(0);
-    let mut record = common::a_record(sandbox.workspace(), &id, Some("api"));
+    let mut record = crate::common::a_record(sandbox.workspace(), &id, Some("api"));
     record.agent = None;
     let home = paths::home_dir(sandbox.data(), &record.key);
     std::fs::create_dir_all(home.join(".wormhole")).expect("home");
@@ -552,7 +500,7 @@ fn a_box_made_from_a_workspace_manifest_is_refused_by_name_elsewhere() {
     write_manifest(sandbox.workspace(), &unbuildable, RUNS_CLAUDE);
     let first = write_manifest(&sandbox.path().join("a"), &unbuildable, RUNS_CLAUDE);
     let id = paths::box_id(&first, 0);
-    sandbox.keep(&common::a_record(&first, &id, None));
+    sandbox.keep(&crate::common::a_record(&first, &id, None));
 
     let output = sandbox.wormhole(&["box", "--id", &id]);
     assert!(!output.status.success(), "{output:?}");

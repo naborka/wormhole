@@ -218,18 +218,17 @@ mod tests {
     }
 
     #[test]
-    fn every_box_in_a_workspace_gets_its_own_id() {
+    fn every_box_in_a_workspace_gets_its_own_id_home_and_claim() {
+        use std::collections::BTreeSet;
         let workspace = Path::new(WORKSPACE);
-        let ids: std::collections::BTreeSet<String> =
-            (0..64).map(|n| box_id(workspace, n)).collect();
-        assert_eq!(ids.len(), 64);
+        let data = Path::new("/data");
+        let ids: BTreeSet<String> = (0..64).map(|n| box_id(workspace, n)).collect();
+        let homes: BTreeSet<PathBuf> = (0..64).map(|n| home_dir(data, &key(n))).collect();
+        let locks: BTreeSet<PathBuf> = (0..64).map(|n| lock_file(data, &key(n))).collect();
+        assert_eq!(ids.len(), 64, "ids");
+        assert_eq!(homes.len(), 64, "homes");
+        assert_eq!(locks.len(), 64, "claims");
         assert!(ids.iter().all(|id| is_box_id(id)), "{ids:?}");
-    }
-
-    #[test]
-    fn a_box_id_is_stable_so_a_box_can_be_started_again() {
-        let workspace = Path::new(WORKSPACE);
-        assert_eq!(box_id(workspace, 3), box_id(workspace, 3));
     }
 
     #[test]
@@ -255,26 +254,6 @@ mod tests {
     }
 
     #[test]
-    fn a_home_is_named_by_the_workspace_basename_and_the_box_id() {
-        let home = home_dir(Path::new("/data"), &key(0));
-        assert!(
-            home.starts_with("/data/wormhole/homes"),
-            "{}",
-            home.display()
-        );
-        let name = home.file_name().expect("name").to_string_lossy();
-        let (basename, id) = name.split_once('-').expect("basename-id");
-        assert_eq!(basename, "proj");
-        assert!(is_box_id(id), "{id}");
-    }
-
-    #[test]
-    fn two_boxes_in_one_workspace_never_share_a_home() {
-        let data = Path::new("/data");
-        assert_ne!(home_dir(data, &key(0)), home_dir(data, &key(1)));
-    }
-
-    #[test]
     fn a_workspace_without_a_basename_still_gets_a_home() {
         let root = Path::new("/");
         let home = home_dir(Path::new("/data"), &box_key(root, &box_id(root, 0)));
@@ -286,18 +265,6 @@ mod tests {
             "{}",
             home.display()
         );
-    }
-
-    #[test]
-    fn the_same_box_always_gets_the_same_lock() {
-        let data = Path::new("/data");
-        assert_eq!(lock_file(data, &key(0)), lock_file(data, &key(0)));
-    }
-
-    #[test]
-    fn two_boxes_in_one_workspace_hold_separate_claims() {
-        let data = Path::new("/data");
-        assert_ne!(lock_file(data, &key(0)), lock_file(data, &key(1)));
     }
 
     #[test]
@@ -318,44 +285,54 @@ mod tests {
     }
 
     #[test]
-    fn a_base_lives_under_its_tarball_digest() {
-        assert_eq!(
-            base_dir(Path::new("/home/me/.local/share"), DIGEST),
-            PathBuf::from(format!("/home/me/.local/share/wormhole/bases/{DIGEST}"))
-        );
-    }
-
-    #[test]
-    fn an_artifact_lives_under_its_own_digest() {
-        assert_eq!(
-            artifact_file(Path::new("/data"), DIGEST),
-            PathBuf::from(format!("/data/wormhole/artifacts/{DIGEST}"))
-        );
-    }
-
-    #[test]
-    fn an_image_lives_under_its_recipe_digest_not_the_tarballs() {
-        let data_home = Path::new("/data");
-        assert_ne!(image_dir(data_home, DIGEST), base_dir(data_home, DIGEST));
-    }
-
-    #[test]
-    fn a_role_lives_in_config_under_its_name() {
-        assert_eq!(
-            role_dir(Path::new("/home/me/.config"), "architect"),
-            PathBuf::from("/home/me/.config/wormhole/roles/architect")
-        );
-    }
-
-    #[test]
-    fn a_fetched_commit_lives_in_data_under_the_commit() {
+    fn everything_lives_where_earlier_versions_put_it() {
         let data = Path::new("/data");
-        let checkout = checkout_dir(data, DIGEST);
-        assert_eq!(
-            checkout,
-            PathBuf::from(format!("/data/wormhole/checkouts/{DIGEST}"))
-        );
-        assert_ne!(checkout, checkout_dir(data, &DIGEST.replace('0', "1")));
+        let other = DIGEST.replace('0', "1");
+        let id = box_id(Path::new(WORKSPACE), 0);
+        for (case, got, want) in [
+            (
+                "a base lives under its tarball digest",
+                base_dir(Path::new("/home/me/.local/share"), DIGEST),
+                format!("/home/me/.local/share/wormhole/bases/{DIGEST}"),
+            ),
+            (
+                "an artifact lives under its own digest",
+                artifact_file(data, DIGEST),
+                format!("/data/wormhole/artifacts/{DIGEST}"),
+            ),
+            (
+                "an image lives under its recipe digest, apart from the tarball's",
+                image_dir(data, DIGEST),
+                format!("/data/wormhole/images/{DIGEST}"),
+            ),
+            (
+                "a role lives in config under its name",
+                role_dir(Path::new("/home/me/.config"), "architect"),
+                "/home/me/.config/wormhole/roles/architect".to_owned(),
+            ),
+            (
+                "a fetched commit lives in data under the commit",
+                checkout_dir(data, DIGEST),
+                format!("/data/wormhole/checkouts/{DIGEST}"),
+            ),
+            (
+                "another commit is another checkout",
+                checkout_dir(data, &other),
+                format!("/data/wormhole/checkouts/{other}"),
+            ),
+            (
+                "a box lives under its owning pid",
+                box_dir(data, 4242),
+                "/data/wormhole/boxes/4242".to_owned(),
+            ),
+            (
+                "a home is named by the workspace basename and the box id",
+                home_dir(data, &key(0)),
+                format!("/data/wormhole/homes/proj-{id}"),
+            ),
+        ] {
+            assert_eq!(got, PathBuf::from(want), "{case}");
+        }
     }
 
     #[test]
@@ -366,21 +343,22 @@ mod tests {
         assert_ne!(approval, approval_file(data, &DIGEST.replace('0', "1")));
     }
 
+    /// The store scan judges a lock by its file stem; see `crate::gc::lock_verdict`.
     #[test]
-    fn a_box_lives_under_its_owning_pid() {
-        assert_eq!(
-            box_dir(Path::new("/data"), 4242),
-            PathBuf::from("/data/wormhole/boxes/4242")
-        );
-    }
-
-    #[test]
-    fn a_build_claim_is_never_a_box_claim() {
+    fn a_build_claim_reads_back_as_a_build_and_a_box_claim_never_does() {
         let data = Path::new("/data");
-        assert_ne!(build_lock(data, DIGEST), lock_file(data, &key(0)));
-        assert_ne!(
-            build_lock(data, DIGEST),
-            build_lock(data, &DIGEST.replace('0', "1"))
+        let stem = |lock: PathBuf| {
+            let stem = lock.file_stem().expect("a lock file has a stem");
+            stem.to_string_lossy().into_owned()
+        };
+        let build = Path::new("/home/me/build");
+        assert!(
+            is_build_lock(&stem(build_lock(data, DIGEST))),
+            "a build's claim"
+        );
+        assert!(
+            !is_build_lock(&stem(lock_file(data, &box_key(build, &box_id(build, 0))))),
+            "the claim of a box whose workspace is called build"
         );
     }
 

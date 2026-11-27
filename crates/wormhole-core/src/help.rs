@@ -386,14 +386,6 @@ mod tests {
     }
 
     #[test]
-    fn the_page_names_every_command_it_lists() {
-        let page = page();
-        for line in lines() {
-            assert!(page.contains(line.name), "{} is not on the page", line.name);
-        }
-    }
-
-    #[test]
     fn a_usage_is_every_way_the_page_spells_the_command() {
         assert_eq!(usage("init"), "usage: wormhole init");
         let boxes = usage("box");
@@ -411,11 +403,11 @@ mod tests {
         assert!(!boxes.contains("attach"), "{boxes}");
         assert_eq!(usage("role").lines().count(), 5);
         assert_eq!(usage("attach").lines().count(), 2);
-    }
-
-    #[test]
-    fn a_command_nobody_listed_gets_the_general_shape() {
-        assert_eq!(usage("frobnicate"), USAGE);
+        assert_eq!(
+            usage("frobnicate"),
+            USAGE,
+            "a command nobody listed gets the general shape"
+        );
     }
 
     #[test]

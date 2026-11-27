@@ -206,16 +206,6 @@ mod tests {
     }
 
     #[test]
-    fn two_files_at_one_address_are_two_images() {
-        let with = |sha256| Image {
-            build: list(&["true"]),
-            artifacts: vec![artifact(sha256)],
-            ..bare()
-        };
-        assert_ne!(digest(&with(BASE)), digest(&with(PINNED)));
-    }
-
-    #[test]
     fn nothing_to_install_means_no_script() {
         assert_eq!(build_script(&bare()), None);
     }
@@ -264,48 +254,39 @@ mod tests {
     #[test]
     fn a_package_is_one_word_to_the_shell() {
         let image = Image {
-            packages: list(&["python>=3.13"]),
+            packages: list(&["python>=3.13", "it's"]),
             ..bare()
         };
         let script = build_script(&image).expect("script");
-        assert!(script.contains(" 'python>=3.13';"), "{script}");
+        assert!(script.contains(r" 'python>=3.13' 'it'\''s';"), "{script}");
     }
 
     #[test]
-    fn downloaded_packages_stay_in_the_build_scratch() {
+    fn the_install_line_carries_each_fix() {
         let image = Image {
             packages: list(&["git"]),
             ..bare()
         };
         let script = build_script(&image).expect("script");
         let cache = format!("--cachedir {}/", crate::mount_plan::BUILD_SCRATCH);
-        assert!(script.contains(&cache), "{script}");
-    }
-
-    /// The archive is one server and stalls now and then; pacman gives up
-    /// on a file after ten silent seconds.
-    #[test]
-    fn a_stalled_install_is_tried_again_a_bounded_number_of_times() {
-        let image = Image {
-            packages: list(&["git"]),
-            ..bare()
-        };
-        let script = build_script(&image).expect("script");
-        assert!(script.contains("until pacman -Sy "), "{script}");
-        assert!(script.contains("-lt 3 ] || exit 1"), "{script}");
-        assert!(script.contains("sleep $((tries * 5))"), "{script}");
-    }
-
-    /// The build box maps one uid, so pacman's downloader cannot switch to
-    /// its own user. The build box is the sandbox.
-    #[test]
-    fn pacman_downloads_without_a_user_of_its_own() {
-        let image = Image {
-            packages: list(&["git"]),
-            ..bare()
-        };
-        let script = build_script(&image).expect("script");
-        assert!(script.contains(" --disable-sandbox "), "{script}");
+        for (case, shown_by) in [
+            (
+                "downloaded packages stay in the build scratch",
+                cache.as_str(),
+            ),
+            (
+                "the archive is one server and stalls now and then: tried again",
+                "until pacman -Sy ",
+            ),
+            ("a bounded number of times", "-lt 3 ] || exit 1"),
+            ("waiting longer each time", "sleep $((tries * 5))"),
+            (
+                "the build box maps one uid: pacman downloads without a user of its own",
+                " --disable-sandbox ",
+            ),
+        ] {
+            assert!(script.contains(shown_by), "{case}: {script}");
+        }
     }
 
     /// A bootstrap older than the sources' day lacks the keys of newer

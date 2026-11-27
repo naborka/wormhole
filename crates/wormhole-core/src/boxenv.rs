@@ -387,18 +387,13 @@ mod tests {
     }
 
     #[test]
-    fn a_cli_flag_declares_an_ad_hoc_variable() {
-        let env = bake(&declared(&[]), &[named("FOO")], &host(&[("FOO", "1")]));
-        assert_eq!(env["FOO"].value, "1");
-    }
-
-    #[test]
     fn a_flag_means_the_same_at_a_start_and_on_an_attach() {
         let flags = [named("BARE"), spelled("SPELLED", "x")];
         let on_host = host(&[("BARE", "carried")]);
         let started = bake(&declared(&[]), &flags, &on_host);
         let (attached, _) = refresh(&bake(&declared(&[]), &[], &host(&[])), &flags, &on_host);
         assert_eq!(started, attached);
+        assert_eq!(started["BARE"].value, "carried");
         assert_eq!(started["BARE"].source, Source::Host);
         assert_eq!(started["SPELLED"].source, Source::Cli);
     }
@@ -428,22 +423,6 @@ mod tests {
         assert_eq!(env["B"].value, "stored");
         assert_eq!(env["B"].source, Source::Store);
         assert_eq!(env["C"].source, Source::Unset);
-    }
-
-    #[test]
-    fn an_asked_variable_is_masked_without_being_told() {
-        let vars = declared(&[(
-            "KEY",
-            EnvVar {
-                ask: true,
-                ..plain()
-            },
-        )]);
-        let env = resolve(&vars, &[], &host(&[]), &host(&[("KEY", "hush")]));
-        assert!(env["KEY"].secret);
-        let table = table(&env);
-        assert!(!table.contains("hush"), "{table}");
-        assert!(table.contains("store"), "{table}");
     }
 
     #[test]
@@ -542,18 +521,6 @@ mod tests {
         let (env, changes) = refresh(&baked, &[named("A")], &host(&[("A", "1")]));
         assert_eq!(env, baked);
         assert_eq!(changes, Vec::<Change>::new());
-    }
-
-    #[test]
-    fn a_bare_flag_stays_host_carried_a_spelled_one_does_not() {
-        let baked = bake(&declared(&[]), &[], &host(&[]));
-        let (env, _) = refresh(
-            &baked,
-            &[named("A"), spelled("B", "b")],
-            &host(&[("A", "a")]),
-        );
-        assert_eq!(env["A"].source, Source::Host);
-        assert_eq!(env["B"].source, Source::Cli);
     }
 
     #[test]

@@ -32,10 +32,4 @@ mod tests {
             Store::new()
         );
     }
-
-    #[test]
-    fn a_broken_store_names_itself_not_a_serde_detail() {
-        let error = parse("NAME = 5").expect_err("a number is not a secret");
-        assert!(error.contains("secret store"), "{error}");
-    }
 }

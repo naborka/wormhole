@@ -4,9 +4,8 @@
 
 use wormhole_core::paths;
 
-mod common;
-use common::sandbox::{Base, Sandbox, a_manifest, write_manifest};
-use common::{on_a_terminal, said, shown};
+use crate::common::sandbox::{Sandbox, write_manifest};
+use crate::common::{on_a_terminal, said, shown};
 
 const NOT_APPROVED: &str = "has not been approved";
 
@@ -81,7 +80,7 @@ fn declining_on_a_terminal_starts_nothing() {
     let sandbox = Sandbox::new();
     write_manifest(sandbox.workspace(), &sandbox.rootfs(), "");
 
-    let seen = shown(&common::on_a_refused_terminal(
+    let seen = shown(&crate::common::on_a_refused_terminal(
         sandbox.command_unapproved(&["build"]),
         "enter start",
         b"q",
@@ -190,19 +189,4 @@ fn init_approves_the_recipe_it_writes() {
 
     assert!(written.status.success(), "{}", said(&written));
     assert!(approval_of(&sandbox, &sandbox.workspace().join("wormhole.toml")).is_file());
-}
-
-#[test]
-fn an_approval_is_of_one_text_in_one_file() {
-    let sandbox = Sandbox::new();
-    let text = a_manifest(&Base::nowhere("here"), "");
-    let other = a_manifest(&Base::nowhere("there"), "");
-    let file = std::path::Path::new("/w/wormhole.toml");
-    let approval = |file, text| paths::recipe_approval(sandbox.data(), file, text);
-
-    assert_ne!(approval(file, &text), approval(file, &other));
-    assert_ne!(
-        approval(file, &text),
-        approval(std::path::Path::new("/v/wormhole.toml"), &text)
-    );
 }

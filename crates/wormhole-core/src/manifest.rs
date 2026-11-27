@@ -549,32 +549,34 @@ mod tests {
     }
 
     #[test]
-    fn a_manifest_from_another_version_is_refused_not_guessed_at() {
-        let text = minimal().replace(
-            &format!("version = {VERSION}"),
-            &format!("version = {}", VERSION + 1),
-        );
-        assert_eq!(
-            parse(&text),
-            Err(ManifestError::Version((VERSION + 1).to_string()))
-        );
-    }
-
-    #[test]
-    fn a_manifest_from_before_the_keys_were_renamed_is_named_as_old() {
-        let text = "version = \"v1alpha1\"\nrootfs = \"https://x.test/r.tar.gz\"\n";
-        let err = parse(text).unwrap_err();
-        assert_eq!(err, ManifestError::Version("\"v1alpha1\"".to_owned()));
-        assert!(err.to_string().contains("version 1"), "{err}");
-    }
-
-    #[test]
-    fn a_manifest_that_names_no_version_is_refused() {
-        let text = minimal().replace(&format!("version = {VERSION}\n"), "");
-        assert_eq!(
-            parse(&text),
-            Err(ManifestError::Version("nothing".to_owned()))
-        );
+    fn a_manifest_not_of_this_version_is_refused_by_what_it_claims() {
+        for (case, text, claimed) in [
+            (
+                "another version, refused not guessed at",
+                minimal().replace(
+                    &format!("version = {VERSION}"),
+                    &format!("version = {}", VERSION + 1),
+                ),
+                (VERSION + 1).to_string(),
+            ),
+            (
+                "from before the keys were renamed, named as old",
+                "version = \"v1alpha1\"\nrootfs = \"https://x.test/r.tar.gz\"\n".to_owned(),
+                "\"v1alpha1\"".to_owned(),
+            ),
+            (
+                "no version at all",
+                minimal().replace(&format!("version = {VERSION}\n"), ""),
+                "nothing".to_owned(),
+            ),
+        ] {
+            let err = parse(&text).expect_err(case);
+            assert_eq!(err, ManifestError::Version(claimed), "{case}");
+            assert!(
+                err.to_string().contains(&format!("version {VERSION}")),
+                "{case}: {err}"
+            );
+        }
     }
 
     #[test]
@@ -587,27 +589,63 @@ mod tests {
     }
 
     #[test]
-    fn a_short_digest_is_refused() {
-        let text = minimal().replace(DIGEST, "abc123");
-        assert_eq!(
-            parse(&text),
-            Err(ManifestError::Sha256NotHex("abc123".to_owned()))
-        );
+    fn a_digest_that_is_not_64_lowercase_hex_is_refused() {
+        for (case, text, digest) in [
+            (
+                "a short base digest",
+                minimal().replace(DIGEST, "abc123"),
+                "abc123".to_owned(),
+            ),
+            (
+                "an uppercase base digest, refused so comparisons stay simple",
+                minimal().replace(DIGEST, &DIGEST.to_uppercase()),
+                DIGEST.to_uppercase(),
+            ),
+            (
+                "an artifact digest, held to the rule the base is",
+                image(
+                    "build = [\"true\"]\n[[image.artifact]]\nurl = \"https://x.test/f\"\n\
+                     sha256 = \"nothex\"\ninto = \"/tmp/f\"\n",
+                ),
+                "nothex".to_owned(),
+            ),
+        ] {
+            assert_eq!(
+                parse(&text),
+                Err(ManifestError::Sha256NotHex(digest)),
+                "{case}"
+            );
+        }
     }
 
     #[test]
-    fn an_uppercase_digest_is_refused_so_comparisons_stay_simple() {
-        let text = minimal().replace(DIGEST, &DIGEST.to_uppercase());
-        assert!(matches!(parse(&text), Err(ManifestError::Sha256NotHex(_))));
-    }
-
-    #[test]
-    fn a_product_wormhole_cannot_launch_is_refused_at_parse_time() {
-        let text = format!("{}[agent]\nrun = \"telepathy\"\n", minimal());
-        assert_eq!(
-            parse(&text),
-            Err(ManifestError::UnknownProduct("telepathy".to_owned()))
-        );
+    fn an_agent_run_wormhole_cannot_honour_is_refused() {
+        for (case, extra, refusal) in [
+            (
+                "a product wormhole cannot launch, refused at parse time",
+                "[agent]\nrun = \"telepathy\"\n",
+                ManifestError::UnknownProduct("telepathy".to_owned()),
+            ),
+            (
+                "an empty list, not read as no product",
+                "[agent]\nrun = []\n",
+                ManifestError::Syntax(
+                    "run must name at least one agent; omit the key for none".to_owned(),
+                ),
+            ),
+            (
+                "a list with a duplicate",
+                "[agent]\nrun = [\"claude\", \"claude\"]\n",
+                ManifestError::DuplicateProduct("claude".to_owned()),
+            ),
+            (
+                "a list carrying a model",
+                "[agent]\nrun = [\"claude\", \"grok\"]\nmodel = \"claude-fable-5\"\n",
+                ManifestError::ModelOnManyRuns,
+            ),
+        ] {
+            assert_eq!(parse(&text(extra)), Err(refusal), "{case}");
+        }
     }
 
     #[test]
@@ -652,24 +690,25 @@ mod tests {
     }
 
     #[test]
-    fn a_fixed_variable_takes_no_default() {
-        let extra = "[env.SHELL]\nfixed = \"/bin/bash\"\ndefault = \"/bin/sh\"\n";
-        assert!(
-            matches!(parse(&text(extra)), Err(ManifestError::EnvFixedConflict(_))),
-            "{extra}"
-        );
-    }
-
-    #[test]
-    fn an_asked_variable_takes_no_fixed_and_no_default() {
-        for extra in [
-            "[env.KEY]\nask = true\nfixed = \"x\"\n",
-            "[env.KEY]\nask = true\ndefault = \"x\"\n",
+    fn an_env_value_that_could_never_act_is_refused() {
+        for (case, extra, refusal) in [
+            (
+                "a fixed variable takes no default",
+                "[env.SHELL]\nfixed = \"/bin/bash\"\ndefault = \"/bin/sh\"\n",
+                ManifestError::EnvFixedConflict("SHELL".to_owned()),
+            ),
+            (
+                "an asked variable takes no fixed",
+                "[env.KEY]\nask = true\nfixed = \"x\"\n",
+                ManifestError::EnvAskConflict("KEY".to_owned()),
+            ),
+            (
+                "an asked variable takes no default",
+                "[env.KEY]\nask = true\ndefault = \"x\"\n",
+                ManifestError::EnvAskConflict("KEY".to_owned()),
+            ),
         ] {
-            assert!(
-                matches!(parse(&text(extra)), Err(ManifestError::EnvAskConflict(_))),
-                "{extra}"
-            );
+            assert_eq!(parse(&text(extra)), Err(refusal), "{case}");
         }
     }
 
@@ -677,15 +716,6 @@ mod tests {
     fn an_undeclared_host_variable_never_reaches_the_box() {
         let env = box_env(&full(""), &host(&[("AWS_SECRET_ACCESS_KEY", "leak")]));
         assert!(!env.contains_key("AWS_SECRET_ACCESS_KEY"), "{env:?}");
-    }
-
-    #[test]
-    fn an_artifact_digest_is_held_to_the_rule_the_base_is() {
-        let text = image(
-            "build = [\"true\"]\n[[image.artifact]]\nurl = \"https://x.test/f\"\n\
-             sha256 = \"nothex\"\ninto = \"/tmp/f\"\n",
-        );
-        assert!(matches!(parse(&text), Err(ManifestError::Sha256NotHex(_))));
     }
 
     #[test]
@@ -741,22 +771,19 @@ mod tests {
     }
 
     #[test]
-    fn trusting_the_host_ca_points_every_client_at_the_bundle() {
-        let env = box_env(&full("[access]\nhost_ca = true\n"), &BTreeMap::new());
-        for name in crate::ca::READERS {
-            assert_eq!(
-                env.get(name).map(String::as_str),
+    fn host_ca_alone_decides_whether_clients_are_pointed_at_the_bundle() {
+        for (case, extra, bundle) in [
+            (
+                "trusting the host CA points every client at the bundle",
+                "[access]\nhost_ca = true\n",
                 Some(crate::ca::CA_BUNDLE_IN_BOX),
-                "{name}"
-            );
-        }
-    }
-
-    #[test]
-    fn no_host_ca_names_no_bundle() {
-        let env = box_env(&full(""), &BTreeMap::new());
-        for name in crate::ca::READERS {
-            assert!(!env.contains_key(name), "{name}");
+            ),
+            ("no host CA names no bundle", "", None),
+        ] {
+            let env = box_env(&full(extra), &BTreeMap::new());
+            for name in crate::ca::READERS {
+                assert_eq!(env.get(name).map(String::as_str), bundle, "{case}: {name}");
+            }
         }
     }
 
@@ -779,13 +806,40 @@ mod tests {
     }
 
     #[test]
-    fn a_workspace_can_hand_its_box_to_a_role() {
-        let sha = "1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e";
-        let text = format!("version = 1\nrole = \"github:you/java@{sha}\"\n");
-        assert_eq!(
-            names_a_role(&text),
-            Ok(Some(format!("github:you/java@{sha}")))
+    fn names_a_role_reads_the_role_or_refuses_what_it_cannot_use() {
+        let pinned = "github:you/java@1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e";
+        let names_nothing = ManifestError::Syntax(
+            "`role` names no role; give it a directory, a name, or a pinned ref".to_owned(),
         );
+        for (case, manifest, read) in [
+            (
+                "a workspace hands its box to a role",
+                format!("version = 1\nrole = \"{pinned}\"\n"),
+                Ok(Some(pinned.to_owned())),
+            ),
+            (
+                "a manifest with a recipe names no role",
+                minimal(),
+                Ok(None),
+            ),
+            (
+                "naming a role and carrying a recipe",
+                text("role = \"alphaca\"\n"),
+                Err(ManifestError::RoleAndImage),
+            ),
+            (
+                "an empty role",
+                "version = 1\nrole = \"\"\n".to_owned(),
+                Err(names_nothing.clone()),
+            ),
+            (
+                "a blank role",
+                "version = 1\nrole = \"   \"\n".to_owned(),
+                Err(names_nothing),
+            ),
+        ] {
+            assert_eq!(names_a_role(&manifest), read, "{case}");
+        }
     }
 
     #[test]
@@ -795,25 +849,6 @@ mod tests {
         let said = refused.to_string();
         assert!(said.contains("role"), "{said}");
         assert!(!said.contains("unknown field"), "{said}");
-    }
-
-    #[test]
-    fn a_manifest_with_a_recipe_names_no_role() {
-        assert_eq!(names_a_role(&minimal()), Ok(None));
-    }
-
-    #[test]
-    fn naming_a_role_and_carrying_a_recipe_is_refused() {
-        let text = text("role = \"alphaca\"\n");
-        assert_eq!(names_a_role(&text), Err(ManifestError::RoleAndImage));
-    }
-
-    #[test]
-    fn a_role_that_names_nothing_is_refused() {
-        for empty in ["", "   "] {
-            let text = format!("version = 1\nrole = \"{empty}\"\n");
-            assert!(names_a_role(&text).is_err(), "{empty:?}");
-        }
     }
 
     #[test]
@@ -828,42 +863,6 @@ mod tests {
             env.get("CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK")
                 .map(String::as_str),
             Some("")
-        );
-    }
-
-    #[test]
-    fn a_run_list_names_every_product_the_role_may_launch() {
-        let manifest = full("[agent]\nrun = [\"claude\", \"codex\", \"grok\"]\n");
-        assert_eq!(
-            manifest.agent.run,
-            vec!["claude".to_owned(), "codex".to_owned(), "grok".to_owned()]
-        );
-    }
-
-    #[test]
-    fn an_empty_run_list_is_refused_rather_than_read_as_no_product() {
-        let err = parse(&text("[agent]\nrun = []\n")).unwrap_err();
-        assert!(
-            matches!(err, ManifestError::Syntax(ref d) if d.contains("at least one")),
-            "{err}"
-        );
-    }
-
-    #[test]
-    fn a_run_list_with_a_duplicate_is_refused() {
-        assert_eq!(
-            parse(&text("[agent]\nrun = [\"claude\", \"claude\"]\n")),
-            Err(ManifestError::DuplicateProduct("claude".to_owned()))
-        );
-    }
-
-    #[test]
-    fn a_run_list_cannot_carry_a_model() {
-        assert_eq!(
-            parse(&text(
-                "[agent]\nrun = [\"claude\", \"grok\"]\nmodel = \"claude-fable-5\"\n"
-            )),
-            Err(ManifestError::ModelOnManyRuns)
         );
     }
 

@@ -352,50 +352,39 @@ mod tests {
     }
 
     #[test]
-    fn a_bare_box_runs_the_agent_without_a_role() {
-        assert_eq!(
-            parse_box_args(&[]),
-            Ok(BoxArgs {
-                role: None,
-                id: None,
-                new: false,
-                alias: None,
-                command: None,
-                env: Vec::new(),
-                credentials: None,
-                run: None,
-            })
-        );
-    }
-
-    #[test]
-    fn a_role_and_a_command_can_be_combined() {
-        assert_eq!(
-            parse_box_args(&strings(&["--role", "architect", "--", "sh"])),
-            Ok(BoxArgs {
-                role: Some("architect".to_owned()),
-                id: None,
-                new: false,
-                alias: None,
-                command: Some(strings(&["sh"])),
-                env: Vec::new(),
-                credentials: None,
-                run: None,
-            })
-        );
-        assert_eq!(
-            parse_box_args(&strings(&["--role", "architect"])),
-            Ok(BoxArgs {
-                role: Some("architect".to_owned()),
-                id: None,
-                new: false,
-                alias: None,
-                command: None,
-                env: Vec::new(),
-                credentials: None,
-                run: None,
-            })
-        );
+    fn a_box_runs_the_agent_unless_a_command_follows_the_separator() {
+        let bare = || BoxArgs {
+            role: None,
+            id: None,
+            new: false,
+            alias: None,
+            command: None,
+            env: Vec::new(),
+            credentials: None,
+            run: None,
+        };
+        for (case, args, wanted) in [
+            ("a bare box runs the agent without a role", &[][..], bare()),
+            (
+                "a role alone runs the agent",
+                &["--role", "architect"],
+                BoxArgs {
+                    role: Some("architect".to_owned()),
+                    ..bare()
+                },
+            ),
+            (
+                "a role and a command combine",
+                &["--role", "architect", "--", "sh"],
+                BoxArgs {
+                    role: Some("architect".to_owned()),
+                    command: Some(strings(&["sh"])),
+                    ..bare()
+                },
+            ),
+        ] {
+            assert_eq!(parse_box_args(&strings(args)), Ok(wanted), "{case}");
+        }
     }
 
     #[test]
@@ -411,17 +400,6 @@ mod tests {
         assert_eq!(
             parse_box_args(&strings(&["sh"])),
             Err(ParseError::Usage("box"))
-        );
-    }
-
-    #[test]
-    fn a_box_can_be_asked_for_as_another_one_or_named_outright() {
-        assert!(parse_box_args(&strings(&["--new"])).expect("valid").new);
-        assert_eq!(
-            parse_box_args(&strings(&["--id", "0123456789ab"]))
-                .expect("valid")
-                .id,
-            Some("0123456789ab".to_owned())
         );
     }
 
@@ -581,40 +559,37 @@ mod tests {
     }
 
     #[test]
-    fn attach_with_only_an_id_opens_a_shell() {
-        assert_eq!(
-            parse_attach_args(&strings(&["0123456789ab"])),
-            Ok(AttachArgs {
-                id: "0123456789ab".to_owned(),
-                command: strings(&["/bin/sh"]),
-                env: Vec::new(),
-            })
-        );
-    }
-
-    #[test]
-    fn attach_takes_a_command_after_the_separator() {
-        assert_eq!(
-            parse_attach_args(&strings(&["0123456789ab", "--", "claude", "-r"])),
-            Ok(AttachArgs {
-                id: "0123456789ab".to_owned(),
-                command: strings(&["claude", "-r"]),
-                env: Vec::new(),
-            })
-        );
-    }
-
-    #[test]
-    fn attach_takes_an_alias_and_refuses_an_empty_command() {
-        assert_eq!(
-            parse_attach_args(&strings(&["api"])).map(|args| args.id),
-            Ok("api".to_owned())
-        );
-        assert_eq!(
-            parse_attach_args(&strings(&["0123456789ab", "--"])),
-            Err(ParseError::Usage("attach"))
-        );
-        assert_eq!(parse_attach_args(&[]), Err(ParseError::Usage("attach")));
+    fn attach_takes_a_box_then_an_optional_command() {
+        let attach = |id: &str, command: &[&str]| AttachArgs {
+            id: id.to_owned(),
+            command: strings(command),
+            env: Vec::new(),
+        };
+        for (case, args, parsed) in [
+            (
+                "an id alone opens a shell",
+                &["0123456789ab"][..],
+                Ok(attach("0123456789ab", &["/bin/sh"])),
+            ),
+            (
+                "an alias alone opens a shell",
+                &["api"],
+                Ok(attach("api", &["/bin/sh"])),
+            ),
+            (
+                "a command after the separator",
+                &["0123456789ab", "--", "claude", "-r"],
+                Ok(attach("0123456789ab", &["claude", "-r"])),
+            ),
+            (
+                "an empty command",
+                &["0123456789ab", "--"],
+                Err(ParseError::Usage("attach")),
+            ),
+            ("no box", &[], Err(ParseError::Usage("attach"))),
+        ] {
+            assert_eq!(parse_attach_args(&strings(args)), parsed, "{case}");
+        }
     }
 
     #[test]
@@ -644,70 +619,65 @@ mod tests {
     }
 
     #[test]
-    fn rename_takes_the_box_then_its_new_name() {
-        let parsed = parse_rename_args(&strings(&["0123456789ab", "api"])).expect("parses");
-        assert_eq!(parsed.id, "0123456789ab");
-        assert_eq!(parsed.alias, "api");
-        assert_eq!(
-            parse_rename_args(&strings(&["api"])),
-            Err(ParseError::Usage("rename"))
-        );
+    fn rename_takes_a_box_then_a_name_that_is_not_an_id() {
+        for (case, args, parsed) in [
+            (
+                "the box then its new name",
+                &["0123456789ab", "api"][..],
+                Ok(RenameArgs {
+                    id: "0123456789ab".to_owned(),
+                    alias: "api".to_owned(),
+                }),
+            ),
+            ("a box alone", &["api"], Err(ParseError::Usage("rename"))),
+            (
+                "a name that could be an id",
+                &["api", "0123456789ab"],
+                Err(ParseError::UnusableAlias("0123456789ab".to_owned())),
+            ),
+        ] {
+            assert_eq!(parse_rename_args(&strings(args)), parsed, "{case}");
+        }
     }
 
     #[test]
-    fn rename_refuses_a_name_that_could_be_an_id() {
-        assert_eq!(
-            parse_rename_args(&strings(&["api", "0123456789ab"])),
-            Err(ParseError::UnusableAlias("0123456789ab".to_owned()))
-        );
+    fn gc_looks_by_default_and_deletes_only_when_told() {
+        let sweep = |delete, unreferenced| crate::gc::Sweep {
+            delete,
+            unreferenced,
+        };
+        for (case, args, parsed) in [
+            ("no flag only looks", &[][..], Ok(sweep(false, false))),
+            ("--delete deletes", &["--delete"], Ok(sweep(true, false))),
+            (
+                "--unreferenced widens --delete",
+                &["--delete", "--unreferenced"],
+                Ok(sweep(true, true)),
+            ),
+            (
+                "--unreferenced alone means nothing",
+                &["--unreferenced"],
+                Err(ParseError::UnreferencedAlone),
+            ),
+            (
+                "an unknown flag",
+                &["--force"],
+                Err(ParseError::Usage("gc")),
+            ),
+        ] {
+            assert_eq!(parse_gc_args(&strings(args)), parsed, "{case}");
+        }
     }
 
     #[test]
-    fn gc_looks_by_default_and_deletes_when_told_to() {
-        assert_eq!(
-            parse_gc_args(&[]),
-            Ok(crate::gc::Sweep {
-                delete: false,
-                unreferenced: false
-            })
-        );
-        assert_eq!(
-            parse_gc_args(&strings(&["--delete"])),
-            Ok(crate::gc::Sweep {
-                delete: true,
-                unreferenced: false
-            })
-        );
-        assert_eq!(
-            parse_gc_args(&strings(&["--delete", "--unreferenced"])),
-            Ok(crate::gc::Sweep {
-                delete: true,
-                unreferenced: true
-            })
-        );
-    }
-
-    #[test]
-    fn gc_refuses_unreferenced_without_delete() {
-        assert_eq!(
-            parse_gc_args(&strings(&["--unreferenced"])),
-            Err(ParseError::UnreferencedAlone)
-        );
-        assert_eq!(
-            parse_gc_args(&strings(&["--force"])),
-            Err(ParseError::Usage("gc"))
-        );
-    }
-
-    #[test]
-    fn child_exit_code_passes_through() {
-        assert_eq!(exit_code(WaitOutcome::Exited(0)), 0);
-        assert_eq!(exit_code(WaitOutcome::Exited(7)), 7);
-    }
-
-    #[test]
-    fn signal_death_becomes_128_plus_signal() {
-        assert_eq!(exit_code(WaitOutcome::Signaled(9)), 137);
-        assert_eq!(exit_code(WaitOutcome::Signaled(15)), 143);
+    fn exit_code_is_what_the_child_said_or_128_plus_signal() {
+        for (case, outcome, code) in [
+            ("a clean exit passes through", WaitOutcome::Exited(0), 0),
+            ("a failing exit passes through", WaitOutcome::Exited(7), 7),
+            ("death by SIGKILL", WaitOutcome::Signaled(9), 137),
+            ("death by SIGTERM", WaitOutcome::Signaled(15), 143),
+        ] {
+            assert_eq!(exit_code(outcome), code, "{case}");
+        }
     }
 }

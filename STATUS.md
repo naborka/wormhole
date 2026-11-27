@@ -39,9 +39,12 @@ protect". The rest:
 ## Tests
 
 ```sh
-cargo test --workspace                           # or: cargo nextest run --workspace
-cargo test -p wormhole --features kernel-tests   # starts real boxes
+cargo nextest run --workspace                            # about a second; or: cargo test --workspace
+cargo test -p wormhole --features kernel-tests kernel::  # starts real boxes
 ```
+
+The integration tests are one binary, `crates/wormhole/tests/it`, so a
+change links it once, not once per file.
 
 The kernel tests need unprivileged user namespaces. A default container
 has none, and neither has a wormhole box. There,

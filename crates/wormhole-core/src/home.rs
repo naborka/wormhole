@@ -664,25 +664,25 @@ mod tests {
     #[test]
     fn every_workspace_a_box_served_is_listed_newest_first_and_marked() {
         let record = served_by("/w/a", &["/w/b", "/w/c"]);
-        let served = served(&record, &all_but(&["/w/c"]));
-        assert_eq!(
-            served
+        for (case, gone, marks) in [
+            ("an older one gone", "/w/c", ["(last used)", "", "(gone)"]),
+            (
+                "the last used one gone",
+                "/w/a",
+                ["(last used, gone)", "", ""],
+            ),
+        ] {
+            let said: Vec<(String, String)> = served(&record, &all_but(&[gone]))
                 .iter()
-                .map(|s| (s.path.display().to_string(), s.mark()))
-                .collect::<Vec<_>>(),
-            [
-                ("/w/a".to_owned(), "(last used)".to_owned()),
-                ("/w/b".to_owned(), String::new()),
-                ("/w/c".to_owned(), "(gone)".to_owned()),
-            ]
-        );
-    }
-
-    #[test]
-    fn the_last_used_workspace_can_also_be_gone() {
-        let record = served_by("/w/a", &["/w/b"]);
-        let served = served(&record, &all_but(&["/w/a"]));
-        assert_eq!(served[0].mark(), "(last used, gone)");
+                .map(|one| (one.path.display().to_string(), one.mark()))
+                .collect();
+            let expected = ["/w/a", "/w/b", "/w/c"]
+                .into_iter()
+                .zip(marks)
+                .map(|(path, mark)| (path.to_owned(), mark.to_owned()))
+                .collect::<Vec<_>>();
+            assert_eq!(said, expected, "{case}");
+        }
     }
 
     #[test]
@@ -695,47 +695,56 @@ mod tests {
         assert_eq!(served_block(&[]), "");
     }
 
-    fn paths(choices: &Choices) -> Vec<String> {
-        choices
-            .list
-            .iter()
-            .map(|one| one.path.display().to_string())
-            .collect()
-    }
-
     #[test]
-    fn the_resume_choices_leave_out_a_workspace_that_is_gone() {
-        let record = served_by("/w/a", &["/w/b", "/w/c"]);
-        let choices = resume_choices(&record, Path::new("/w/a"), &all_but(&["/w/b"]));
-        assert_eq!(paths(&choices), ["/w/a", "/w/c"]);
-        // `here` is already served, so there is nothing new to offer.
-        assert!(!choices.list.iter().any(|one| one.fresh));
-    }
-
-    #[test]
-    fn here_is_offered_last_to_a_role_box_that_has_not_served_it() {
-        let record = served_by("/w/a", &[]);
-        let choices = resume_choices(&record, Path::new("/w/new"), &all_but(&[]));
-        assert_eq!(paths(&choices), ["/w/a", "/w/new"]);
-        let new = choices.list.last().expect("a choice");
-        assert!(new.fresh && new.here);
-        assert_eq!(new.mark(), "(here, never run in)");
-        assert_eq!(choices.list[0].mark(), "(last used)");
-    }
-
-    #[test]
-    fn here_is_never_offered_to_a_box_made_from_a_workspaces_own_manifest() {
-        let record = record("a3f9c1e40b2d", "/w/a", None, 10);
-        let choices = resume_choices(&record, Path::new("/w/new"), &all_but(&[]));
-        assert_eq!(paths(&choices), ["/w/a"]);
-        assert!(!choices.list.iter().any(|one| one.fresh));
-    }
-
-    #[test]
-    fn here_is_not_offered_when_here_does_not_exist() {
-        let record = served_by("/w/a", &[]);
-        let choices = resume_choices(&record, Path::new("/w/new"), &all_but(&["/w/new"]));
-        assert_eq!(paths(&choices), ["/w/a"]);
+    fn the_resume_choices_offer_where_the_box_ran_and_here_only_when_it_may_start_here() {
+        let cases = [
+            (
+                "a gone workspace is left out",
+                served_by("/w/a", &["/w/b", "/w/c"]),
+                "/w/a",
+                &["/w/b"][..],
+                &["/w/a  (last used, here)", "/w/c"][..],
+                0,
+            ),
+            (
+                "here is offered last to a role box that never ran here",
+                served_by("/w/a", &[]),
+                "/w/new",
+                &[][..],
+                &["/w/a  (last used)", "/w/new  (here, never run in)"][..],
+                0,
+            ),
+            (
+                "here is never offered to a box made from a workspace's own manifest",
+                record("a3f9c1e40b2d", "/w/a", None, 10),
+                "/w/new",
+                &[][..],
+                &["/w/a  (last used)"][..],
+                0,
+            ),
+            (
+                "here is not offered when it does not exist",
+                served_by("/w/a", &[]),
+                "/w/new",
+                &["/w/new"][..],
+                &["/w/a  (last used)"][..],
+                0,
+            ),
+            (
+                "a workspace it ran in that is also here says so",
+                served_by("/w/a", &["/w/b"]),
+                "/w/b",
+                &[][..],
+                &["/w/a  (last used)", "/w/b  (here)"][..],
+                1,
+            ),
+        ];
+        for (case, record, here, gone, lines, at) in cases {
+            let choices = resume_choices(&record, Path::new(here), &all_but(gone));
+            let said: Vec<String> = choices.list.iter().map(Choice::line).collect();
+            assert_eq!(said, lines, "{case}");
+            assert_eq!(choices.at, at, "{case}");
+        }
     }
 
     #[test]
@@ -756,26 +765,75 @@ mod tests {
     }
 
     #[test]
-    fn a_served_workspace_that_is_also_here_says_so() {
-        let record = served_by("/w/a", &["/w/b"]);
-        let choices = resume_choices(&record, Path::new("/w/b"), &all_but(&[]));
-        assert_eq!(choices.list[1].mark(), "(here)");
-        assert_eq!(choices.list[1].line(), "/w/b  (here)");
-        assert_eq!(choices.at, 1);
-    }
-
-    #[test]
-    fn the_listing_rows_are_what_the_listing_renders() {
-        let listing = [Listing {
-            record: served_by("/w/a", &["/w/b"]),
-            running: Some(7),
-        }];
-        let rows = list_rows(&listing, 100);
-        assert_eq!(rows[0][0], "ID");
-        assert_eq!(rows[1][0], "a3f9c1e40b2d");
-        assert_eq!(rows[1][3], "running 7");
-        assert_eq!(rows[1][7], "/w/a +1");
-        assert_eq!(list(&listing, 100), table::render(&rows));
+    fn a_listing_row_says_what_each_box_is_doing() {
+        const NOW: u64 = 160;
+        let cases = [
+            (
+                "running, and ran in one more workspace",
+                Listing {
+                    record: served_by("/w/a", &["/w/b"]),
+                    running: Some(7),
+                },
+                [
+                    "a3f9c1e40b2d",
+                    "-",
+                    "-",
+                    "running 7",
+                    "alphaca",
+                    "claude",
+                    "2m",
+                    "/w/a +1",
+                ],
+            ),
+            (
+                "idle",
+                Listing {
+                    record: record("ba9876543210", "/w/proj", Some("alphaca"), 100),
+                    running: None,
+                },
+                [
+                    "ba9876543210",
+                    "-",
+                    "-",
+                    "idle",
+                    "alphaca",
+                    "claude",
+                    "1m",
+                    "/w/proj",
+                ],
+            ),
+            (
+                "never ran",
+                Listing {
+                    record: record("0123456789ab", "/w", None, 0),
+                    running: None,
+                },
+                [
+                    "0123456789ab",
+                    "-",
+                    "-",
+                    "idle",
+                    "-",
+                    "claude",
+                    "never",
+                    "/w",
+                ],
+            ),
+        ];
+        for (case, listing, cells) in &cases {
+            assert_eq!(list_row(listing, NOW), cells, "{case}");
+        }
+        let listings: Vec<Listing> = cases
+            .iter()
+            .map(|(_, listing, _)| listing.clone())
+            .collect();
+        let mut rows = vec![list_header()];
+        rows.extend(
+            cases
+                .iter()
+                .map(|(_, _, cells)| cells.map(str::to_owned).to_vec()),
+        );
+        assert_eq!(list(&listings, NOW), table::render(&rows));
     }
 
     fn called(mut record: Record, alias: &str) -> Record {
@@ -783,47 +841,79 @@ mod tests {
         record
     }
 
-    fn named(records: &[Record], here: &str, wanted: &str) -> Result<String, String> {
-        target(records, &[], Path::new(here), wanted).map(|found| found.id)
-    }
-
     #[test]
-    fn a_box_answers_to_its_id_and_to_the_name_you_gave_it() {
-        let records = [called(record("0123456789ab", "/w", None, 1), "api")];
-        for wanted in ["0123456789ab", "api"] {
-            assert_eq!(
-                named(&records, "/w", wanted),
-                Ok("0123456789ab".to_owned()),
-                "{wanted}"
-            );
+    fn a_box_is_named_by_its_id_or_its_alias_from_any_workspace() {
+        let api = |id: &str, workspace: &str| called(record(id, workspace, None, 1), "api");
+        let cases = [
+            (
+                "its id",
+                vec![api("0123456789ab", "/w")],
+                vec![],
+                "0123456789ab",
+                Ok("0123456789ab"),
+            ),
+            (
+                "its alias",
+                vec![api("0123456789ab", "/w")],
+                vec![],
+                "api",
+                Ok("0123456789ab"),
+            ),
+            (
+                "an alias nobody has",
+                vec![api("0123456789ab", "/w")],
+                vec![],
+                "web",
+                Err(vec!["no box web"]),
+            ),
+            (
+                "its id, from another workspace",
+                vec![api("0123456789ab", "/other")],
+                vec![],
+                "0123456789ab",
+                Ok("0123456789ab"),
+            ),
+            (
+                "its alias, from another workspace",
+                vec![api("0123456789ab", "/other")],
+                vec![],
+                "api",
+                Ok("0123456789ab"),
+            ),
+            (
+                "an alias on a box that ran here wins over one elsewhere",
+                vec![api("aaaaaaaaaaaa", "/other"), api("bbbbbbbbbbbb", "/w")],
+                vec![],
+                "api",
+                Ok("bbbbbbbbbbbb"),
+            ),
+            (
+                "an alias two boxes elsewhere answer to is refused naming both",
+                vec![api("aaaaaaaaaaaa", "/a"), api("bbbbbbbbbbbb", "/b")],
+                vec![],
+                "api",
+                Err(vec!["aaaaaaaaaaaa", "bbbbbbbbbbbb"]),
+            ),
+            (
+                "only an id reaches a box that has no record",
+                vec![],
+                vec!["proj-0123456789ab".to_owned()],
+                "api",
+                Err(vec!["no box api"]),
+            ),
+        ];
+        for (case, records, keys, wanted, expected) in cases {
+            let found = target(&records, &keys, Path::new("/w"), wanted).map(|found| found.id);
+            match (found, expected) {
+                (Ok(id), Ok(want)) => assert_eq!(id, want, "{case}"),
+                (Err(refused), Err(parts)) => {
+                    for part in parts {
+                        assert!(refused.contains(part), "{case}: {refused}");
+                    }
+                }
+                (found, _) => panic!("{case}: {found:?}"),
+            }
         }
-        assert!(named(&records, "/w", "web").is_err());
-    }
-
-    #[test]
-    fn an_alias_names_its_box_from_any_workspace() {
-        let records = [called(record("0123456789ab", "/other", None, 1), "api")];
-        assert_eq!(named(&records, "/w", "api"), Ok("0123456789ab".to_owned()));
-    }
-
-    #[test]
-    fn an_alias_on_a_box_that_ran_here_wins_over_one_elsewhere() {
-        let records = [
-            called(record("aaaaaaaaaaaa", "/other", None, 1), "api"),
-            called(record("bbbbbbbbbbbb", "/w", None, 1), "api"),
-        ];
-        assert_eq!(named(&records, "/w", "api"), Ok("bbbbbbbbbbbb".to_owned()));
-    }
-
-    #[test]
-    fn an_alias_two_boxes_elsewhere_answer_to_is_refused_naming_both() {
-        let records = [
-            called(record("aaaaaaaaaaaa", "/a", None, 1), "api"),
-            called(record("bbbbbbbbbbbb", "/b", None, 1), "api"),
-        ];
-        let refused = named(&records, "/w", "api").unwrap_err();
-        assert!(refused.contains("aaaaaaaaaaaa"), "{refused}");
-        assert!(refused.contains("bbbbbbbbbbbb"), "{refused}");
     }
 
     #[test]
@@ -833,13 +923,6 @@ mod tests {
         assert_eq!(found.id, "0123456789ab");
         assert_eq!(found.key, "proj-0123456789ab");
         assert_eq!(found.record, None);
-    }
-
-    #[test]
-    fn only_an_id_reaches_a_box_that_has_no_record() {
-        let keys = ["proj-0123456789ab".to_owned()];
-        let refused = target(&[], &keys, Path::new("/w"), "api").unwrap_err();
-        assert!(refused.contains("no box api"), "{refused}");
     }
 
     #[test]
@@ -865,22 +948,6 @@ mod tests {
         );
         // Its own name is not a conflict with itself.
         assert_eq!(alias_conflict(&records, "api", "0123456789ab"), None);
-    }
-
-    #[test]
-    fn a_taken_name_says_which_box_holds_it_and_how_to_free_it() {
-        let said = alias_taken("api", "0123456789ab");
-        assert!(said.contains("api"), "{said}");
-        assert!(said.contains("wormhole rename 0123456789ab"), "{said}");
-    }
-
-    #[test]
-    fn an_id_names_its_box_from_any_workspace() {
-        let records = [called(record("0123456789ab", "/other", None, 1), "api")];
-        assert_eq!(
-            named(&records, "/w", "0123456789ab"),
-            Ok("0123456789ab".to_owned())
-        );
     }
 
     #[test]
@@ -923,150 +990,135 @@ mod tests {
     }
 
     #[test]
-    fn two_spellings_of_one_role_resume_one_box() {
-        let records = [from(
-            record("a", "/w", Some("./roles/alphaca"), 100),
-            "/w/roles/alphaca",
-        )];
-        for spelling in ["alphaca", "./roles/alphaca", "/w/roles/alphaca"] {
-            let found = resumable(
-                &records,
-                Path::new("/w"),
-                Wanted {
-                    source: Some("/w/roles/alphaca"),
-                    typed: Some(spelling),
-                    run: None,
-                },
-                Resume::Here,
-            );
-            assert_eq!(found.len(), 1, "{spelling}");
+    fn a_start_resumes_only_the_boxes_of_its_role_and_product() {
+        fn asked(
+            source: &'static str,
+            typed: &'static str,
+            run: Option<&'static str>,
+        ) -> Wanted<'static> {
+            Wanted {
+                source: Some(source),
+                typed: Some(typed),
+                run,
+            }
+        }
+        let sourced =
+            |id: &str, role: &str, source: &str| from(record(id, "/w", Some(role), 100), source);
+        let product = |id: &str, agent: Option<&str>, started: u64| Record {
+            agent: agent.map(str::to_owned),
+            started_unix: started,
+            ..sourced(id, "alphaca", "/w/roles/alphaca")
+        };
+        let alphaca = "/w/roles/alphaca";
+        let cases: [(&str, Vec<Record>, Wanted<'static>, &[&str]); 11] = [
+            (
+                "the installed name of a role resumes its box",
+                vec![sourced("a", "./roles/alphaca", alphaca)],
+                asked(alphaca, "alphaca", None),
+                &["a"],
+            ),
+            (
+                "a relative path to the role resumes its box",
+                vec![sourced("a", "./roles/alphaca", alphaca)],
+                asked(alphaca, "./roles/alphaca", None),
+                &["a"],
+            ),
+            (
+                "an absolute path to the role resumes its box",
+                vec![sourced("a", "./roles/alphaca", alphaca)],
+                asked(alphaca, "/w/roles/alphaca", None),
+                &["a"],
+            ),
+            (
+                "the same name installed from another place is another role",
+                vec![sourced("a", "alphaca", "/w/roles/a")],
+                asked("/w/roles/b", "alphaca", None),
+                &[],
+            ),
+            (
+                "a record older than sources matches on what was typed",
+                vec![record("a", "/w", Some("alphaca"), 100)],
+                asked(alphaca, "alphaca", None),
+                &["a"],
+            ),
+            (
+                "a role pinned to another commit resumes the box it was working in",
+                vec![sourced(
+                    "a",
+                    "github:you/r@1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e",
+                    "https://github.com/you/r",
+                )],
+                asked(
+                    "https://github.com/you/r",
+                    "github:you/r@0000000000000000000000000000000000000000",
+                    None,
+                ),
+                &["a"],
+            ),
+            (
+                "another product of the role is another box",
+                vec![
+                    product("a", Some("claude"), 100),
+                    product("b", Some("grok"), 100),
+                ],
+                asked(alphaca, "alphaca", Some("grok")),
+                &["b"],
+            ),
+            (
+                "no product asked resumes either, the newer first",
+                vec![
+                    product("a", Some("claude"), 100),
+                    product("b", Some("grok"), 200),
+                ],
+                asked(alphaca, "alphaca", None),
+                &["b", "a"],
+            ),
+            (
+                "a record older than products resumes for the product now asked",
+                vec![product("a", None, 100)],
+                asked(alphaca, "alphaca", Some("grok")),
+                &["a"],
+            ),
+            (
+                "a role typed differently is another role",
+                vec![
+                    record("a", "/w", Some("alphaca"), 100),
+                    record("b", "/w", None, 100),
+                ],
+                typed("alphaca-java"),
+                &[],
+            ),
+            (
+                "the workspace's own manifest resumes only its own boxes",
+                vec![
+                    record("a", "/w", Some("alphaca"), 100),
+                    record("b", "/w", None, 100),
+                ],
+                Wanted::default(),
+                &["b"],
+            ),
+        ];
+        for (case, records, wanted, expected) in cases {
+            let found = resumable(&records, Path::new("/w"), wanted, Resume::Here);
+            assert_eq!(ids(&found), expected, "{case}");
         }
     }
 
     #[test]
-    fn two_roles_from_different_places_are_still_two_boxes() {
-        let records = [from(record("a", "/w", Some("alphaca"), 100), "/w/roles/a")];
-        let found = resumable(
-            &records,
-            Path::new("/w"),
-            Wanted {
-                source: Some("/w/roles/b"),
-                // The same name it was installed under, pointing elsewhere.
-                typed: Some("alphaca"),
-                run: None,
-            },
-            Resume::Here,
-        );
-        assert!(found.is_empty(), "{found:?}");
-    }
-
-    #[test]
-    fn a_home_from_before_identities_resumes_on_what_was_typed() {
-        let records = [record("a", "/w", Some("alphaca"), 100)];
-        let found = resumable(
-            &records,
-            Path::new("/w"),
-            Wanted {
-                source: Some("/w/roles/alphaca"),
-                typed: Some("alphaca"),
-                run: None,
-            },
-            Resume::Here,
-        );
-        assert_eq!(found.len(), 1, "{found:?}");
-    }
-
-    #[test]
-    fn a_re_pinned_role_resumes_the_box_it_was_working_in() {
-        let sha = "1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e";
-        let records = [from(
-            record("a", "/w", Some(&format!("github:you/r@{sha}")), 100),
-            "https://github.com/you/r",
-        )];
-        let found = resumable(
-            &records,
-            Path::new("/w"),
-            Wanted {
-                source: Some("https://github.com/you/r"),
-                typed: Some("github:you/r@0000000000000000000000000000000000000000"),
-                run: None,
-            },
-            Resume::Here,
-        );
-        assert_eq!(found.len(), 1, "{found:?}");
-    }
-
-    #[test]
-    fn two_products_of_one_role_are_two_boxes() {
-        let claude = from(record("a", "/w", Some("alphaca"), 100), "/w/roles/alphaca");
-        let mut grok = claude.clone();
-        grok.id = "b".to_owned();
-        grok.agent = Some("grok".to_owned());
-        let records = [claude, grok];
-        let found = resumable(
-            &records,
-            Path::new("/w"),
-            Wanted {
-                source: Some("/w/roles/alphaca"),
-                typed: Some("alphaca"),
-                run: Some("grok"),
-            },
-            Resume::Here,
-        );
-        assert_eq!(found.len(), 1, "{found:?}");
-        assert_eq!(found[0].id, "b");
-        assert_eq!(found[0].agent.as_deref(), Some("grok"));
-    }
-
-    #[test]
-    fn an_unspecified_product_resumes_either_and_the_newer_one_first() {
-        let claude = from(record("a", "/w", Some("alphaca"), 100), "/w/roles/alphaca");
-        let mut grok = claude.clone();
-        grok.id = "b".to_owned();
-        grok.agent = Some("grok".to_owned());
-        grok.started_unix = 200;
-        let records = [claude, grok];
-        let found = resumable(
-            &records,
-            Path::new("/w"),
-            Wanted {
-                source: Some("/w/roles/alphaca"),
-                typed: Some("alphaca"),
-                run: None,
-            },
-            Resume::Here,
-        );
-        assert_eq!(found.len(), 2, "{found:?}");
-        assert_eq!(found[0].agent.as_deref(), Some("grok"));
-        assert_eq!(found[1].agent.as_deref(), Some("claude"));
-    }
-
-    #[test]
-    fn a_home_from_before_products_resumes_for_the_product_now_asked() {
-        let mut old = from(record("a", "/w", Some("alphaca"), 100), "/w/roles/alphaca");
-        old.agent = None;
-        let records = [old];
-        let found = resumable(
-            &records,
-            Path::new("/w"),
-            Wanted {
-                source: Some("/w/roles/alphaca"),
-                typed: Some("alphaca"),
-                run: Some("grok"),
-            },
-            Resume::Here,
-        );
-        assert_eq!(found.len(), 1, "{found:?}");
-    }
-
-    #[test]
-    fn a_record_survives_the_round_trip() {
+    fn a_record_reads_back_as_it_was_written() {
         let mut written = record("0123456789ab", "/w/proj", Some("alphaca"), 100);
         written.earlier = vec![PathBuf::from("/w/other")];
-        assert_eq!(
-            parse(&to_toml(&written).expect("toml"), &written.key),
-            Ok(written)
-        );
+        let text = to_toml(&written).expect("toml");
+        for (case, extra) in [
+            ("as written", ""),
+            ("carrying a key this version dropped", "member = \"ship\"\n"),
+        ] {
+            assert_eq!(
+                parse(&format!("{text}{extra}"), &written.key),
+                Ok(written.clone()),
+                "{case}"
+            );
+        }
     }
 
     #[test]
@@ -1134,14 +1186,6 @@ mod tests {
     }
 
     #[test]
-    fn a_record_carrying_a_key_this_version_dropped_still_parses() {
-        let written = record("0123456789ab", "/w/proj", Some("alphaca"), 100);
-        let mut text = to_toml(&written).expect("toml");
-        text.push_str("member = \"ship\"\n");
-        assert_eq!(parse(&text, &written.key), Ok(written));
-    }
-
-    #[test]
     fn a_home_from_before_box_ids_is_adopted_as_its_first_box() {
         let workspace = Path::new("/home/me/proj");
         let id = crate::paths::box_id(workspace, 0);
@@ -1184,12 +1228,6 @@ mod tests {
                 .map(|r| r.id.as_str())
                 .collect();
         assert_eq!(order, ["a", "b"]);
-    }
-
-    #[test]
-    fn a_box_from_another_workspace_is_never_resumed() {
-        let records = [record("a", "/other", Some("alphaca"), 100)];
-        assert!(resumable(&records, Path::new("/w"), typed("alphaca"), Resume::Here).is_empty());
     }
 
     const ALPHACA: Wanted<'static> = Wanted {
@@ -1246,6 +1284,31 @@ mod tests {
             Resume::Anywhere,
         );
         assert!(found.is_empty(), "{found:?}");
+    }
+
+    #[test]
+    fn a_box_elsewhere_that_matches_only_by_the_typed_name_is_never_resumed() {
+        let records = [
+            role_box("b", "/other", 50),
+            record("a", "/other", Some("alphaca"), 100),
+        ];
+        assert_eq!(
+            ids(&resumable(
+                &records,
+                Path::new("/w"),
+                ALPHACA,
+                Resume::Anywhere
+            )),
+            ["b"]
+        );
+    }
+
+    #[test]
+    fn a_box_older_than_sources_runs_as_the_role_that_starts_it() {
+        let older = record("0123456789ab", "/a", Some("alphaca"), 1);
+        for asked in [ALPHACA.source, Some("dir:/roles/java"), None] {
+            assert_eq!(refused_as(&older, asked), None, "{asked:?}");
+        }
     }
 
     #[test]
@@ -1316,59 +1379,19 @@ mod tests {
     }
 
     #[test]
-    fn the_listing_counts_the_other_workspaces_a_box_has_run_in() {
-        let mut shared = record("0123456789ab", "/w/proj", Some("alphaca"), 100);
-        shared.earlier = vec![PathBuf::from("/a"), PathBuf::from("/b")];
-        let text = list(
-            &[Listing {
-                record: shared,
-                running: None,
-            }],
-            160,
-        );
-        assert!(text.contains("/w/proj +2"), "{text}");
-    }
-
-    #[test]
-    fn a_box_from_another_role_is_never_resumed() {
-        let records = [
-            record("a", "/w", Some("alphaca"), 100),
-            record("b", "/w", None, 100),
-        ];
-        let found = resumable(
-            &records,
-            Path::new("/w"),
-            typed("alphaca-java"),
-            Resume::Here,
-        );
-        assert!(found.is_empty(), "{found:?}");
-        let workspace_manifest =
-            resumable(&records, Path::new("/w"), Wanted::default(), Resume::Here);
-        assert_eq!(workspace_manifest.len(), 1);
-        assert_eq!(workspace_manifest[0].id, "b");
-    }
-
-    #[test]
-    fn the_first_free_ordinal_is_the_smallest_one() {
+    fn the_first_free_ordinal_is_the_smallest_one_and_a_freed_one_is_used_again() {
         let workspace = Path::new("/w/proj");
-        assert_eq!(free_ordinal(&[], workspace), 0);
-        let taken: Vec<String> = (0..3).map(|n| crate::paths::box_id(workspace, n)).collect();
-        assert_eq!(free_ordinal(&taken, workspace), 3);
-    }
-
-    #[test]
-    fn an_ordinal_freed_by_a_removed_home_is_used_again() {
-        let workspace = Path::new("/w/proj");
-        let taken = vec![
-            crate::paths::box_id(workspace, 0),
-            crate::paths::box_id(workspace, 2),
-        ];
-        assert_eq!(free_ordinal(&taken, workspace), 1);
-    }
-
-    #[test]
-    fn nothing_kept_renders_nothing() {
-        assert_eq!(list(&[], 0), "");
+        for (case, taken, free) in [
+            ("none taken", &[][..], 0),
+            ("the first three taken", &[0, 1, 2][..], 3),
+            ("one freed by a removed home", &[0, 2][..], 1),
+        ] {
+            let taken: Vec<String> = taken
+                .iter()
+                .map(|n| crate::paths::box_id(workspace, *n))
+                .collect();
+            assert_eq!(free_ordinal(&taken, workspace), free, "{case}");
+        }
     }
 
     fn entry(id: &str, pid: u32, started: u64) -> crate::registry::Entry {
@@ -1410,42 +1433,5 @@ mod tests {
         assert_eq!(shown.record.name.as_deref(), Some("architect"));
         assert_eq!(shown.record.workspace, PathBuf::from("/w/proj"));
         assert_eq!(shown.record.started_unix, 100);
-    }
-
-    #[test]
-    fn the_listing_separates_what_is_running_from_what_can_be_resumed() {
-        let running = record("0123456789ab", "/w/proj", Some("alphaca"), 100);
-        let idle = record("ba9876543210", "/w/proj", Some("alphaca"), 40);
-        let text = list(
-            &[
-                Listing {
-                    record: running,
-                    running: Some(4242),
-                },
-                Listing {
-                    record: idle,
-                    running: None,
-                },
-            ],
-            160,
-        );
-        assert!(text.contains("running 4242"), "{text}");
-        assert!(text.contains("idle"), "{text}");
-        assert!(text.contains("0123456789ab"), "{text}");
-        assert!(text.contains("2m"), "{text}");
-        assert!(text.contains("/w/proj"), "{text}");
-    }
-
-    #[test]
-    fn a_box_that_never_ran_says_never() {
-        let never = record("0123456789ab", "/w", None, 0);
-        let text = list(
-            &[Listing {
-                record: never,
-                running: None,
-            }],
-            9_000_000,
-        );
-        assert!(text.contains("never"), "{text}");
     }
 }

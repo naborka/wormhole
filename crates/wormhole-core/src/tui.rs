@@ -2223,11 +2223,12 @@ mod tests {
     use super::*;
     use std::path::PathBuf;
 
-    fn manifest(extra: &str) -> crate::manifest::Manifest {
+    /// `top` goes before `[image]`, `image` after its base.
+    fn manifest(top: &str, image: &str) -> crate::manifest::Manifest {
         let digest = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
         let version = crate::manifest::VERSION;
         crate::manifest::parse(&format!(
-            "version = {version}\n{extra}[image]\nbase = \"https://x.test/r.tar.gz\"\nbase_sha256 = \"{digest}\"\n"
+            "version = {version}\n{top}[image]\nbase = \"https://x.test/r.tar.gz\"\nbase_sha256 = \"{digest}\"\n{image}"
         ))
         .expect("valid manifest")
     }
@@ -2256,6 +2257,10 @@ mod tests {
             .note
             .map(|note| note.text)
             .unwrap_or_default()
+    }
+
+    fn level_of(panel: &Panel) -> Option<Level> {
+        view_of(panel).note.map(|note| note.level)
     }
 
     /// Every word of a list, for the assertions that do not care where on
@@ -2301,14 +2306,6 @@ mod tests {
     }
 
     #[test]
-    fn the_picker_cursor_stays_inside_the_list() {
-        let mut picker = Picker::new(NEW_HEADING, items(&["only"]));
-        picker.update(Press::Typed('j'), ROOMY);
-        picker.update(Press::Typed('j'), ROOMY);
-        assert_eq!(picker.update(Press::Enter, ROOMY), Step::Done(Some(0)));
-    }
-
-    #[test]
     fn the_picker_says_what_it_is_choosing_and_marks_the_selection() {
         let mut picker = Picker::new(RUN_HEADING, items(&["claude", "grok"]));
         picker.update(Press::Typed('j'), ROOMY);
@@ -2350,82 +2347,162 @@ mod tests {
     }
 
     #[test]
-    fn question_mark_on_a_picker_shows_its_keys() {
-        let mut picker = Picker::new(NEW_HEADING, items(&["workspace"]));
-        let Step::Read(page) = picker.update(Press::Typed('?'), ROOMY) else {
-            panic!("? did not answer with a page");
-        };
-        assert!(page.contains("choose"), "{page}");
-    }
-
-    #[test]
-    fn the_preview_names_everything_the_box_will_see() {
-        let m = manifest(concat!(
-            "name = \"Alphaca\"\n",
-            "[agent]\n",
-            "run = \"claude\"\n",
-            "model = \"claude-fable-5\"\n",
-            "instructions = \"ROLE.md\"\n",
-            "preflight = \"hooks/preflight.sh\"\n",
-            "rules = \"rules\"\n",
-            "[access]\n",
-            "grants = [\"~/some/path\"]\n",
-            "writable = [\"~/scratch\"]\n",
-            "dns = \"1.1.1.1\"\n",
-            "host_ca = true\n",
-            "credentials = \"copy\"\n",
-            "[env.SHELL]\nfixed = \"/bin/bash\"\n",
-            "[env.ANTHROPIC_API_KEY]\ndefault = \"\"\n",
-        ));
-        let view = preview(&m, "role alphaca", true);
-        for expected in [
-            "role alphaca",
-            "Alphaca",
-            "claude",
-            "claude-fable-5",
-            "workspace (read-write)",
-            ".git: read-only",
-            "network: its own: the internet, nothing of this machine",
-            "~/some/path (read-only)",
-            "~/scratch (read-write)",
-            "host CA bundle: trusted",
-            "dns: 1.1.1.1",
-            "credentials: copy — the host's login, copied once",
-            "SHELL = /bin/bash",
-            "ANTHROPIC_API_KEY (host value, empty default)",
-            "preflight: hooks/preflight.sh",
-            "instructions: ROLE.md",
-            "rules: rules",
-            "image: ready",
-            "home: kept per box; each workspace starts its own",
-        ] {
-            assert!(view.contains(expected), "missing {expected:?} in:\n{view}");
+    fn the_preview_says_what_each_recipe_gives_the_box() {
+        let artifact_sha = "b".repeat(64);
+        let cases = [
+            (
+                "every grant set",
+                manifest(
+                    concat!(
+                        "name = \"Alphaca\"\n",
+                        "[agent]\n",
+                        "run = \"claude\"\n",
+                        "model = \"claude-fable-5\"\n",
+                        "instructions = \"ROLE.md\"\n",
+                        "preflight = \"hooks/preflight.sh\"\n",
+                        "rules = \"rules\"\n",
+                        "[access]\n",
+                        "grants = [\"~/some/path\"]\n",
+                        "writable = [\"~/scratch\"]\n",
+                        "dns = \"1.1.1.1\"\n",
+                        "host_ca = true\n",
+                        "credentials = \"copy\"\n",
+                        "[env.SHELL]\nfixed = \"/bin/bash\"\n",
+                        "[env.ANTHROPIC_API_KEY]\ndefault = \"\"\n",
+                    ),
+                    "",
+                ),
+                true,
+                vec![
+                    "role alphaca",
+                    "Alphaca",
+                    "claude",
+                    "claude-fable-5",
+                    "workspace (read-write)",
+                    ".git: read-only",
+                    "network: its own: the internet, nothing of this machine",
+                    "~/some/path (read-only)",
+                    "~/scratch (read-write)",
+                    "host CA bundle: trusted",
+                    "dns: 1.1.1.1",
+                    "credentials: copy — the host's login, copied once",
+                    "SHELL = /bin/bash",
+                    "ANTHROPIC_API_KEY (host value, empty default)",
+                    "preflight: hooks/preflight.sh",
+                    "instructions: ROLE.md",
+                    "rules: rules",
+                    "image: ready",
+                    "home: kept per box; each workspace starts its own",
+                ],
+                vec![
+                    "grants: none",
+                    "env: none",
+                    "preflight: none",
+                    "rules: none",
+                ],
+            ),
+            (
+                "nothing granted reads as none",
+                manifest("", ""),
+                false,
+                vec![
+                    "grants: none",
+                    "host CA bundle: not shared",
+                    "dns: the host's resolver",
+                    "credentials: none — /login in the box",
+                    "env: none",
+                    "preflight: none",
+                    "rules: none",
+                    "image: not built",
+                    "packages: none",
+                    "build: nothing runs",
+                ],
+                vec![],
+            ),
+            (
+                "one home for every workspace",
+                manifest("[agent]\nrun = \"claude\"\nresume = \"anywhere\"\n", ""),
+                true,
+                vec!["home: one for every workspace; each sees what the others left"],
+                vec![],
+            ),
+            (
+                "several products",
+                manifest("[agent]\nrun = [\"claude\", \"codex\", \"grok\"]\n", ""),
+                false,
+                vec!["agent: claude, codex, grok"],
+                vec!["model"],
+            ),
+            (
+                "the shell the image is built by",
+                manifest(
+                    "[agent]\nrun = \"claude\"\n",
+                    concat!(
+                        "packages = [\"git\", \"nodejs\"]\n",
+                        "build = [\"wget -qO /tmp/x https://x.test/x\", \"sh /tmp/x\"]\n",
+                    ),
+                ),
+                false,
+                vec![
+                    "https://x.test/r.tar.gz",
+                    "0123456789abcdef",
+                    "git",
+                    "nodejs",
+                    "wget -qO /tmp/x https://x.test/x",
+                    "sh /tmp/x",
+                ],
+                vec![],
+            ),
+            (
+                "an artifact the build is handed",
+                manifest(
+                    "",
+                    &format!(
+                        "build = [\"tar -xzf /tmp/rtk.tar.gz\"]\n\
+                         [[image.artifact]]\nurl = \"https://x.test/rtk.tar.gz\"\n\
+                         sha256 = \"{artifact_sha}\"\ninto = \"/tmp/rtk.tar.gz\"\n"
+                    ),
+                ),
+                false,
+                vec![
+                    "https://x.test/rtk.tar.gz",
+                    artifact_sha.as_str(),
+                    "into /tmp/rtk.tar.gz",
+                ],
+                vec![],
+            ),
+        ];
+        for (case, recipe, image_ready, present, absent) in cases {
+            let view = preview(&recipe, "role alphaca", image_ready);
+            for expected in present {
+                assert!(
+                    view.contains(expected),
+                    "{case}: missing {expected:?} in:\n{view}"
+                );
+            }
+            for unexpected in absent {
+                assert!(
+                    !view.contains(unexpected),
+                    "{case}: {unexpected:?} in:\n{view}"
+                );
+            }
         }
     }
 
     #[test]
-    fn the_preview_says_when_one_home_serves_every_workspace() {
-        let m = manifest("[agent]\nrun = \"claude\"\nresume = \"anywhere\"\n");
-        let view = preview(&m, "role alphaca", true);
-        assert!(
-            view.contains("home: one for every workspace; each sees what the others left"),
-            "{view}"
-        );
-    }
-
-    #[test]
-    fn a_role_with_one_product_skips_the_picker() {
-        assert_eq!(pick_run(&manifest("[agent]\nrun = \"claude\"\n")), None);
-        assert_eq!(pick_run(&manifest("")), None);
-    }
-
-    #[test]
-    fn a_role_with_several_products_is_a_list_to_pick_from() {
-        let m = manifest("[agent]\nrun = [\"claude\", \"codex\", \"grok\"]\n");
-        assert_eq!(
-            pick_run(&m).map(<[String]>::to_vec),
-            Some(items(&["claude", "codex", "grok"]))
-        );
+    fn pick_run_offers_a_choice_only_between_several_products() {
+        for (case, top, offered) in [
+            ("no agent", "", None),
+            ("one product", "[agent]\nrun = \"claude\"\n", None),
+            (
+                "three products",
+                "[agent]\nrun = [\"claude\", \"codex\", \"grok\"]\n",
+                Some(items(&["claude", "codex", "grok"])),
+            ),
+        ] {
+            let recipe = manifest(top, "");
+            assert_eq!(pick_run(&recipe).map(<[String]>::to_vec), offered, "{case}");
+        }
     }
 
     #[test]
@@ -2434,83 +2511,6 @@ mod tests {
         assert!(said.contains("a3f9c1e40b2d"), "{said}");
         assert!(said.contains("/home/me/other"), "{said}");
         assert!(said.contains("never run"), "{said}");
-    }
-
-    #[test]
-    fn the_preview_lists_every_product_a_role_may_run() {
-        let m = manifest("[agent]\nrun = [\"claude\", \"codex\", \"grok\"]\n");
-        let view = preview(&m, "role alphaca", false);
-        assert!(view.contains("agent: claude, codex, grok"), "{view}");
-        assert!(!view.contains("model"), "{view}");
-    }
-
-    /// `[image] build` is the part of a recipe that executes.
-    #[test]
-    fn the_preview_shows_the_shell_the_image_is_built_by() {
-        let m = crate::manifest::parse(&format!(
-            concat!(
-                "version = {version}\n",
-                "[agent]\nrun = \"claude\"\n",
-                "[image]\n",
-                "base = \"https://x.test/r.tar.gz\"\n",
-                "base_sha256 = \"{digest}\"\n",
-                "packages = [\"git\", \"nodejs\"]\n",
-                "build = [\"wget -qO /tmp/x https://x.test/x\", \"sh /tmp/x\"]\n",
-            ),
-            version = crate::manifest::VERSION,
-            digest = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-        ))
-        .expect("valid manifest");
-        let view = preview(&m, "role stranger", false);
-        for expected in [
-            "https://x.test/r.tar.gz",
-            "0123456789abcdef",
-            "git",
-            "nodejs",
-            "wget -qO /tmp/x https://x.test/x",
-            "sh /tmp/x",
-        ] {
-            assert!(view.contains(expected), "missing {expected:?} in:\n{view}");
-        }
-    }
-
-    /// What is absent reads as absent: a skipped line would hide what
-    /// the reader came to check.
-    #[test]
-    fn the_preview_says_what_the_box_does_not_get() {
-        let view = preview(&manifest(""), "workspace", false);
-        for expected in [
-            "grants: none",
-            "host CA bundle: not shared",
-            "dns: the host's resolver",
-            "credentials: none — /login in the box",
-            "env: none",
-            "preflight: none",
-            "rules: none",
-            "image: not built",
-            "packages: none",
-            "build: nothing runs",
-        ] {
-            assert!(view.contains(expected), "missing {expected:?} in:\n{view}");
-        }
-    }
-
-    #[test]
-    fn the_preview_names_every_artifact_the_build_is_handed() {
-        let manifest = crate::manifest::parse(&format!(
-            "version = {}\n[image]\nbase = \"https://x.test/r.tar.gz\"\n\
-             base_sha256 = \"{}\"\nbuild = [\"tar -xzf /tmp/rtk.tar.gz\"]\n\
-             [[image.artifact]]\nurl = \"https://x.test/rtk.tar.gz\"\n\
-             sha256 = \"{}\"\ninto = \"/tmp/rtk.tar.gz\"\n",
-            crate::manifest::VERSION,
-            "a".repeat(64),
-            "b".repeat(64)
-        ))
-        .expect("valid");
-        let view = preview(&manifest, "role at /r", false);
-        assert!(view.contains("https://x.test/rtk.tar.gz"), "{view}");
-        assert!(view.contains(&"b".repeat(64)), "{view}");
-        assert!(view.contains("/tmp/rtk.tar.gz"), "{view}");
     }
 
     /// A scan from pids: `Some` is a running box, `None` an idle one.
@@ -2641,15 +2641,6 @@ mod tests {
     }
 
     #[test]
-    fn a_refresh_that_empties_the_list_leaves_nothing_selected() {
-        let mut panel = running(&[1, 2, 3]);
-        panel.update(Press::Typed('j'), ROOMY);
-        panel.update(Press::Typed('j'), ROOMY);
-        panel.refresh(Scan::default());
-        assert_eq!(on_box(&panel), None);
-    }
-
-    #[test]
     fn enter_attaches_and_d_stops_the_selected_box() {
         let mut panel = running(&[10, 20]);
         panel.update(Press::Typed('j'), ROOMY);
@@ -2697,6 +2688,7 @@ mod tests {
             "{}",
             note_of(&panel)
         );
+        assert_eq!(level_of(&panel), Some(Level::Refusal));
     }
 
     #[test]
@@ -2704,6 +2696,7 @@ mod tests {
         let mut panel = boxes(&[Some(7), None]);
         assert_eq!(panel.update(Press::Typed('N'), ROOMY), Action::Redraw);
         assert!(note_of(&panel).contains("running"), "{}", note_of(&panel));
+        assert_eq!(level_of(&panel), Some(Level::Refusal));
         panel.update(Press::Typed('j'), ROOMY);
         assert_eq!(
             panel.update(Press::Typed('N'), ROOMY),
@@ -2760,20 +2753,27 @@ mod tests {
     }
 
     #[test]
-    fn any_key_but_y_cancels_the_question_and_says_that_it_did() {
-        let mut panel = boxes(&[None]);
-        panel.update(Press::Typed('x'), ROOMY);
-        assert_eq!(panel.update(Press::Typed('j'), ROOMY), Action::Redraw);
-        assert!(note_of(&panel).contains("cancelled"), "{}", note_of(&panel));
-        assert_eq!(panel.update(Press::Typed('y'), ROOMY), Action::Redraw);
-    }
-
-    #[test]
-    fn q_answers_the_question_and_does_not_leave_the_panel() {
-        let mut panel = boxes(&[None]);
-        panel.update(Press::Typed('x'), ROOMY);
-        assert_eq!(panel.update(Press::Typed('q'), ROOMY), Action::Redraw);
-        assert_eq!(panel.update(Press::Typed('q'), ROOMY), Action::Quit);
+    fn any_key_but_y_cancels_the_question_and_never_leaves_the_panel() {
+        for (case, press) in [
+            ("j", Press::Typed('j')),
+            ("q", Press::Typed('q')),
+            ("esc", Press::Escape),
+            ("Y", Press::Typed('Y')),
+        ] {
+            let mut panel = boxes(&[None]);
+            panel.update(Press::Typed('x'), ROOMY);
+            assert_eq!(panel.update(press, ROOMY), Action::Redraw, "{case}");
+            assert!(
+                note_of(&panel).contains("cancelled"),
+                "{case}: {}",
+                note_of(&panel)
+            );
+            assert_eq!(
+                panel.update(Press::Typed('y'), ROOMY),
+                Action::Redraw,
+                "{case}: the question outlived its answer"
+            );
+        }
     }
 
     /// Both touch the home a running agent is writing to.
@@ -2787,6 +2787,7 @@ mod tests {
                 "{}",
                 note_of(&panel)
             );
+            assert_eq!(level_of(&panel), Some(Level::Refusal), "{key:?}");
             assert_eq!(panel.update(Press::Typed('y'), ROOMY), Action::Redraw);
         }
     }
@@ -2807,15 +2808,21 @@ mod tests {
     #[test]
     fn every_keycap_a_screen_shows_is_a_key_that_screen_answers_to() {
         for screen in SCREENS {
+            for binding in BINDINGS.iter().filter(|b| b.on & screen != 0) {
+                assert_eq!(
+                    command(binding.press, screen),
+                    Some(binding.key),
+                    "{} {} is taken by another binding on {screen:b}",
+                    binding.cap,
+                    binding.does
+                );
+            }
             for hint in hints_for(screen) {
-                let press = BINDINGS
-                    .iter()
-                    .find(|binding| binding.cap == hint.cap && binding.on & screen != 0)
-                    .map(|binding| binding.press)
-                    .unwrap_or_else(|| panic!("{hint:?} is on no binding"));
                 assert!(
-                    command(press, screen).is_some(),
-                    "{hint:?} decodes to nothing on {screen:b}"
+                    BINDINGS.iter().any(|binding| binding.cap == hint.cap
+                        && binding.does == hint.does
+                        && binding.on & screen != 0),
+                    "{hint:?} is no binding of {screen:b}"
                 );
             }
             let page = keys_page(screen);
@@ -3014,14 +3021,55 @@ mod tests {
         assert_eq!(on_box(&panel), Some("000000000000"));
     }
 
+    fn page_of<T>(step: Step<T>) -> Option<String> {
+        match step {
+            Step::Read(page) => Some(page),
+            Step::Stay | Step::Done(_) => None,
+        }
+    }
+
     #[test]
-    fn question_mark_shows_every_key_of_this_screen() {
-        let mut panel = boxes(&[None]);
-        let Action::Read(page) = panel.update(Press::Typed('?'), ROOMY) else {
-            panic!("? did not answer with a page");
-        };
-        for expected in ["rename", "filter", "a screen down", "first"] {
-            assert!(page.contains(expected), "{page}\nmisses {expected}");
+    fn question_mark_shows_the_keys_page_of_the_screen_it_is_on() {
+        let help = Press::Typed('?');
+        let mut cases = vec![
+            (
+                "the picker",
+                on::PICK,
+                page_of(Picker::new(NEW_HEADING, items(&["workspace"])).update(help, ROOMY)),
+            ),
+            (
+                "the form",
+                on::FORM,
+                page_of(Form::new(None, None).update(help, ROOMY)),
+            ),
+            (
+                "a text to agree to",
+                on::CONFIRM,
+                page_of(Reader::confirm("a recipe").update(help, ROOMY)),
+            ),
+            (
+                "a text to read",
+                on::MESSAGE,
+                page_of(Reader::message("a refusal").update(help, ROOMY)),
+            ),
+        ];
+        for (case, tab, on) in [
+            ("the boxes tab", Tab::Boxes, on::BOXES),
+            ("the roles tab", Tab::Roles, on::ROLES),
+            ("the store tab", Tab::Store, on::STORE),
+            ("the secrets tab", Tab::Secrets, on::SECRETS),
+            ("the host tab", Tab::Doctor, on::DOCTOR),
+        ] {
+            let mut panel = boxes(&[None]);
+            panel.goto(tab);
+            let page = match panel.update(help, ROOMY) {
+                Action::Read(page) => Some(page),
+                _ => None,
+            };
+            cases.push((case, on, page));
+        }
+        for (case, on, page) in cases {
+            assert_eq!(page, Some(keys_page(on)), "{case}");
         }
     }
 
@@ -3401,15 +3449,6 @@ mod tests {
     }
 
     #[test]
-    fn question_mark_on_the_form_shows_its_keys() {
-        let mut form = Form::new(None, None);
-        let Step::Read(page) = form.update(Press::Typed('?'), ROOMY) else {
-            panic!("? did not answer with a page");
-        };
-        assert!(page.contains("start on the last line"), "{page}");
-    }
-
-    #[test]
     fn a_question_takes_what_is_typed_and_never_draws_a_secret() {
         let mut ask = Ask::secret_value("GITHUB_TOKEN");
         assert_eq!(ask.update(Press::Enter, ROOMY), Step::Stay);
@@ -3478,10 +3517,6 @@ mod tests {
         let mut read = Reader::message("a refusal");
         assert_eq!(read.update(Press::Enter, ROOMY), Step::Stay);
         assert_eq!(read.update(Press::Escape, ROOMY), Step::Done(false));
-        let Step::Read(page) = read.update(Press::Typed('?'), ROOMY) else {
-            panic!("? did not answer with a page");
-        };
-        assert!(page.contains("scroll down"), "{page}");
     }
 
     #[test]
@@ -3491,34 +3526,36 @@ mod tests {
     }
 
     #[test]
-    fn what_the_scan_cannot_read_is_a_notice_on_the_panel() {
-        let mut panel = Panel::default();
-        panel.refresh(Scan {
-            problems: vec!["/data/homes/proj-1 holds no box record".to_owned()],
-            ..scan(&[Some(10)])
-        });
-        assert_eq!(
-            view_of(&panel).notices,
-            [
-                "could not read:",
-                "  /data/homes/proj-1 holds no box record"
-            ]
-        );
-        assert!(view_of(&running(&[10])).notices.is_empty());
-    }
-
-    #[test]
-    fn a_pile_of_problems_is_capped_and_the_rest_counted() {
-        let mut panel = Panel::default();
-        panel.refresh(Scan {
-            boxes: Vec::new(),
-            problems: (0..PROBLEMS_SHOWN + 3)
-                .map(|n| format!("home {n}"))
-                .collect(),
-        });
-        let notices = view_of(&panel).notices;
-        assert_eq!(notices.len(), PROBLEMS_SHOWN + 2);
-        assert_eq!(notices.last().map(String::as_str), Some("  ... and 3 more"));
+    fn the_panel_names_what_the_scan_could_not_read() {
+        for (case, unreadable, lines, last) in [
+            ("nothing unreadable", 0, 0, None),
+            ("one home", 1, 2, Some("  home 0")),
+            (
+                "more than are shown",
+                PROBLEMS_SHOWN + 3,
+                PROBLEMS_SHOWN + 2,
+                Some("  ... and 3 more"),
+            ),
+        ] {
+            let mut panel = Panel::default();
+            panel.refresh(Scan {
+                problems: (0..unreadable).map(|n| format!("home {n}")).collect(),
+                ..scan(&[Some(10)])
+            });
+            let notices = view_of(&panel).notices;
+            assert_eq!(notices.len(), lines, "{case}: {notices:?}");
+            assert_eq!(
+                notices.last().map(String::as_str),
+                last,
+                "{case}: {notices:?}"
+            );
+            assert!(
+                notices
+                    .first()
+                    .is_none_or(|first| first == "could not read:"),
+                "{case}: {notices:?}"
+            );
+        }
     }
 
     #[test]

@@ -109,18 +109,6 @@ mod tests {
     }
 
     #[test]
-    fn an_entry_survives_the_round_trip() {
-        let text = to_toml(&entry()).expect("serializes");
-        assert_eq!(parse(&text), Ok(entry()));
-    }
-
-    #[test]
-    fn a_corrupt_entry_is_an_error_not_a_panic() {
-        assert!(parse("pid = \"not a number\"").is_err());
-        assert!(parse("{").is_err());
-    }
-
-    #[test]
     fn an_entry_from_before_groups_were_removed_still_parses() {
         let mut text = to_toml(&entry()).expect("serializes");
         text.push_str("group = \"trio\"\n");

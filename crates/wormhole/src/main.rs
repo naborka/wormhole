@@ -23,7 +23,7 @@ use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 
 use crate::lifecycle::{
-    Claimed, find_targets, remove_cmd, rename_cmd, reset_cmd, stop_box, stop_cmd,
+    Claimed, GRACE, find_targets, remove_cmd, rename_cmd, reset_cmd, stop_box, stop_cmd,
 };
 use crate::records::{kept_boxes, live_boxes, report_problems};
 use crate::secrets::{forget_secret, keep_secret, secret_cmd, try_read_secrets};
@@ -259,7 +259,7 @@ impl panel::Host for Machine {
     fn act(&mut self, what: &tui::Act) -> Result<(), String> {
         let data_home = &self.data_home;
         let id = match what {
-            tui::Act::Stop(pid) => return stop_box(data_home, *pid),
+            tui::Act::Stop(pid) => return stop_box(data_home, *pid, GRACE),
             tui::Act::Uninstall(name) => return roles::uninstall(name),
             tui::Act::Keep(name, value) => return keep_secret(name, value),
             tui::Act::Forget(name) => return forget_secret(name),

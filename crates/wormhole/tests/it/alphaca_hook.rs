@@ -11,9 +11,8 @@ use std::process::Command;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
-mod common;
-use common::repo_root;
-use common::sandbox::stderr;
+use crate::common::repo_root;
+use crate::common::sandbox::stderr;
 
 /// The plugin as the hook writes it: the here-document `kilo_rtk_plugin`
 /// prints. The role directory is never mounted, so the file is in the hook.
@@ -28,23 +27,32 @@ fn plugin() -> String {
     format!("{body}\n")
 }
 
-/// Loads the plugin, announces the session's agent as kilo does before each
-/// model call, hands it one tool call, and prints the command kilo would run.
+/// Plays kilo for each call in one node and prints the commands it would run
+/// as a JSON list. A session per call: the plugin remembers agents by session.
 const DRIVER: &str = r#"
 const [plugin, raw] = process.argv.slice(2)
-const spec = JSON.parse(raw)
 const { default: rtk } = await import(plugin)
-const client = {
-  app: { agents: async () => ({ data: spec.agents }) },
-  session: {
-    get: async ({ path }) => ({ data: path.id === "s" ? { permission: spec.session } : undefined }),
-  },
+const commands = []
+for (const [index, spec] of JSON.parse(raw).entries()) {
+  const sessionID = `s${index}`
+  const client = {
+    app: { agents: async () => ({ data: spec.agents }) },
+    session: {
+      get: async ({ path }) => ({
+        data: path.id === sessionID ? { permission: spec.session } : undefined,
+      }),
+    },
+  }
+  const hooks = await rtk.server({ client })
+  const env = Object.entries(spec.env ?? {})
+  for (const [name, value] of env) process.env[name] = value
+  if (spec.agent) await hooks["chat.params"]({ sessionID, agent: spec.agent })
+  const output = { args: { command: spec.command } }
+  await hooks["tool.execute.before"]({ tool: spec.tool, sessionID, callID: "c" }, output)
+  for (const [name] of env) delete process.env[name]
+  commands.push(output.args.command)
 }
-const hooks = await rtk.server({ client })
-if (spec.agent) await hooks["chat.params"]({ sessionID: "s", agent: spec.agent })
-const output = { args: { command: spec.command } }
-await hooks["tool.execute.before"]({ tool: spec.tool, sessionID: "s", callID: "c" }, output)
-process.stdout.write(output.args.command)
+process.stdout.write(JSON.stringify(commands))
 "#;
 
 /// rtk's OpenCode hook answers `{"command": ...}` with the rewrite, or `{}`.
@@ -70,8 +78,8 @@ impl Kilo {
         Self { dir }
     }
 
-    /// The command kilo runs once the plugin has seen this call.
-    fn runs(&self, spec: &Value, env: &[(&str, &str)]) -> String {
+    /// The commands kilo runs once the plugin has seen each call, from one node.
+    fn runs(&self, specs: &[&Value]) -> Vec<String> {
         let path = format!(
             "{}:{}",
             self.dir.path().join("bin").display(),
@@ -80,14 +88,24 @@ impl Kilo {
         let output = Command::new("node")
             .arg(self.dir.path().join("drive.mjs"))
             .arg(self.dir.path().join("rtk.mjs"))
-            .arg(spec.to_string())
+            .arg(json!(specs).to_string())
             .env("PATH", path)
             .env_remove("RTK_DISABLED")
-            .envs(env.iter().copied())
+            .env_remove("RTK_DECLINES")
             .output()
             .expect("node runs; the role's kilo plugin is tested with it");
         assert!(output.status.success(), "{}", stderr(&output));
-        String::from_utf8(output.stdout).expect("utf-8")
+        serde_json::from_slice(&output.stdout).expect("a list of commands")
+    }
+}
+
+/// Each case is what it checks, the call, and the command kilo should run.
+fn check(cases: &[(&str, Value, &str)]) {
+    let specs: Vec<&Value> = cases.iter().map(|(_, spec, _)| spec).collect();
+    let ran = Kilo::new().runs(&specs);
+    assert_eq!(ran.len(), cases.len(), "{ran:?}");
+    for ((what, _, wanted), ran) in cases.iter().zip(&ran) {
+        assert_eq!(ran, wanted, "{what}");
     }
 }
 
@@ -138,68 +156,71 @@ fn call(agent: Option<&str>, session: Value) -> Value {
 
 #[test]
 fn a_command_is_rewritten_where_every_command_gets_one_verdict() {
-    let kilo = Kilo::new();
-    assert_eq!(
-        kilo.runs(&call(Some("code"), json!([])), &[]),
-        "rtk git status"
-    );
+    check(&[(
+        "the code agent",
+        call(Some("code"), json!([])),
+        "rtk git status",
+    )]);
 }
 
 /// The plan agent allows `git status *` and denies the rest, so a rewrite
 /// would turn an allowed command into a denied one.
 #[test]
 fn a_read_only_agent_runs_the_command_as_written() {
-    let kilo = Kilo::new();
-    assert_eq!(kilo.runs(&call(Some("plan"), json!([])), &[]), "git status");
+    check(&[(
+        "the plan agent",
+        call(Some("plan"), json!([])),
+        "git status",
+    )]);
 }
 
-/// Kilo appends a session's own rules to the agent's.
+/// Kilo appends a session's own rules to the agent's, and matches a rule's
+/// permission by wildcard: `b*h` speaks for bash, `bash?` does not.
 #[test]
-fn a_session_rule_for_one_command_keeps_every_command_as_written() {
-    let kilo = Kilo::new();
-    let session = json!([rule("bash", "git push *", "deny")]);
-    assert_eq!(kilo.runs(&call(Some("code"), session), &[]), "git status");
-}
-
-/// Kilo matches a rule's permission by wildcard: `b*h` speaks for bash,
-/// `bash?` does not.
-#[test]
-fn a_wildcard_permission_counts_as_a_rule_for_bash() {
-    let kilo = Kilo::new();
-    let session = json!([rule("b*h", "git push *", "deny")]);
-    assert_eq!(kilo.runs(&call(Some("code"), session), &[]), "git status");
-    let session = json!([rule("bash?", "git push *", "deny")]);
-    assert_eq!(
-        kilo.runs(&call(Some("code"), session), &[]),
-        "rtk git status"
-    );
+fn a_session_rule_for_bash_by_name_or_wildcard_keeps_the_command_as_written() {
+    let session = |permission| {
+        call(
+            Some("code"),
+            json!([rule(permission, "git push *", "deny")]),
+        )
+    };
+    check(&[
+        ("a rule for bash", session("bash"), "git status"),
+        ("a rule for b*h", session("b*h"), "git status"),
+        ("a rule for bash?", session("bash?"), "rtk git status"),
+    ]);
 }
 
 #[test]
 fn an_agent_the_plugin_has_not_seen_runs_the_command_as_written() {
-    let kilo = Kilo::new();
-    assert_eq!(kilo.runs(&call(None, json!([])), &[]), "git status");
-    let mut unknown = call(Some("code"), json!([]));
-    unknown["agents"] = json!([plan()]);
-    assert_eq!(kilo.runs(&unknown, &[]), "git status");
+    let mut unlisted = call(Some("code"), json!([]));
+    unlisted["agents"] = json!([plan()]);
+    check(&[
+        ("no agent named", call(None, json!([])), "git status"),
+        ("an agent kilo does not list", unlisted, "git status"),
+    ]);
 }
 
 #[test]
 fn only_a_shell_command_is_rewritten() {
-    let kilo = Kilo::new();
     let mut read = call(Some("code"), json!([]));
     read["tool"] = json!("read");
-    assert_eq!(kilo.runs(&read, &[]), "git status");
+    check(&[("the read tool", read, "git status")]);
 }
 
 /// rtk answers `{}` to decline. `RTK_DISABLED=1` is the switch rtk's own
 /// plugin reads.
 #[test]
 fn rtk_has_the_last_word_and_can_be_turned_off() {
-    let kilo = Kilo::new();
-    let spec = call(Some("code"), json!([]));
-    assert_eq!(kilo.runs(&spec, &[("RTK_DECLINES", "1")]), "git status");
-    assert_eq!(kilo.runs(&spec, &[("RTK_DISABLED", "1")]), "git status");
+    let with = |name: &str| {
+        let mut spec = call(Some("code"), json!([]));
+        spec["env"] = json!({ name: "1" });
+        spec
+    };
+    check(&[
+        ("rtk declines", with("RTK_DECLINES"), "git status"),
+        ("RTK_DISABLED is set", with("RTK_DISABLED"), "git status"),
+    ]);
 }
 
 /// The hook's own shell functions, cut from it: running the whole hook

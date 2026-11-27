@@ -128,14 +128,6 @@ mod tests {
     }
 
     #[test]
-    fn the_box_reads_it_back_from_its_own_home() {
-        assert_eq!(
-            seeded_at("xterm-ghostty"),
-            Some(PathBuf::from(".terminfo/x/xterm-ghostty"))
-        );
-    }
-
-    #[test]
     fn the_search_order_is_the_one_ncurses_uses() {
         let roots = search_roots(&env(&[
             ("TERMINFO", "/one"),
@@ -166,19 +158,6 @@ mod tests {
                 > roots
                     .iter()
                     .position(|r| r == &PathBuf::from("/usr/share/terminfo")),
-            "{roots:?}"
-        );
-    }
-
-    #[test]
-    fn a_directory_named_twice_is_searched_once() {
-        let roots = search_roots(&env(&[("TERMINFO", "/etc/terminfo")]));
-        assert_eq!(
-            roots
-                .iter()
-                .filter(|r| *r == &PathBuf::from("/etc/terminfo"))
-                .count(),
-            1,
             "{roots:?}"
         );
     }

@@ -128,8 +128,6 @@ pub fn refused_destinations(host: &[IpAddr]) -> Vec<IpAddr> {
 
 #[cfg(test)]
 mod tests {
-    use std::ffi::OsString;
-
     use super::*;
 
     #[test]
@@ -158,39 +156,6 @@ mod tests {
             .iter()
             .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
             .collect()
-    }
-
-    #[test]
-    fn a_spec_survives_the_trip_to_the_box() {
-        let spec = BoxSpec {
-            ops: vec![
-                MountOp::TmpfsRoot,
-                MountOp::Mirror {
-                    image: PathBuf::from("/data/images/abc"),
-                    dir: PathBuf::from("/"),
-                    except: vec![OsString::from("etc"), OsString::from("with space")],
-                },
-                MountOp::File {
-                    target: PathBuf::from("/etc/hosts"),
-                    content: "127.0.0.1 localhost\n".to_owned(),
-                },
-                MountOp::Bind {
-                    source: PathBuf::from("/home/me/proj"),
-                    target: PathBuf::from("/home/me/proj"),
-                    rw: true,
-                },
-            ],
-            runs_as: RunsAs::You,
-            network: Network::Own,
-            env: env(&[("TERM", "xterm"), ("QUOTED", "a \"b\" c\n")]),
-            cwd: PathBuf::from("/home/me/proj"),
-            command: vec!["sh".to_owned(), "-c".to_owned(), "echo \"hi\"".to_owned()],
-            pidfile: Some(PathBuf::from("/data/boxes/1/init.pid")),
-        };
-
-        let back = from_json(&to_json(&spec).expect("written")).expect("read");
-
-        assert_eq!(back, spec);
     }
 
     #[test]

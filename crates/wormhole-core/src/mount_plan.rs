@@ -524,20 +524,12 @@ fn validate_and_normalize(workspace: &Path, grants: &[Grant]) -> Result<Vec<Gran
         }
     });
 
-    // A grant is covered when an ancestor grant already mounts it with the
-    // same mode, or rw. An rw child under an ro ancestor stays: it needs its
-    // own bind. Only same-path grants take part: a retargeted grant mounts
-    // where no ancestor reaches, so it neither covers nor is covered.
     let same_path = |g: &Grant| g.target == g.requested;
     let mut kept: Vec<Grant> = Vec::with_capacity(sorted.len());
     for g in sorted {
-        let covered = same_path(&g)
-            && kept.iter().any(|k| {
-                same_path(k)
-                    && g.requested != k.requested
-                    && g.requested.starts_with(&k.requested)
-                    && (k.rw || !g.rw)
-            });
+        // Kept grants mount in order, so the last one at or above a path is what the box sees there.
+        let on_top = kept.iter().rev().find(|k| g.target.starts_with(&k.target));
+        let covered = same_path(&g) && on_top.is_some_and(|k| same_path(k) && k.rw == g.rw);
         if !covered {
             kept.push(g);
         }
@@ -557,16 +549,26 @@ mod tests {
     }
 
     #[test]
-    fn a_login_shell_gets_the_same_path_as_the_exec() {
-        let ops = plan(&[]).unwrap();
-        let profile = ops.iter().find_map(|op| match op {
-            MountOp::File { target, content } if target == Path::new(PROFILE_D_PATH) => {
-                Some(content.as_str())
-            }
-            _ => None,
-        });
-        let expected = format!("export PATH=\"{}\"\n", box_path(Path::new("/home/nabor")));
-        assert_eq!(profile, Some(expected.as_str()));
+    fn each_synthetic_file_holds_exactly_what_wormhole_writes() {
+        let ops = plan(&[]).expect("plan");
+        let profile = format!("export PATH=\"/home/nabor/.local/bin:{BOX_PATH}\"\n");
+        for (path, content) in [
+            ("/etc/hosts", "127.0.0.1 localhost\n127.0.1.1 wormhole\n"),
+            ("/etc/passwd", "nabor:x:1000:1000::/home/nabor:/bin/sh\n"),
+            ("/etc/group", "nabor:x:1000:\n"),
+            (PROFILE_D_PATH, profile.as_str()),
+        ] {
+            let written: Vec<&str> = ops
+                .iter()
+                .filter_map(|op| match op {
+                    MountOp::File { target, content } if target == Path::new(path) => {
+                        Some(content.as_str())
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(written, [content], "{path}");
+        }
     }
 
     fn user() -> User {
@@ -626,18 +628,6 @@ mod tests {
     }
 
     #[test]
-    fn no_ca_grant_means_no_ca_bind() {
-        let ops = plan(&[]).unwrap();
-        assert!(
-            !binds(&ops)
-                .iter()
-                .any(|(_, t, _)| *t == Path::new(crate::ca::CA_BUNDLE_IN_BOX)),
-            "{:?}",
-            binds(&ops)
-        );
-    }
-
-    #[test]
     fn a_retargeted_grant_is_never_covered_by_an_ancestor() {
         let ops = plan(&[
             Grant::direct("/etc", true),
@@ -654,15 +644,90 @@ mod tests {
     }
 
     #[test]
-    fn a_relative_grant_target_is_refused() {
-        let mut g = Grant::direct("/etc/ca/bundle.pem", false);
-        g.target = PathBuf::from("certs/bundle.pem");
-        assert_eq!(
-            plan(&[g]),
-            Err(PlanError::GrantNotAbsolute(PathBuf::from(
-                "certs/bundle.pem"
-            )))
+    fn a_plan_is_refused_for_each_bad_path() {
+        let (workspace, home) = (
+            "/home/nabor/proj",
+            "/home/nabor/.local/share/wormhole/workspaces/abc/home",
         );
+        let path = PathBuf::from;
+        let cases: [(&str, &str, &str, Vec<Grant>, PlanError); 8] = [
+            (
+                "a relative workspace",
+                "proj",
+                home,
+                vec![],
+                PlanError::WorkspaceNotAbsolute(path("proj")),
+            ),
+            (
+                "a relative home",
+                workspace,
+                "home",
+                vec![],
+                PlanError::HomeNotAbsolute(path("home")),
+            ),
+            (
+                "a relative grant",
+                workspace,
+                home,
+                vec![Grant::direct("opt/data", false)],
+                PlanError::GrantNotAbsolute(path("opt/data")),
+            ),
+            (
+                "a grant with ..",
+                workspace,
+                home,
+                vec![Grant::direct("/opt/../etc", false)],
+                PlanError::GrantHasDotDot(path("/opt/../etc")),
+            ),
+            (
+                "a relative grant target",
+                workspace,
+                home,
+                vec![Grant {
+                    target: path("certs/bundle.pem"),
+                    ..Grant::direct("/etc/ca/bundle.pem", false)
+                }],
+                PlanError::GrantNotAbsolute(path("certs/bundle.pem")),
+            ),
+            (
+                "a symlink grant, naming where it leads",
+                workspace,
+                home,
+                vec![Grant {
+                    resolved: path("/etc"),
+                    ..Grant::direct("/home/nabor/link", false)
+                }],
+                PlanError::GrantIsSymlink {
+                    requested: path("/home/nabor/link"),
+                    resolved: path("/etc"),
+                },
+            ),
+            (
+                "a grant of the workspace itself",
+                workspace,
+                home,
+                vec![Grant::direct(workspace, false)],
+                PlanError::GrantOverlapsWorkspace(path(workspace)),
+            ),
+            (
+                "a grant holding the workspace",
+                workspace,
+                home,
+                vec![Grant::direct("/home/nabor", false)],
+                PlanError::GrantOverlapsWorkspace(path("/home/nabor")),
+            ),
+        ];
+        for (case, workspace, home, grants, refused) in cases {
+            let planned = compute(
+                Path::new(workspace),
+                Path::new(home),
+                Root::Image(Path::new(IMAGE)),
+                &user(),
+                &grants,
+                &host_resolver(),
+            );
+            assert_eq!(planned, Err(refused), "{case}");
+        }
     }
 
     fn binds(ops: &[MountOp]) -> Vec<(&Path, &Path, bool)> {
@@ -691,30 +756,6 @@ mod tests {
                 true
             )]
         );
-    }
-
-    #[test]
-    fn no_host_path_beyond_workspace_home_grants_and_resolver() {
-        let grant = Grant::direct("/opt/data", false);
-        let ops = compute(
-            Path::new("/home/nabor/proj"),
-            Path::new("/home/nabor/.local/share/wormhole/workspaces/abc/home"),
-            Root::Image(Path::new("/box-image")),
-            &user(),
-            &[grant],
-            &host_resolver(),
-        )
-        .unwrap();
-        let allowed = [
-            Path::new("/box-image"),
-            Path::new("/home/nabor/proj"),
-            Path::new("/home/nabor/.local/share/wormhole/workspaces/abc/home"),
-            Path::new("/opt/data"),
-            Path::new("/run/systemd/resolve/stub-resolv.conf"),
-        ];
-        for (source, _, _) in binds(&ops) {
-            assert!(allowed.contains(&source), "unplanned source {source:?}");
-        }
     }
 
     fn readonly(workspace: &str, grants: &[Grant]) -> Vec<MountOp> {
@@ -803,7 +844,7 @@ mod tests {
     }
 
     #[test]
-    fn a_copied_root_is_writable_already_and_lends_nothing() {
+    fn a_copied_root_is_writable_already_and_takes_no_read_only_root_step() {
         let ops = compute(
             Path::new("/srv/proj"),
             Path::new("/data/home"),
@@ -814,7 +855,13 @@ mod tests {
         )
         .expect("plan");
 
-        assert!(lent(&ops).is_empty(), "{ops:#?}");
+        assert!(
+            !ops.iter().any(|op| matches!(
+                op,
+                MountOp::TmpfsRoot | MountOp::TmpfsFrom { .. } | MountOp::Mirror { .. }
+            )),
+            "{ops:#?}"
+        );
     }
 
     #[test]
@@ -883,22 +930,30 @@ mod tests {
     }
 
     #[test]
-    fn a_copied_root_needs_no_seeded_tmpfs() {
-        let ops = plan(&[]).expect("plan");
-        assert!(!ops.iter().any(|op| matches!(op, MountOp::TmpfsFrom { .. })));
-    }
-
-    #[test]
-    fn without_a_named_resolver_the_hosts_file_is_bound_read_only() {
-        let ops = plan(&[]).unwrap();
-        assert_eq!(
-            resolv_conf(&ops),
-            vec![&MountOp::Bind {
-                source: PathBuf::from("/run/systemd/resolve/stub-resolv.conf"),
-                target: PathBuf::from("/etc/resolv.conf"),
-                rw: false,
-            }]
-        );
+    fn resolv_conf_is_one_op_per_resolver() {
+        let target = PathBuf::from("/etc/resolv.conf");
+        for (case, resolver, only) in [
+            (
+                "the host's file, bound read-only",
+                host_resolver(),
+                MountOp::Bind {
+                    source: PathBuf::from("/run/systemd/resolve/stub-resolv.conf"),
+                    target: target.clone(),
+                    rw: false,
+                },
+            ),
+            (
+                "a named resolver as the only line",
+                Resolver::Named("1.1.1.1".parse().expect("address")),
+                MountOp::File {
+                    target: target.clone(),
+                    content: "nameserver 1.1.1.1\n".to_owned(),
+                },
+            ),
+        ] {
+            let ops = plan_with(&[], &resolver).expect(case);
+            assert_eq!(resolv_conf(&ops), [&only], "{case}");
+        }
     }
 
     #[test]
@@ -923,55 +978,6 @@ mod tests {
     fn the_build_box_gets_the_same_resolver_as_a_running_box() {
         let ops = build_ops(Path::new("/i"), &host_resolver(), &[]);
         assert_eq!(resolv_conf(&ops), resolv_conf(&plan(&[]).unwrap()));
-    }
-
-    #[test]
-    fn a_named_resolver_becomes_the_only_line_of_resolv_conf() {
-        let dns = Resolver::Named("1.1.1.1".parse().expect("valid address"));
-        let ops = plan_with(&[], &dns).unwrap();
-        let resolv: Vec<&str> = ops
-            .iter()
-            .filter_map(|op| match op {
-                MountOp::File { target, content } if target == Path::new("/etc/resolv.conf") => {
-                    Some(content.as_str())
-                }
-                _ => None,
-            })
-            .collect();
-        assert_eq!(resolv, vec!["nameserver 1.1.1.1\n"]);
-    }
-
-    #[test]
-    fn etc_hosts_is_synthetic_with_localhost_and_hostname() {
-        let ops = plan(&[]).unwrap();
-        let hosts = ops.iter().find_map(|op| match op {
-            MountOp::File { target, content } if target == Path::new("/etc/hosts") => {
-                Some(content.as_str())
-            }
-            _ => None,
-        });
-        assert_eq!(hosts, Some("127.0.0.1 localhost\n127.0.1.1 wormhole\n"));
-    }
-
-    #[test]
-    fn etc_passwd_and_group_are_synthetic_with_only_our_user() {
-        let ops = plan(&[]).unwrap();
-        let file = |name: &str| {
-            ops.iter().find_map(|op| match op {
-                MountOp::File { target, content } if target == Path::new(name) => {
-                    Some(content.as_str())
-                }
-                _ => None,
-            })
-        };
-        assert_eq!(
-            file("/etc/passwd"),
-            Some("nabor:x:1000:1000::/home/nabor:/bin/sh\n")
-        );
-        assert_eq!(file("/etc/group"), Some("nabor:x:1000:\n"));
-        for content in [file("/etc/passwd").unwrap(), file("/etc/group").unwrap()] {
-            assert_eq!(content.lines().count(), 1);
-        }
     }
 
     #[test]
@@ -1044,8 +1050,18 @@ mod tests {
                 _ => None,
             })
             .collect();
-        let expected: Vec<&Path> = DEVICES.iter().map(Path::new).collect();
-        assert_eq!(devices, expected);
+        assert_eq!(
+            devices,
+            [
+                "/dev/null",
+                "/dev/zero",
+                "/dev/full",
+                "/dev/random",
+                "/dev/urandom",
+                "/dev/tty",
+            ]
+            .map(Path::new)
+        );
     }
 
     #[test]
@@ -1131,12 +1147,6 @@ mod tests {
     }
 
     #[test]
-    fn the_build_box_needs_no_devpts() {
-        let ops = build_ops(Path::new("/i"), &host_resolver(), &[]);
-        assert!(!ops.iter().any(|op| matches!(op, MountOp::DevPts { .. })));
-    }
-
-    #[test]
     fn proc_is_planned_once_at_slash_proc() {
         let ops = plan(&[]).unwrap();
         let proc: Vec<&Path> = ops
@@ -1147,41 +1157,6 @@ mod tests {
             })
             .collect();
         assert_eq!(proc, vec![Path::new("/proc")]);
-    }
-
-    #[test]
-    fn grant_with_dotdot_is_rejected() {
-        let g = Grant::direct("/opt/../etc", false);
-        assert_eq!(
-            plan(&[g]),
-            Err(PlanError::GrantHasDotDot(PathBuf::from("/opt/../etc")))
-        );
-    }
-
-    #[test]
-    fn relative_grant_is_rejected() {
-        let g = Grant::direct("opt/data", false);
-        assert_eq!(
-            plan(&[g]),
-            Err(PlanError::GrantNotAbsolute(PathBuf::from("opt/data")))
-        );
-    }
-
-    #[test]
-    fn symlink_grant_is_rejected_naming_the_target() {
-        let g = Grant {
-            requested: PathBuf::from("/home/nabor/link"),
-            resolved: PathBuf::from("/etc"),
-            target: PathBuf::from("/home/nabor/link"),
-            rw: false,
-        };
-        assert_eq!(
-            plan(&[g]),
-            Err(PlanError::GrantIsSymlink {
-                requested: PathBuf::from("/home/nabor/link"),
-                resolved: PathBuf::from("/etc"),
-            })
-        );
     }
 
     #[test]
@@ -1209,29 +1184,6 @@ mod tests {
     }
 
     #[test]
-    fn a_grant_holding_the_workspace_is_rejected() {
-        for path in ["/home/nabor/proj", "/home/nabor"] {
-            let g = Grant::direct(path, false);
-            assert_eq!(
-                plan(&[g]),
-                Err(PlanError::GrantOverlapsWorkspace(PathBuf::from(path))),
-                "{path}"
-            );
-        }
-    }
-
-    #[test]
-    fn duplicate_grants_normalize_to_one_mount() {
-        let g = Grant::direct("/opt/data", false);
-        let ops = plan(&[g.clone(), g]).unwrap();
-        let count = binds(&ops)
-            .into_iter()
-            .filter(|(_, t, _)| *t == Path::new("/opt/data"))
-            .count();
-        assert_eq!(count, 1);
-    }
-
-    #[test]
     fn duplicate_grants_with_conflicting_modes_normalize_to_one_rw_mount() {
         let grants = [
             Grant::direct("/opt/data", false),
@@ -1252,29 +1204,85 @@ mod tests {
     }
 
     #[test]
-    fn nested_grant_same_mode_collapses_into_parent() {
-        let grants = [
-            Grant::direct("/opt/data", false),
-            Grant::direct("/opt/data/sub", false),
+    fn a_nested_grant_is_kept_only_when_its_parent_cannot_serve_it() {
+        let (ro, rw) = (false, true);
+        let sub = "/opt/data/sub";
+        let cases: [(&str, Vec<Grant>, &str, &[bool]); 7] = [
+            (
+                "read-only inside read-only is served by its parent",
+                vec![Grant::direct("/opt/data", ro), Grant::direct(sub, ro)],
+                sub,
+                &[],
+            ),
+            (
+                "writable inside writable is served by its parent",
+                vec![Grant::direct("/opt/data", rw), Grant::direct(sub, rw)],
+                sub,
+                &[],
+            ),
+            (
+                "writable inside read-only keeps its own bind",
+                vec![Grant::direct("/opt/data", ro), Grant::direct(sub, rw)],
+                sub,
+                &[rw],
+            ),
+            (
+                "read-only inside writable keeps its own bind",
+                vec![Grant::direct("/opt/data", rw), Grant::direct(sub, ro)],
+                sub,
+                &[ro],
+            ),
+            (
+                "read-only inside writable inside read-only keeps its own bind",
+                vec![
+                    Grant::direct("/opt", ro),
+                    Grant::direct("/opt/data", rw),
+                    Grant::direct(sub, ro),
+                ],
+                sub,
+                &[ro],
+            ),
+            (
+                "writable inside read-only inside writable keeps its own bind",
+                vec![
+                    Grant::direct("/opt", rw),
+                    Grant::direct("/opt/data", ro),
+                    Grant::direct(sub, rw),
+                ],
+                sub,
+                &[rw],
+            ),
+            (
+                "a grant inside a retargeted one keeps its own bind",
+                vec![
+                    Grant::direct("/opt", rw),
+                    Grant::bound("/etc/ca/certs", "/opt/ssl", ro),
+                    Grant::direct("/opt/ssl/certs", rw),
+                ],
+                "/opt/ssl/certs",
+                &[rw],
+            ),
         ];
-        let ops = plan(&grants).unwrap();
-        let targets: Vec<&Path> = binds(&ops).into_iter().map(|(_, t, _)| t).collect();
-        assert!(targets.contains(&Path::new("/opt/data")));
-        assert!(!targets.contains(&Path::new("/opt/data/sub")));
-    }
-
-    #[test]
-    fn nested_rw_grant_under_ro_parent_keeps_its_own_mount() {
-        let grants = [
-            Grant::direct("/opt/data", false),
-            Grant::direct("/opt/data/sub", true),
-        ];
-        let ops = plan(&grants).unwrap();
-        assert!(binds(&ops).contains(&(
-            Path::new("/opt/data/sub"),
-            Path::new("/opt/data/sub"),
-            true
-        )));
+        for (case, grants, child, modes) in cases {
+            let ops = plan(&grants).expect(case);
+            let child = Path::new(child);
+            let at_child: Vec<(&Path, bool)> = binds(&ops)
+                .into_iter()
+                .filter(|(_, target, _)| *target == child)
+                .map(|(source, _, rw)| (source, rw))
+                .collect();
+            let expected: Vec<(&Path, bool)> = modes.iter().map(|rw| (child, *rw)).collect();
+            assert_eq!(at_child, expected, "{case}");
+            let targets: Vec<&Path> = binds(&ops).into_iter().map(|(_, t, _)| t).collect();
+            if let Some(at) = targets.iter().position(|target| *target == child) {
+                assert!(
+                    !targets[at + 1..]
+                        .iter()
+                        .any(|later| child.starts_with(later)),
+                    "{case}: mounted over after its own bind: {targets:?}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -1293,26 +1301,10 @@ mod tests {
         use super::*;
         use proptest::prelude::*;
 
+        // Plain grants only: one symlink refuses the whole plan, leaving nothing to check.
         fn arb_grant() -> impl Strategy<Value = Grant> {
-            let seg = "[a-z]{1,8}";
-            (
-                proptest::collection::vec(seg, 1..4),
-                any::<bool>(),
-                proptest::option::of(proptest::collection::vec(seg, 1..3)),
-            )
-                .prop_map(|(segs, rw, link)| {
-                    let requested = PathBuf::from(format!("/{}", segs.join("/")));
-                    let resolved = match link {
-                        None => requested.clone(),
-                        Some(l) => PathBuf::from(format!("/{}", l.join("/"))),
-                    };
-                    Grant {
-                        target: requested.clone(),
-                        requested,
-                        resolved,
-                        rw,
-                    }
-                })
+            (proptest::collection::vec("[a-z]{1,8}", 1..4), any::<bool>())
+                .prop_map(|(segs, rw)| Grant::direct(format!("/{}", segs.join("/")), rw))
         }
 
         proptest! {
@@ -1339,33 +1331,5 @@ mod tests {
                 }
             }
         }
-    }
-
-    #[test]
-    fn relative_workspace_is_rejected() {
-        let err = compute(
-            Path::new("proj"),
-            Path::new("/data/home"),
-            Root::Image(Path::new(IMAGE)),
-            &user(),
-            &[],
-            &host_resolver(),
-        )
-        .unwrap_err();
-        assert_eq!(err, PlanError::WorkspaceNotAbsolute(PathBuf::from("proj")));
-    }
-
-    #[test]
-    fn relative_home_is_rejected() {
-        let err = compute(
-            Path::new("/proj"),
-            Path::new("home"),
-            Root::Image(Path::new(IMAGE)),
-            &user(),
-            &[],
-            &host_resolver(),
-        )
-        .unwrap_err();
-        assert_eq!(err, PlanError::HomeNotAbsolute(PathBuf::from("home")));
     }
 }

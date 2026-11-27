@@ -10,16 +10,20 @@ use crate::records::{Kept, kept_boxes, report_problems, write_box_record};
 use crate::{data_home, fail, here, image, lock, usage};
 use wormhole_core::{help, home, paths, run, tui};
 
-/// Asks the box's PID 1 to end, and kills it after `GRACE`; its own
+/// Asks the box's PID 1 to end, and kills it after `grace`; its own
 /// `wormhole box` sees the exit and cleans up. `id` is that process's pid.
-pub(crate) fn stop_box(data_home: &Path, id: u32) -> Result<(), String> {
+pub(crate) fn stop_box(
+    data_home: &Path,
+    id: u32,
+    grace: std::time::Duration,
+) -> Result<(), String> {
     use nix::sys::signal::Signal;
     // Gone before the signal was sent is the outcome that was wanted.
     let Some(init) = Init::of(data_home, id)? else {
         return Ok(());
     };
     init.signal(Signal::SIGTERM)?;
-    if init.ended_within(GRACE) {
+    if init.ended_within(grace) {
         Ok(())
     } else {
         init.signal(Signal::SIGKILL)
@@ -27,7 +31,7 @@ pub(crate) fn stop_box(data_home: &Path, id: u32) -> Result<(), String> {
 }
 
 /// How long an agent gets to finish writing its files.
-const GRACE: std::time::Duration = std::time::Duration::from_secs(5);
+pub(crate) const GRACE: std::time::Duration = std::time::Duration::from_secs(5);
 
 pub(crate) fn stop_cmd(args: &[String]) -> ! {
     let [id] = args else {
@@ -35,7 +39,7 @@ pub(crate) fn stop_cmd(args: &[String]) -> ! {
     };
     let data_home = data_home();
     let entry = running_box(&data_home, id);
-    stop_box(&data_home, entry.pid).unwrap_or_else(|e| fail(&e));
+    stop_box(&data_home, entry.pid, GRACE).unwrap_or_else(|e| fail(&e));
     println!("stopping box {id}");
     std::process::exit(0);
 }
@@ -182,4 +186,58 @@ pub(crate) fn rename_cmd(args: &[String]) -> ! {
         .unwrap_or_else(|e| fail(&e));
     println!("box {} is now {}", target.id, parsed.alias);
     std::process::exit(0);
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::process::{CommandExt as _, ExitStatusExt as _};
+    use std::process::Command;
+    use std::time::{Duration, Instant};
+
+    use nix::sys::signal::{SigSet, SigmaskHow, Signal, sigprocmask};
+    use wormhole_core::registry;
+
+    use super::*;
+
+    #[test]
+    fn a_box_that_does_not_end_when_asked_is_killed_once_the_grace_is_over() {
+        let data = tempfile::tempdir().expect("temp dir");
+        let mut command = Command::new("sleep");
+        command.arg("300");
+        #[expect(unsafe_code, reason = "pre_exec runs between fork and exec")]
+        // SAFETY: sigprocmask is async-signal-safe and touches only the child.
+        unsafe {
+            command.pre_exec(|| {
+                let term = SigSet::from(Signal::SIGTERM);
+                sigprocmask(SigmaskHow::SIG_BLOCK, Some(&term), None)?;
+                Ok(())
+            });
+        }
+        let mut init = command.spawn().expect("a process to stand in for the init");
+        let pid = init.id();
+        let box_dir = paths::box_dir(data.path(), pid);
+        std::fs::create_dir_all(&box_dir).expect("box dir");
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).expect("its stat");
+        let started = registry::start_time(&stat).expect("a start time");
+        std::fs::write(box_dir.join("init.pid"), registry::init_line(pid, started))
+            .expect("init.pid");
+
+        let stopped = stop_box(data.path(), pid, Duration::from_millis(50));
+
+        // A kill is delivered when the kernel gets to it, so this waits a
+        // little; a regression must fail here, not wait out the `sleep`.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let ended = loop {
+            match init.try_wait().expect("the init can be waited for") {
+                Some(ended) => break ended,
+                None if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
+                None => {
+                    let _ = init.kill();
+                    panic!("the init outlived the stop: {stopped:?}");
+                }
+            }
+        };
+        assert_eq!(stopped, Ok(()));
+        assert_eq!(ended.signal(), Some(Signal::SIGKILL as i32), "{ended}");
+    }
 }

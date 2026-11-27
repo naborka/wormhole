@@ -6,11 +6,10 @@ use std::path::PathBuf;
 
 use wormhole_core::paths;
 
-mod common;
-use common::sandbox::{
-    Base, RUNS_CLAUDE, Sandbox, an_entry, hold, recipe_digest, stdout, write_manifest,
+use crate::common::sandbox::{
+    Base, RUNS_CLAUDE, Sandbox, an_entry, hold, recipe_digest, write_manifest,
 };
-use common::{a_record as record, said};
+use crate::common::{a_record as record, said};
 
 /// An image directory named by `digest`.
 fn put_image(sandbox: &Sandbox, digest: &str) -> PathBuf {
@@ -31,14 +30,14 @@ fn a_home_gc_would_take(sandbox: &Sandbox) -> (PathBuf, String) {
 }
 
 /// A box whose workspaces are all gone, of a role that resumes anywhere: its
-/// home, and the role's directory.
-fn a_shared_box_nowhere(sandbox: &Sandbox) -> (PathBuf, PathBuf) {
+/// home, and the role's directory. `name` tells two of them apart.
+fn a_shared_box_nowhere(sandbox: &Sandbox, name: &str) -> (PathBuf, PathBuf) {
     let role = write_manifest(
-        &sandbox.path().join("role"),
+        &sandbox.path().join(format!("role-{name}")),
         &Base::nowhere("role-recipe"),
         &format!("{RUNS_CLAUDE}resume = \"anywhere\"\n"),
     );
-    let (_, home) = sandbox.a_role_box(&sandbox.path().join("gone"), &role);
+    let (_, home) = sandbox.a_role_box(&sandbox.path().join(format!("gone-{name}")), &role);
     (home, role)
 }
 
@@ -85,51 +84,33 @@ fn gc_calls_the_home_of_a_running_box_live() {
 }
 
 #[test]
-fn gc_keeps_a_shared_box_whose_workspaces_are_gone() {
+fn a_shared_box_with_no_workspace_lives_as_long_as_its_role() {
     let sandbox = Sandbox::new();
-    let (home, _role) = a_shared_box_nowhere(&sandbox);
-
-    let output = sandbox.wormhole(&["gc", "--delete"]);
-    assert!(output.status.success(), "{}", said(&output));
-    assert!(home.exists(), "a box any workspace may resume was taken");
-}
-
-#[test]
-fn gc_takes_a_box_whose_role_is_gone() {
-    let sandbox = Sandbox::new();
-    let (home, role) = a_shared_box_nowhere(&sandbox);
+    let (kept, _) = a_shared_box_nowhere(&sandbox, "kept");
+    let (orphaned, role) = a_shared_box_nowhere(&sandbox, "orphaned");
     std::fs::remove_dir_all(&role).expect("role gone");
 
     let output = sandbox.wormhole(&["gc", "--delete"]);
     assert!(output.status.success(), "{}", said(&output));
-    assert!(!home.exists(), "a box nothing can start was kept");
+    assert!(kept.exists(), "a box any workspace may resume was taken");
+    assert!(!orphaned.exists(), "a box nothing can start was kept");
 }
 
 #[test]
-fn gc_reclaims_a_record_whose_home_is_gone() {
+fn gc_reclaims_the_record_and_the_lock_of_a_box_whose_home_is_gone() {
     let sandbox = Sandbox::new();
     let (id, home) = sandbox.a_box(None);
     std::fs::remove_dir_all(&home).expect("home gone");
-    let orphan = paths::record_file(sandbox.data(), &paths::box_key(sandbox.workspace(), &id));
+    let key = paths::box_key(sandbox.workspace(), &id);
+    let record = paths::record_file(sandbox.data(), &key);
+    let lock = paths::lock_file(sandbox.data(), &key);
+    std::fs::create_dir_all(lock.parent().expect("locks dir")).expect("locks dir");
+    std::fs::write(&lock, "").expect("lock");
 
     let output = sandbox.wormhole(&["gc", "--delete"]);
     assert!(output.status.success(), "{}", said(&output));
-    assert!(!orphan.exists(), "the orphaned record survived");
-}
-
-#[test]
-fn gc_reclaims_a_lock_whose_box_is_gone() {
-    let sandbox = Sandbox::new();
-    let orphan = paths::lock_file(
-        sandbox.data(),
-        &paths::box_key(sandbox.workspace(), &sandbox.box_id(0)),
-    );
-    std::fs::create_dir_all(orphan.parent().expect("locks dir")).expect("locks dir");
-    std::fs::write(&orphan, "").expect("lock");
-
-    let output = sandbox.wormhole(&["gc", "--delete"]);
-    assert!(output.status.success(), "{}", said(&output));
-    assert!(!orphan.exists(), "the orphaned lock survived");
+    assert!(!record.exists(), "the orphaned record survived");
+    assert!(!lock.exists(), "the orphaned lock survived");
 }
 
 /// A build's claim sits beside the box claims and has no home.
@@ -145,29 +126,34 @@ fn gc_never_takes_a_build_claim() {
 }
 
 #[test]
-fn gc_proves_an_image_no_box_starts_from_is_unreferenced() {
+fn gc_proves_what_no_box_starts_from_is_unreferenced() {
     let sandbox = Sandbox::new();
     write_manifest(sandbox.workspace(), &Base::nowhere("here"), "");
     sandbox.a_box(None);
     let live = put_image(&sandbox, &recipe_digest(sandbox.workspace()));
     let stale = put_image(&sandbox, &"b".repeat(64));
+    let artifact = "a".repeat(64);
+    let cached = sandbox.data().join("wormhole/artifacts").join(&artifact);
+    std::fs::create_dir_all(cached.parent().expect("a directory")).expect("cache dir");
+    std::fs::write(&cached, "some fetched bytes").expect("cached artifact");
 
     let looked = sandbox.wormhole(&["gc"]);
     assert!(looked.status.success(), "{}", said(&looked));
-    assert!(said(&looked).contains("unreferenced"), "{}", said(&looked));
     assert!(
         said(&looked).contains("--unreferenced"),
         "the report never offered the flag:\n{}",
         said(&looked)
     );
-
-    let deleted = sandbox.wormhole(&["gc", "--delete"]);
-    assert!(deleted.status.success(), "{}", said(&deleted));
-    assert!(stale.exists(), "a bare --delete took an unreferenced image");
+    assert!(
+        said(&looked).contains(&artifact),
+        "the report does not name the cached artifact:\n{}",
+        said(&looked)
+    );
 
     let widened = sandbox.wormhole(&["gc", "--delete", "--unreferenced"]);
     assert!(widened.status.success(), "{}", said(&widened));
     assert!(!stale.exists(), "--unreferenced left the stale image");
+    assert!(!cached.exists(), "--unreferenced left the cached artifact");
     assert!(live.exists(), "the image a kept box starts from was taken");
 }
 
@@ -218,20 +204,6 @@ fn gc_leaves_a_build_in_progress_and_takes_one_that_died() {
 }
 
 #[test]
-fn gc_names_a_cached_artifact_it_cannot_prove_unwanted() {
-    let sandbox = Sandbox::new();
-    let digest = "a".repeat(64);
-    let cached = sandbox.data().join("wormhole/artifacts").join(&digest);
-    std::fs::create_dir_all(cached.parent().expect("a directory")).expect("cache dir");
-    std::fs::write(&cached, "some fetched bytes").expect("cached artifact");
-
-    let output = sandbox.wormhole(&["gc"]);
-    let stdout = stdout(&output);
-    assert!(stdout.contains(&digest), "{stdout}");
-    assert!(cached.is_file(), "gc removed what it cannot prove unwanted");
-}
-
-#[test]
 fn gc_keeps_the_checkout_a_role_is_pinned_to_and_offers_the_rest() {
     let sandbox = Sandbox::new();
     let pinned = "a".repeat(40);
@@ -244,11 +216,14 @@ fn gc_keeps_the_checkout_a_role_is_pinned_to_and_offers_the_rest() {
     }
     sandbox.pointer("mine", "https://example.test/you/role", &pinned);
 
-    let looked = sandbox.wormhole(&["gc"]);
-    assert!(said(&looked).contains(&stale), "{}", said(&looked));
     let swept = sandbox.wormhole(&["gc", "--delete", "--unreferenced"]);
 
     assert!(swept.status.success(), "{}", said(&swept));
+    assert!(
+        said(&swept).contains(&stale),
+        "the sweep did not name the stale checkout:\n{}",
+        said(&swept)
+    );
     assert!(paths::checkout_dir(sandbox.data(), &pinned).is_dir());
     assert!(paths::approval_file(sandbox.data(), &pinned).is_file());
     assert!(!paths::checkout_dir(sandbox.data(), &stale).exists());

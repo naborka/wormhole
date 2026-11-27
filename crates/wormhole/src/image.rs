@@ -7,6 +7,7 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::Duration;
 
 use sha2::{Digest, Sha256};
 use wormhole_core::manifest::Manifest;
@@ -26,7 +27,7 @@ pub fn ensure_base(manifest: &Manifest, data_home: &Path) -> Result<PathBuf, Str
     let tarball = partial.join("rootfs.tar");
     let tree = partial.join("tree");
     println!("fetching {}", manifest.image.base);
-    fetch(&manifest.image.base, &tarball)?;
+    fetch(&manifest.image.base, &tarball, &RETRY_PAUSES)?;
     verify(&tarball, &manifest.image.base_sha256, "rootfs")?;
     create(&tree)?;
     extract(&tarball, &tree)?;
@@ -59,7 +60,7 @@ pub fn ensure_artifact(url: &str, sha256: &str, data_home: &Path) -> Result<Path
     let _ = fs::remove_file(&partial);
     create(&paths::artifacts_dir(data_home))?;
     println!("fetching {url}");
-    fetch(url, &partial)?;
+    fetch(url, &partial, &RETRY_PAUSES)?;
     verify(&partial, sha256, "artifact")?;
     // Not left to curl's umask: bytes off the network must not be
     // runnable until a recipe copies them on purpose.
@@ -122,10 +123,14 @@ pub fn discard_detached(path: &Path) {
         .status();
 }
 
+/// The waits before each try after the first.
+const RETRY_PAUSES: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs(2)];
+
 /// The Arch archive is one server that drops or stalls a transfer now and
-/// then. A stall is a failure, and a failure a retry can fix is retried.
-fn fetch(url: &str, target: &Path) -> Result<(), String> {
-    let mut tries = 1;
+/// then. A stall is a failure, and a failure a retry can fix is retried,
+/// once after each of `pauses`.
+fn fetch(url: &str, target: &Path, pauses: &[Duration]) -> Result<(), String> {
+    let mut pauses = pauses.iter();
     loop {
         let output = Command::new("curl")
             .args(["--fail", "--silent", "--show-error", "--location"])
@@ -144,13 +149,12 @@ fn fetch(url: &str, target: &Path) -> Result<(), String> {
             .status
             .code()
             .is_some_and(|status| wormhole_core::transfer::worth_another_try(status, http.trim()));
-        if !again || tries == 3 {
+        let Some(pause) = again.then(|| pauses.next()).flatten() else {
             let detail = String::from_utf8_lossy(&output.stderr);
             return Err(format!("cannot fetch {url}: {}", detail.trim()));
-        }
+        };
         println!("fetching {url} broke off; trying again");
-        std::thread::sleep(std::time::Duration::from_secs(tries));
-        tries += 1;
+        std::thread::sleep(*pause);
     }
 }
 
@@ -263,6 +267,8 @@ fn add_mode(path: &Path, bits: u32) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::{Read as _, Write as _};
+    use std::sync::mpsc;
     use std::time::{Duration, Instant};
 
     /// A directory its owner may not write into, as Arch's
@@ -298,6 +304,55 @@ mod tests {
             std::thread::sleep(Duration::from_millis(20));
         }
         assert!(!tree.exists());
+    }
+
+    /// A server on loopback that drops its first `dropped` connections
+    /// before a byte of the answer and serves `body` to the rest. Returns its
+    /// URL and a receiver with one message per connection taken.
+    fn flaky_server(dropped: usize, body: &'static [u8]) -> (String, mpsc::Receiver<()>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("listener");
+        let port = listener.local_addr().expect("address").port();
+        let (taken, connections) = mpsc::channel();
+        std::thread::spawn(move || {
+            for (served, stream) in listener.incoming().enumerate() {
+                let Ok(mut stream) = stream else { continue };
+                let _ = taken.send(());
+                if served < dropped {
+                    continue;
+                }
+                let mut request = [0u8; 4096];
+                let _ = stream.read(&mut request);
+                let head = format!("HTTP/1.0 200 OK\r\nContent-Length: {}\r\n\r\n", body.len());
+                let _ = stream.write_all(head.as_bytes());
+                let _ = stream.write_all(body);
+            }
+        });
+        (format!("http://127.0.0.1:{port}/file"), connections)
+    }
+
+    #[test]
+    fn a_dropped_download_is_fetched_again() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let target = dir.path().join("fetched");
+        let (url, _) = flaky_server(1, b"the real bytes");
+
+        fetch(&url, &target, &[Duration::ZERO]).expect("fetched on the second try");
+
+        assert_eq!(
+            fs::read_to_string(&target).expect("fetched"),
+            "the real bytes"
+        );
+    }
+
+    #[test]
+    fn a_download_that_keeps_breaking_is_tried_once_more_than_it_pauses() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let (url, connections) = flaky_server(usize::MAX, b"");
+
+        let fetched = fetch(&url, &dir.path().join("fetched"), &[Duration::ZERO; 2]);
+
+        assert!(fetched.is_err(), "{fetched:?}");
+        assert_eq!(connections.try_iter().count(), 3);
     }
 
     #[test]

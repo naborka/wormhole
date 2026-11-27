@@ -638,27 +638,23 @@ mod tests {
     }
 
     #[test]
-    fn a_product_that_replaces_its_login_file_is_refused_a_shared_one() {
+    fn only_a_shared_login_a_product_replaces_is_refused() {
         for product in &PRODUCTS {
-            let refusal = product.credentials_refusal(Credentials::Share);
-            match product.credential_write {
-                CredentialWrite::InPlace => assert_eq!(refusal, None, "{}", product.name),
-                CredentialWrite::Replace => {
-                    let refusal = refusal.expect("refused");
-                    for file in product.credential_files {
-                        assert!(refusal.contains(file), "{refusal}");
-                    }
-                    assert!(refusal.contains("--credentials copy"), "{refusal}");
+            for mode in [Credentials::None, Credentials::Copy, Credentials::Share] {
+                let case = format!("{} with {mode:?}", product.name);
+                let refusal = product.credentials_refusal(mode);
+                // A copy binds nothing, and a file written in place survives its bind.
+                if mode != Credentials::Share
+                    || product.credential_write == CredentialWrite::InPlace
+                {
+                    assert_eq!(refusal, None, "{case}");
+                    continue;
                 }
-            }
-        }
-    }
-
-    #[test]
-    fn a_copy_is_never_refused_because_nothing_is_bound() {
-        for product in &PRODUCTS {
-            for mode in [Credentials::None, Credentials::Copy] {
-                assert_eq!(product.credentials_refusal(mode), None, "{}", product.name);
+                let refusal = refusal.expect(&case);
+                for file in product.credential_files {
+                    assert!(refusal.contains(file), "{case}: {refusal}");
+                }
+                assert!(refusal.contains("--credentials copy"), "{case}: {refusal}");
             }
         }
     }
@@ -693,10 +689,47 @@ mod tests {
     }
 
     #[test]
-    fn bind_picks_the_first_name_when_none_is_asked_for() {
-        let manifest = offering(&["claude", "grok"]);
-        assert_eq!(bound_name(&manifest, None), Ok(Some("claude")));
-        assert_eq!(bound_name(&manifest, Some("grok")), Ok(Some("grok")));
+    fn bind_picks_an_offered_product_or_refuses() {
+        for (case, offered, requested, picked) in [
+            (
+                "none asked for: the first name",
+                &["claude", "grok"][..],
+                None,
+                Ok(Some("claude")),
+            ),
+            (
+                "an offered one asked for",
+                &["claude", "grok"][..],
+                Some("grok"),
+                Ok(Some("grok")),
+            ),
+            (
+                "a product the role does not offer",
+                &["claude"][..],
+                Some("grok"),
+                Err(ManifestError::ProductNotInRole {
+                    wanted: "grok".to_owned(),
+                    offered: vec!["claude".to_owned()],
+                }),
+            ),
+            (
+                "a product asked of a role that runs none",
+                &[][..],
+                Some("claude"),
+                Err(ManifestError::ProductNotInRole {
+                    wanted: "claude".to_owned(),
+                    offered: Vec::new(),
+                }),
+            ),
+            (
+                "an unknown product, refused before the role list",
+                &["claude", "grok"][..],
+                Some("telepathy"),
+                Err(ManifestError::UnknownProduct("telepathy".to_owned())),
+            ),
+        ] {
+            assert_eq!(bound_name(&offering(offered), requested), picked, "{case}");
+        }
     }
 
     #[test]
@@ -704,34 +737,6 @@ mod tests {
         assert_eq!(
             need_run(&["claude".to_owned(), "codex".to_owned(), "grok".to_owned()]),
             "this role runs claude, codex, grok; pass --run claude|codex|grok"
-        );
-    }
-
-    #[test]
-    fn bind_refuses_a_product_the_role_does_not_offer() {
-        let manifest = offering(&["claude"]);
-        assert_eq!(
-            bound_name(&manifest, Some("grok")),
-            Err(ManifestError::ProductNotInRole {
-                wanted: "grok".to_owned(),
-                offered: vec!["claude".to_owned()],
-            })
-        );
-        assert_eq!(
-            bound_name(&offering(&[]), Some("claude")),
-            Err(ManifestError::ProductNotInRole {
-                wanted: "claude".to_owned(),
-                offered: Vec::new(),
-            })
-        );
-    }
-
-    #[test]
-    fn bind_refuses_an_unknown_product_before_the_role_list() {
-        let manifest = offering(&["claude", "grok"]);
-        assert_eq!(
-            bound_name(&manifest, Some("telepathy")),
-            Err(ManifestError::UnknownProduct("telepathy".to_owned()))
         );
     }
 
@@ -761,13 +766,22 @@ mod tests {
     }
 
     #[test]
-    fn instructions_are_the_default_alone_when_no_extra_exist() {
-        assert_eq!(compose_instructions("be sharp\n", None), "be sharp\n");
-    }
-
-    #[test]
-    fn extra_instructions_follow_the_default_after_a_blank_line() {
-        let text = compose_instructions("be sharp", Some("be architect"));
-        assert_eq!(text, "be sharp\n\nbe architect\n");
+    fn instructions_are_the_default_then_any_extra_after_a_blank_line() {
+        for (case, default, extra, text) in [
+            (
+                "no extra: the default alone",
+                "be sharp\n",
+                None,
+                "be sharp\n",
+            ),
+            (
+                "extra follows the default after a blank line",
+                "be sharp",
+                Some("be architect"),
+                "be sharp\n\nbe architect\n",
+            ),
+        ] {
+            assert_eq!(compose_instructions(default, extra), text, "{case}");
+        }
     }
 }

@@ -1,8 +1,7 @@
 //! The exit codes the help page promises: 0 did it, 1 refused and said
 //! why, 2 the command was wrong.
 
-mod common;
-use common::sandbox::Sandbox;
+use crate::common::sandbox::Sandbox;
 
 fn code(args: &[&str]) -> Option<i32> {
     Sandbox::new().wormhole(args).status.code()

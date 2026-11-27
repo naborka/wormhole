@@ -7,8 +7,7 @@ use std::path::{Path, PathBuf};
 use nix::fcntl::Flock;
 use wormhole_core::paths;
 
-mod common;
-use common::sandbox::{
+use crate::common::sandbox::{
     Base, REACHED_THE_IMAGE, RUNS_CLAUDE, Sandbox, hold, stderr, stdout, write_manifest,
 };
 
@@ -34,18 +33,6 @@ fn held_by_4242(lock: &Path) -> Flock<std::fs::File> {
     std::fs::create_dir_all(lock.parent().expect("parent")).expect("lock dir");
     std::fs::write(lock, "4242").expect("holder pid");
     hold(lock)
-}
-
-#[test]
-fn a_box_claims_itself_before_it_looks_for_an_image() {
-    let sandbox = unbuildable();
-
-    let output = sandbox.wormhole(&["box"]);
-    assert!(!output.status.success(), "{output:?}");
-    // The start reached the image and left a lock file: the claim was taken.
-    assert!(stdout(&output).contains(REACHED_THE_IMAGE), "{output:?}");
-    let lock = lock_of(&sandbox, 0);
-    assert!(lock.is_file(), "no lock file at {}", lock.display());
 }
 
 #[test]

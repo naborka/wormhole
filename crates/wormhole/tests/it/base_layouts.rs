@@ -5,8 +5,7 @@
 use std::path::Path;
 use std::process::Command;
 
-mod common;
-use common::sandbox::{Base, Sandbox, write_manifest};
+use crate::common::sandbox::{Base, Sandbox, write_manifest};
 
 /// A rootfs tarball of `bin`, `dev` and `usr`, and its digest. `members` is
 /// what `tar` is told to add: `.` spells every path with a leading `./`.
@@ -47,7 +46,7 @@ fn the_archives_dev_is_skipped_with_or_without_a_leading_dot() {
         assert!(
             built.status.success(),
             "{members:?}: {}",
-            common::said(&built)
+            crate::common::said(&built)
         );
         let base = host.data().join("wormhole/bases").join(&digest);
         assert!(base.join("bin/hello").is_file(), "{members:?}");

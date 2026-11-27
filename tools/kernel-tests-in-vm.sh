@@ -7,7 +7,7 @@
 # is Alpine whatever the host: a kernel with namespaces built in, and
 # BusyBox for an init.
 #
-#   tools/kernel-tests-in-vm.sh [test-name-filter]
+#   tools/kernel-tests-in-vm.sh [test-name-prefix]
 set -euo pipefail
 
 repo=$(cd "$(dirname "$0")/.." && pwd)
@@ -67,7 +67,7 @@ for line in open(sys.argv[1]):
     except ValueError:
         continue
     if (message.get("reason") == "compiler-artifact" and message.get("executable")
-            and message.get("profile", {}).get("test") and message["target"]["name"] == "kernel"):
+            and message.get("profile", {}).get("test") and message["target"]["name"] == "it"):
         print(message["executable"])
 PY
 tests=$(cat "$work/tests")
@@ -132,7 +132,7 @@ ip link set eth0 up
 ip addr add 10.0.2.15/24 dev eth0
 ip route add default via 10.0.2.2
 hostname vm
-su a -c 'cd $repo/crates/wormhole && HOME=/home/a PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin $tests $filter --test-threads=4' </dev/null
+su a -c 'cd $repo/crates/wormhole && HOME=/home/a PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin $tests kernel::$filter --test-threads=4' </dev/null
 echo "kernel-tests-exit \$?"
 poweroff -f
 INIT
@@ -171,14 +171,17 @@ with gzip.open(out, "wb", compresslevel=1) as archive:
     entry(archive, "TRAILER!!!", 0, 0, b"")
 PY
 
-LD_LIBRARY_PATH=$qemu/usr/lib:$qemu/lib timeout 1800 "$qemu/usr/bin/qemu-system-x86_64" \
+# Through its own loader: qemu is an Alpine build, and a glibc host has no musl.
+timeout 1800 "$qemu/lib/ld-musl-x86_64.so.1" --library-path "$qemu/usr/lib:$qemu/lib" \
+  "$qemu/usr/bin/qemu-system-x86_64" \
   -L "$qemu/usr/share/qemu" -machine q35 -cpu max -smp 4 -m 6G -nographic -no-reboot \
   -nic user,model=virtio-net-pci \
   -kernel "$kernel/boot/vmlinuz-virt" -initrd "$work/initrd.gz" \
   -append "console=ttyS0 rdinit=/init quiet panic=-1" >"$work/vm.log" 2>&1 || true
 
 grep -a -E '^(test |failures:|    [a-z_]+$|---- |thread |assertion|  left|  right|test result)' "$work/vm.log" | grep -a -v '\.\.\. ok' || true
-code=$(grep -a -o 'kernel-tests-exit [0-9]*' "$work/vm.log" | tail -1 | cut -d' ' -f2)
+# `|| true`: no match must reach the check below, which shows the log.
+code=$(grep -a -o 'kernel-tests-exit [0-9]*' "$work/vm.log" | tail -1 | cut -d' ' -f2 || true)
 [ -n "$code" ] || { echo "the VM never finished; its log:" >&2; tail -40 "$work/vm.log" >&2; exit 1; }
 # A run that ended without a test summary failed before any test did.
 grep -a -q '^test result' "$work/vm.log" || { echo "no test ran; the VM's log:" >&2; tail -40 "$work/vm.log" >&2; }

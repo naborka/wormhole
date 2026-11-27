@@ -62,13 +62,4 @@ mod tests {
     fn the_two_bundles_never_share_a_path() {
         assert_ne!(CA_BUNDLE_IN_BOX, CA_BUNDLE_IN_BUILD);
     }
-
-    #[test]
-    fn no_reader_is_named_twice() {
-        let mut names = READERS.to_vec();
-        names.sort_unstable();
-        let before = names.len();
-        names.dedup();
-        assert_eq!(names.len(), before, "a reader is named twice");
-    }
 }

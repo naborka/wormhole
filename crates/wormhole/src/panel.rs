@@ -309,6 +309,9 @@ impl Raw {
     fn enter() -> Result<Self, String> {
         terminal::enable_raw_mode().map_err(|e| format!("cannot enter raw mode: {e}"))?;
         let restore = Restore;
+        // The first poll sets up the resize signal: before any draw, so a
+        // resize right after the first one is not lost.
+        event::poll(Duration::ZERO).map_err(|e| format!("cannot poll keys: {e}"))?;
         execute!(stdout(), EnterAlternateScreen, cursor::Hide)
             .map_err(|e| format!("cannot enter the alternate screen: {e}"))?;
         let backend = CrosstermBackend::new(stdout());

@@ -319,32 +319,32 @@ mod tests {
 
     #[test]
     fn a_url_and_a_commit_are_what_a_remote_role_is() {
-        assert_eq!(
-            parse_ref(&format!("https://github.com/you/alphaca-java@{SHA}")),
-            Ok(Source {
-                url: "https://github.com/you/alphaca-java".to_owned(),
-                sha: SHA.to_owned(),
-            })
-        );
-    }
-
-    #[test]
-    fn the_github_shorthand_expands_to_the_url_it_stands_for() {
-        assert_eq!(
-            parse_ref(&format!("github:you/alphaca-java@{SHA}")).map(|s| s.url),
-            Ok("https://github.com/you/alphaca-java".to_owned())
-        );
-    }
-
-    #[test]
-    fn the_pin_is_split_off_the_last_at_so_an_scp_url_survives() {
-        assert_eq!(
-            parse_ref(&format!("git@github.com:you/role.git@{SHA}")),
-            Ok(Source {
-                url: "git@github.com:you/role.git".to_owned(),
-                sha: SHA.to_owned(),
-            })
-        );
+        for (case, reference, url) in [
+            (
+                "a url",
+                "https://github.com/you/alphaca-java",
+                "https://github.com/you/alphaca-java",
+            ),
+            (
+                "the github shorthand expands to the url it stands for",
+                "github:you/alphaca-java",
+                "https://github.com/you/alphaca-java",
+            ),
+            (
+                "the pin is split off the last @, so an scp url survives",
+                "git@github.com:you/role.git",
+                "git@github.com:you/role.git",
+            ),
+        ] {
+            assert_eq!(
+                parse_ref(&format!("{reference}@{SHA}")),
+                Ok(Source {
+                    url: url.to_owned(),
+                    sha: SHA.to_owned(),
+                }),
+                "{case}"
+            );
+        }
     }
 
     #[test]
@@ -395,22 +395,6 @@ mod tests {
     }
 
     #[test]
-    fn a_remote_ref_is_told_apart_before_anything_looks_like_a_path() {
-        for remote in [
-            "https://github.com/you/role",
-            "ssh://git@host/you/role",
-            "file:///srv/mirrors/role",
-            "git@github.com:you/role.git",
-            "github:you/role",
-        ] {
-            assert!(is_remote_ref(remote), "{remote}");
-        }
-        for local in ["alphaca", "./roles/alphaca", "/abs/role", "../up"] {
-            assert!(!is_remote_ref(local), "{local}");
-        }
-    }
-
-    #[test]
     fn a_reference_names_a_repository_a_directory_or_an_installed_name() {
         for repo in [
             format!("/srv/mirrors/role@{SHA}"),
@@ -418,12 +402,18 @@ mod tests {
             // Unpinned, but a transport: refused for having no commit, not looked for on disk.
             "github:you/role".to_owned(),
             "https://host/you/role".to_owned(),
+            "https://github.com/you/role".to_owned(),
+            "ssh://git@host/you/role".to_owned(),
+            "file:///srv/mirrors/role".to_owned(),
+            "git@github.com:you/role.git".to_owned(),
         ] {
             assert_eq!(names(&repo), Names::Repo(&repo), "{repo}");
         }
         for dir in [
             "./roles/alphaca",
             "/home/me/roles/alphaca",
+            "/abs/role",
+            "../up",
             // A directory whose name happens to contain an `@`.
             "./roles/user@host",
         ] {
@@ -452,18 +442,6 @@ mod tests {
         assert!(nothing.contains("/c/roles"), "{nothing}");
         assert!(!nothing.contains("./alphaca"), "{nothing}");
         assert!(nothing.contains("role add"), "{nothing}");
-    }
-
-    #[test]
-    fn a_pin_is_described_the_same_way_wherever_it_is_shown() {
-        let source = Source {
-            url: "https://github.com/you/role".to_owned(),
-            sha: SHA.to_owned(),
-        };
-        assert_eq!(
-            describe(&source),
-            format!("https://github.com/you/role at {}", short(SHA))
-        );
     }
 
     #[test]
@@ -528,21 +506,34 @@ mod tests {
     }
 
     #[test]
-    fn a_hand_edited_pointer_that_floats_is_refused() {
-        let text = "version = 1\nurl = \"https://h/r\"\nsha = \"main\"\n";
-        assert!(matches!(parse(text), Err(SourceError::Unpinned(_))));
-    }
-
-    #[test]
-    fn a_pointer_from_another_version_says_so_instead_of_guessing() {
-        let text = format!("version = 2\nurl = \"https://h/r\"\nsha = \"{SHA}\"\n");
-        assert!(matches!(parse(&text), Err(SourceError::BadVersion(_))));
-    }
-
-    #[test]
-    fn an_unreadable_pointer_is_an_error_not_a_panic() {
-        for bad in ["", "{", "url = \"https://h/r\"\n", "version = 1\n"] {
-            assert!(parse(bad).is_err(), "{bad:?}");
+    fn a_pointer_that_cannot_be_trusted_is_refused() {
+        let unreadable = "source.toml is not valid: ";
+        let no_version = "source.toml is not valid: missing field `version`";
+        for (case, text, refusal) in [
+            (
+                "a hand-edited pointer that floats",
+                "version = 1\nurl = \"https://h/r\"\nsha = \"main\"\n".to_owned(),
+                "main names no commit",
+            ),
+            (
+                "a pointer from another version says so instead of guessing",
+                format!("version = 2\nurl = \"https://h/r\"\nsha = \"{SHA}\"\n"),
+                "this wormhole reads source version 1, not 2",
+            ),
+            ("empty", String::new(), no_version),
+            ("not toml", "{".to_owned(), unreadable),
+            (
+                "no version",
+                "url = \"https://h/r\"\n".to_owned(),
+                no_version,
+            ),
+            ("no url or commit", "version = 1\n".to_owned(), unreadable),
+        ] {
+            let said = parse(&text).map_err(|e| e.to_string());
+            assert!(
+                said.as_ref().is_err_and(|said| said.starts_with(refusal)),
+                "{case}: {said:?}"
+            );
         }
     }
 
@@ -562,14 +553,6 @@ mod tests {
         assert_eq!(missing(false, false), Missing::Checkout);
         // Approved with nothing fetched is still nothing to run.
         assert_eq!(missing(false, true), Missing::Checkout);
-    }
-
-    #[test]
-    fn every_state_a_listing_shows_names_what_it_still_needs() {
-        assert_eq!(Missing::Nothing.state(), "ready");
-        for missing in [Missing::Checkout, Missing::Approval] {
-            assert!(missing.state().contains("role add"), "{missing:?}");
-        }
     }
 
     #[test]

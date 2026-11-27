@@ -6,6 +6,8 @@ ratatui = "ratatui"
 ocation = "ocation"
 # The package pasta ships in.
 passt = "passt"
+# The Python package of CA roots that requests reads.
+certifi = "certifi"
 
 [default.extend-identifiers]
 # Seccomp prose: rules ORed.

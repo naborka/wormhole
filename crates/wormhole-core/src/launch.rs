@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 
 pub fn refuse_unplanned_rw_mounts(mountinfo: &str, planned: &[&Path]) -> Result<(), String> {
-    let unplanned: Vec<String> = rw_mount_points(mountinfo)
+    let unplanned: Vec<String> = rw_mount_points(mountinfo)?
         .into_iter()
         .filter(|point| !planned.contains(&point.as_path()))
         .map(|point| {
@@ -48,19 +48,24 @@ fn refuse(violations: Vec<String>) -> Result<(), String> {
 }
 
 /// Reads `/proc/self/mountinfo`, where mount points are escaped: a space arrives as `\040`.
-fn rw_mount_points(mountinfo: &str) -> Vec<PathBuf> {
-    mountinfo
-        .lines()
-        .filter_map(|line| {
-            let mut fields = line.split(' ');
-            let point = fields.nth(4)?;
-            let options = fields.next()?;
-            options
-                .split(',')
-                .any(|option| option == "rw")
-                .then(|| PathBuf::from(unescape_mount_point(point)))
-        })
-        .collect()
+/// A line that cannot be read could hide a rw mount, so it refuses the box.
+fn rw_mount_points(mountinfo: &str) -> Result<Vec<PathBuf>, String> {
+    if mountinfo.is_empty() {
+        return Err("the box's mount table names no mount".to_owned());
+    }
+    let mut points = Vec::new();
+    for line in mountinfo.lines() {
+        let mut fields = line.split(' ');
+        let (Some(point), Some(options)) = (fields.nth(4), fields.next()) else {
+            return Err(format!(
+                "the box's mount table holds an unreadable line: {line:?}"
+            ));
+        };
+        if options.split(',').any(|option| option == "rw") {
+            points.push(PathBuf::from(unescape_mount_point(point)));
+        }
+    }
+    Ok(points)
 }
 
 fn unescape_mount_point(point: &str) -> String {
@@ -178,15 +183,6 @@ mod tests {
     }
 
     #[test]
-    fn a_box_holding_only_planned_mounts_starts() {
-        let mountinfo = concat!(
-            "23 1 0:21 / / rw,relatime - tmpfs tmpfs rw\n",
-            "24 23 0:22 / /proc rw,nosuid,nodev,noexec - proc proc rw\n",
-        );
-        assert_eq!(refuse_unplanned_rw_mounts(mountinfo, &planned()), Ok(()));
-    }
-
-    #[test]
     fn every_unplanned_rw_mount_is_named_and_a_read_only_one_is_not() {
         let mountinfo = concat!(
             "23 1 0:21 / / rw,relatime - tmpfs tmpfs rw\n",
@@ -205,67 +201,99 @@ mod tests {
     }
 
     #[test]
-    fn an_option_that_merely_contains_rw_is_not_read_write() {
-        let mountinfo = "23 1 0:21 / /x ro,relatime,errors=continue - ext4 /dev/sda rw\n";
-        assert_eq!(refuse_unplanned_rw_mounts(mountinfo, &[]), Ok(()));
-    }
-
-    #[test]
-    fn an_escaped_mount_point_reads_back_as_the_real_path() {
-        let mountinfo = "23 1 0:21 / /home/me/my\\040proj rw,relatime - ext4 /dev/sda rw\n";
-        assert_eq!(
-            refuse_unplanned_rw_mounts(mountinfo, &[Path::new("/home/me/my proj")]),
-            Ok(())
-        );
-    }
-
-    #[test]
-    fn a_short_or_empty_mount_table_is_no_mounts_not_a_panic() {
-        assert_eq!(refuse_unplanned_rw_mounts("", &[]), Ok(()));
-        assert_eq!(refuse_unplanned_rw_mounts("23 1 0:21 /\n", &[]), Ok(()));
-    }
-
-    #[test]
-    fn an_empty_bounding_set_starts() {
-        let status = "Name:\tsh\nCapBnd:\t0000000000000000\nNoNewPrivs:\t1\nSeccomp:\t0\n";
-        assert_eq!(refuse_privilege(status, 0), Ok(()));
-    }
-
-    #[test]
-    fn a_box_that_could_gain_privilege_by_exec_is_refused() {
-        for status in [
-            "CapBnd:\t0000000000000000\nNoNewPrivs:\t0\n",
-            "CapBnd:\t0000000000000000\n",
+    fn a_mount_table_with_nothing_unplanned_rw_starts() {
+        for (case, mountinfo, planned) in [
+            (
+                "an option that merely contains rw is not read-write",
+                "23 1 0:21 / /x ro,relatime,errors=continue - ext4 /dev/sda rw\n",
+                &[][..],
+            ),
+            (
+                "an escaped mount point reads back as the real path",
+                "23 1 0:21 / /home/me/my\\040proj rw,relatime - ext4 /dev/sda rw\n",
+                &[Path::new("/home/me/my proj")][..],
+            ),
         ] {
             assert_eq!(
-                refuse_privilege(status, 0),
-                Err("no-new-privs is not set, so an exec could raise privilege".to_owned()),
-                "{status:?}"
+                refuse_unplanned_rw_mounts(mountinfo, planned),
+                Ok(()),
+                "{case}"
             );
         }
     }
 
     #[test]
-    fn a_retained_capability_is_named() {
-        // CAP_SYS_ADMIN is bit 21, CAP_CHOWN is bit 0.
-        let status = format!("CapBnd:\t{:016x}\nNoNewPrivs:\t1\n", (1u64 << 21) | 1);
-        assert_eq!(
-            refuse_privilege(&status, 0),
-            Err(concat!(
-                "capability CAP_CHOWN is still in the bounding set; ",
-                "capability CAP_SYS_ADMIN is still in the bounding set"
-            )
-            .to_owned())
-        );
+    fn a_mount_table_the_box_cannot_read_is_refused() {
+        for (case, mountinfo, refusal) in [
+            // The kernel always lists at least the root.
+            ("empty", "", "the box's mount table names no mount"),
+            (
+                "a line cut before the mount point",
+                "23 1 0:21 / / rw - tmpfs tmpfs rw\n23 1 0:21 /\n",
+                "the box's mount table holds an unreadable line: \"23 1 0:21 /\"",
+            ),
+            (
+                "a line cut before the options",
+                "23 1 0:21 / /x\n",
+                "the box's mount table holds an unreadable line: \"23 1 0:21 / /x\"",
+            ),
+        ] {
+            assert_eq!(
+                refuse_unplanned_rw_mounts(mountinfo, &planned()),
+                Err(refusal.to_owned()),
+                "{case}"
+            );
+        }
     }
 
     #[test]
-    fn a_capability_this_build_has_no_name_for_is_reported_by_number() {
-        let status = format!("CapBnd:\t{:016x}\nNoNewPrivs:\t1\n", 1u64 << 60);
-        assert_eq!(
-            refuse_privilege(&status, 0),
-            Err("capability 60 is still in the bounding set".to_owned())
-        );
+    fn a_box_starts_only_once_its_status_proves_it_gave_up_privilege() {
+        let no_new_privs = "no-new-privs is not set, so an exec could raise privilege";
+        let unsaid = "the box's status names no readable capability bounding set";
+        for (case, status, verdict) in [
+            (
+                "an empty bounding set starts",
+                "Name:\tsh\nCapBnd:\t0000000000000000\nNoNewPrivs:\t1\nSeccomp:\t0\n".to_owned(),
+                Ok(()),
+            ),
+            (
+                "no-new-privs off could gain privilege by exec",
+                "CapBnd:\t0000000000000000\nNoNewPrivs:\t0\n".to_owned(),
+                Err(no_new_privs.to_owned()),
+            ),
+            (
+                "no-new-privs unsaid could gain privilege by exec",
+                "CapBnd:\t0000000000000000\n".to_owned(),
+                Err(no_new_privs.to_owned()),
+            ),
+            (
+                // CAP_SYS_ADMIN is bit 21, CAP_CHOWN is bit 0.
+                "a retained capability is named",
+                format!("CapBnd:\t{:016x}\nNoNewPrivs:\t1\n", (1u64 << 21) | 1),
+                Err(concat!(
+                    "capability CAP_CHOWN is still in the bounding set; ",
+                    "capability CAP_SYS_ADMIN is still in the bounding set"
+                )
+                .to_owned()),
+            ),
+            (
+                "a capability this build has no name for is reported by number",
+                format!("CapBnd:\t{:016x}\nNoNewPrivs:\t1\n", 1u64 << 60),
+                Err("capability 60 is still in the bounding set".to_owned()),
+            ),
+            (
+                "no bounding set is refused",
+                "Name:\tsh\nNoNewPrivs:\t1\n".to_owned(),
+                Err(unsaid.to_owned()),
+            ),
+            (
+                "an unreadable bounding set is refused",
+                "CapBnd:\tnot hex\nNoNewPrivs:\t1\n".to_owned(),
+                Err(unsaid.to_owned()),
+            ),
+        ] {
+            assert_eq!(refuse_privilege(&status, 0), verdict, "{case}");
+        }
     }
 
     #[test]
@@ -280,19 +308,9 @@ mod tests {
     }
 
     #[test]
-    fn a_status_that_does_not_say_is_refused() {
-        assert!(refuse_privilege("Name:\tsh\nNoNewPrivs:\t1\n", 0).is_err());
-        assert!(refuse_privilege("CapBnd:\tnot hex\nNoNewPrivs:\t1\n", 0).is_err());
-    }
-
-    #[test]
-    fn a_baseline_start_has_no_banner() {
-        assert_eq!(banner(&run_args()), None);
-    }
-
-    #[test]
     fn the_banner_names_only_what_differs_from_the_baseline() {
         let mut args = run_args();
+        assert_eq!(banner(&args), None, "a baseline start has no banner");
         args.dns = Some("1.1.1.1".parse().expect("address"));
         assert_eq!(banner(&args).as_deref(), Some("dns: 1.1.1.1"));
         args.root = crate::run::RootMode::Readonly;

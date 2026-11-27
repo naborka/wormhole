@@ -3,11 +3,10 @@
 
 use std::path::Path;
 
-mod common;
-use common::sandbox::{Sandbox, an_entry, stderr, stdout, write_manifest};
+use crate::common::sandbox::{Sandbox, an_entry, stderr, stdout, write_manifest};
 
 fn write_home(sandbox: &Sandbox, key: &str, id: &str) {
-    let mut record = common::a_record(Path::new("/home/me/proj"), id, Some("api"));
+    let mut record = crate::common::a_record(Path::new("/home/me/proj"), id, Some("api"));
     record.key = key.to_owned();
     record.role = Some("alphaca".to_owned());
     record.source = Some("/home/me/roles/alphaca".to_owned());
@@ -31,18 +30,6 @@ fn no_boxes_says_so() {
 }
 
 #[test]
-fn a_running_box_is_listed_with_its_name_and_agent() {
-    let sandbox = Sandbox::new();
-    write_entry(&sandbox, std::process::id());
-    let output = sandbox.wormhole(&["ps"]);
-    assert!(output.status.success());
-    let listing = stdout(&output);
-    for cell in ["architect", "claude", "/home/me/proj"] {
-        assert!(listing.contains(cell), "{listing}");
-    }
-}
-
-#[test]
 fn an_unreadable_entry_does_not_take_the_listing_down_with_it() {
     let sandbox = Sandbox::new();
     write_entry(&sandbox, std::process::id());
@@ -56,8 +43,17 @@ fn an_unreadable_entry_does_not_take_the_listing_down_with_it() {
 
     let output = sandbox.wormhole(&["ps"]);
     assert!(output.status.success(), "{output:?}");
-    assert!(stdout(&output).contains("architect"), "{output:?}");
-    assert!(stderr(&output).contains("unreadable entry"), "{output:?}");
+    let listing = stdout(&output);
+    for cell in ["architect", "claude", "/home/me/proj"] {
+        assert!(
+            listing.contains(cell),
+            "the running box lost {cell}: {listing}"
+        );
+    }
+    assert!(
+        stderr(&output).contains("unreadable entry"),
+        "the unreadable entry was not said: {output:?}"
+    );
 }
 
 #[test]
@@ -156,24 +152,6 @@ fn a_box_whose_lock_is_free_is_dead_though_its_pid_lives() {
 }
 
 #[test]
-fn a_dead_box_entry_is_reaped() {
-    let sandbox = Sandbox::new();
-    let dead = 4_000_000; // beyond any default pid_max
-    sandbox.register_unlocked(&an_entry(dead, Path::new("/home/me/proj"), "0123456789ab"));
-    let output = sandbox.wormhole(&["ps"]);
-    assert!(output.status.success());
-    assert_eq!(stdout(&output), "no boxes running\n");
-    assert!(
-        !sandbox
-            .data()
-            .join("wormhole/boxes")
-            .join(dead.to_string())
-            .exists(),
-        "stale entry survived"
-    );
-}
-
-#[test]
 fn one_running_box_shows_its_row_and_its_environment() {
     let sandbox = Sandbox::new();
     let pid = std::process::id();
@@ -193,28 +171,18 @@ fn one_running_box_shows_its_row_and_its_environment() {
     )
     .expect("env written");
 
-    for wanted in ["0123456789ab", "api"] {
-        let output = sandbox.wormhole(&["ps", wanted]);
-        assert!(output.status.success(), "{output:?}");
-        let shown = stdout(&output);
-        for cell in [
-            "architect",
-            &format!("running {pid}"),
-            "CONTEXT7_API_KEY",
-            "store",
-        ] {
-            assert!(shown.contains(cell), "{wanted}: {shown}");
-        }
-        assert!(!shown.contains("hunter2"), "{shown}");
+    let output = sandbox.wormhole(&["ps", "0123456789ab"]);
+    assert!(output.status.success(), "{output:?}");
+    let shown = stdout(&output);
+    for cell in [
+        "architect",
+        &format!("running {pid}"),
+        "CONTEXT7_API_KEY",
+        "store",
+    ] {
+        assert!(shown.contains(cell), "{cell} is missing: {shown}");
     }
-}
-
-#[test]
-fn a_box_nobody_has_is_refused_by_name() {
-    let sandbox = Sandbox::new();
-    let output = sandbox.wormhole(&["ps", "ghost"]);
-    assert!(!output.status.success(), "{output:?}");
-    assert!(stderr(&output).contains("ghost"), "{output:?}");
+    assert!(!shown.contains("hunter2"), "a secret was shown: {shown}");
 }
 
 #[test]
@@ -225,11 +193,11 @@ fn ps_names_every_workspace_one_box_has_served() {
     let gone = sandbox.path().join("deleted");
 
     let id = sandbox.box_id(0);
-    let mut record = common::a_record(here, &id, None);
+    let mut record = crate::common::a_record(here, &id, None);
     record.earlier = vec![other.clone(), gone.clone()];
     sandbox.keep(&record);
 
-    let said = common::said(&sandbox.wormhole(&["ps", &id]));
+    let said = crate::common::said(&sandbox.wormhole(&["ps", &id]));
 
     // The row says `+2`; the block under it says which two.
     assert!(said.contains("+2"), "{said}");

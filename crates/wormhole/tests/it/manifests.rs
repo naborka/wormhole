@@ -6,8 +6,7 @@ use std::path::PathBuf;
 
 use wormhole_core::manifest;
 
-mod common;
-use common::repo_root;
+use crate::common::repo_root;
 
 fn shipped_manifests() -> Vec<PathBuf> {
     let root = repo_root();
@@ -18,19 +17,9 @@ fn shipped_manifests() -> Vec<PathBuf> {
             found.push(manifest);
         }
     }
+    assert!(found.len() > 1, "no role manifests were found to check");
     found.sort();
     found
-}
-
-#[test]
-fn every_manifest_this_repo_ships_parses() {
-    let manifests = shipped_manifests();
-    assert!(manifests.len() > 1, "no role manifests were found to check");
-    for path in &manifests {
-        let text =
-            std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-        manifest::parse(&text).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-    }
 }
 
 /// Every recipe this repository ships, the starter included.

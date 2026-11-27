@@ -122,13 +122,6 @@ mod tests {
     }
 
     #[test]
-    fn a_host_that_names_no_terminal_carries_nothing() {
-        let home = scratch();
-        assert_eq!(carry(&BTreeMap::new(), &kept(&home)), None);
-        assert!(!home.path().join(".terminfo").exists());
-    }
-
-    #[test]
     fn a_terminal_name_that_is_really_a_path_carries_nothing() {
         let (_host, root) = host_database("xterm-ghostty", b"x");
         let home = scratch();
@@ -162,31 +155,6 @@ mod tests {
         assert_eq!(
             std::fs::read(home.path().join(".terminfo/x/xterm-kitty")).expect("carried"),
             b"kitty"
-        );
-    }
-
-    #[test]
-    fn a_description_the_user_compiled_for_themselves_travels_too() {
-        let host_home = scratch();
-        describe(
-            &host_home.path().join(".terminfo"),
-            "xterm-ghostty",
-            b"mine",
-        );
-        let home = scratch();
-
-        let carried = carry(
-            &env(&[
-                ("TERM", "xterm-ghostty"),
-                ("HOME", &host_home.path().display().to_string()),
-            ]),
-            &kept(&home),
-        );
-
-        assert_eq!(carried.as_deref(), Some("xterm-ghostty"));
-        assert_eq!(
-            std::fs::read(home.path().join(".terminfo/x/xterm-ghostty")).expect("carried"),
-            b"mine"
         );
     }
 

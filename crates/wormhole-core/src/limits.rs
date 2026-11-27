@@ -108,25 +108,58 @@ mod tests {
     }
 
     #[test]
-    fn a_manifest_that_limits_nothing_asks_for_no_scope() {
-        assert_eq!(Limits::default().properties(), Ok(Vec::new()));
-    }
-
-    #[test]
-    fn cores_become_a_percent_of_one_core() {
-        let quota = |cpu| limits(Some(cpu), None, None).properties();
-        assert_eq!(quota("1.5"), Ok(vec!["CPUQuota=150%".to_owned()]));
-        assert_eq!(quota("4"), Ok(vec!["CPUQuota=400%".to_owned()]));
-        assert_eq!(quota("0.001"), Ok(vec!["CPUQuota=1%".to_owned()]));
-    }
-
-    #[test]
-    fn sizes_are_binary_multiples() {
-        let max = |memory| limits(None, Some(memory), None).properties();
-        assert_eq!(max("512M"), Ok(vec!["MemoryMax=536870912".to_owned()]));
-        assert_eq!(max("2g"), Ok(vec!["MemoryMax=2147483648".to_owned()]));
-        assert_eq!(max("64k"), Ok(vec!["MemoryMax=65536".to_owned()]));
-        assert_eq!(max(" 1500 "), Ok(vec!["MemoryMax=1500".to_owned()]));
+    fn limits_become_scope_properties() {
+        let cases: &[(&str, Limits, &[&str])] = &[
+            (
+                "a manifest that limits nothing asks for no scope",
+                Limits::default(),
+                &[],
+            ),
+            (
+                "cores become a percent of one core",
+                limits(Some("1.5"), None, None),
+                &["CPUQuota=150%"],
+            ),
+            (
+                "whole cores",
+                limits(Some("4"), None, None),
+                &["CPUQuota=400%"],
+            ),
+            (
+                "a sliver of a core is still a limit",
+                limits(Some("0.001"), None, None),
+                &["CPUQuota=1%"],
+            ),
+            (
+                "sizes are binary multiples",
+                limits(None, Some("512M"), None),
+                &["MemoryMax=536870912"],
+            ),
+            (
+                "a lowercase unit",
+                limits(None, Some("2g"), None),
+                &["MemoryMax=2147483648"],
+            ),
+            (
+                "kilobytes",
+                limits(None, Some("64k"), None),
+                &["MemoryMax=65536"],
+            ),
+            (
+                "plain bytes with spaces around",
+                limits(None, Some(" 1500 "), None),
+                &["MemoryMax=1500"],
+            ),
+            (
+                "all three limits are asked for together",
+                limits(Some("2"), Some("1G"), Some(256)),
+                &["CPUQuota=200%", "MemoryMax=1073741824", "TasksMax=256"],
+            ),
+        ];
+        for (case, asked, expected) in cases {
+            let expected: Vec<String> = expected.iter().map(|p| (*p).to_owned()).collect();
+            assert_eq!(asked.properties(), Ok(expected), "{case}");
+        }
     }
 
     #[test]
@@ -145,17 +178,5 @@ mod tests {
                 "{memory:?}"
             );
         }
-    }
-
-    #[test]
-    fn all_three_limits_are_asked_for_together() {
-        assert_eq!(
-            limits(Some("2"), Some("1G"), Some(256)).properties(),
-            Ok(vec![
-                "CPUQuota=200%".to_owned(),
-                "MemoryMax=1073741824".to_owned(),
-                "TasksMax=256".to_owned(),
-            ])
-        );
     }
 }

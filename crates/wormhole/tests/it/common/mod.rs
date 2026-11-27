@@ -1,14 +1,12 @@
 //! What the tests that read this repository's own files need to find it,
 //! and the one way they drive wormhole on a real terminal.
-//! One module, several test binaries; each uses part of it.
-#![allow(dead_code)]
 
 pub mod sandbox;
 
 use std::io::{Read, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// The binary under test, with a config home that does not exist: no
 /// test may read the developer's own roles and secrets, and one that
@@ -32,16 +30,27 @@ pub fn repo_root() -> &'static Path {
 const PATIENCE: Duration = Duration::from_secs(30);
 
 /// Runs a command on a real pty, answers one prompt, and returns
-/// everything it wrote — keystrokes and all.
+/// everything it wrote, keystrokes and all.
 ///
 /// Some of wormhole only exists on a terminal: the panel holds one in raw
 /// mode, and the confirm that stands between a fetched role and this
-/// machine is drawn on one. Both are driven the same way — wait for the
-/// screen to say it is ready, then send the one key that answers it — so
+/// machine is drawn on one. Both are driven the same way: wait for the
+/// screen to say it is ready, then send the one key that answers it. So
 /// there is one body for it rather than a copy per test.
 pub fn on_a_terminal(command: Command, wait_for: &str, answer: &[u8]) -> String {
-    let (seen, status) = drive_terminal(command, wait_for, answer);
-    assert!(status.success(), "exited {status}:\n{seen}");
+    on_a_terminal_of(command, TERMINAL_SIZE, wait_for, answer)
+}
+
+/// The same, on a terminal `(width, height)` in size from the start.
+pub fn on_a_terminal_of(
+    command: Command,
+    size: (u16, u16),
+    wait_for: &str,
+    answer: &[u8],
+) -> String {
+    let driven = drive(command, size, wait_for, None, answer);
+    let seen = driven.before + &driven.after;
+    assert!(driven.status.success(), "exited {}:\n{seen}", driven.status);
     seen
 }
 
@@ -142,11 +151,11 @@ fn rows_of(grid: &[Vec<char>]) -> Vec<String> {
         .collect()
 }
 
-/// The size every test terminal has.
+/// The size every test terminal has unless a test names its own.
 ///
 /// Given rather than left unset: `openpty(None, ..)` makes a terminal that
 /// reports zero by zero, which is a shape no real terminal has and which
-/// hid the one thing these tests exist to drive — a panel drawn for a
+/// hid the one thing these tests exist to drive: a panel drawn for a
 /// surface it has measured.
 pub const TERMINAL: nix::pty::Winsize = nix::pty::Winsize {
     ws_row: 24,
@@ -155,24 +164,47 @@ pub const TERMINAL: nix::pty::Winsize = nix::pty::Winsize {
     ws_ypixel: 0,
 };
 
-nix::ioctl_write_ptr_bad!(set_terminal_size, nix::libc::TIOCSWINSZ, nix::pty::Winsize);
+const TERMINAL_SIZE: (u16, u16) = (TERMINAL.ws_col, TERMINAL.ws_row);
 
-/// Drives a screen, resizes the terminal under it, and returns what was
-/// drawn before the resize and what was drawn after.
+fn winsize((width, height): (u16, u16)) -> nix::pty::Winsize {
+    nix::pty::Winsize {
+        ws_col: width,
+        ws_row: height,
+        ..TERMINAL
+    }
+}
+
+nix::ioctl_write_ptr_bad!(set_terminal_size, nix::libc::TIOCSWINSZ, nix::pty::Winsize);
+nix::ioctl_write_int_bad!(take_as_controlling_terminal, nix::libc::TIOCSCTTY);
+
+/// What a screen drew before the terminal under it was resized, what it
+/// drew after, and how long after the resize the first of that came.
+pub struct Resized {
+    pub before: String,
+    pub after: String,
+    pub redrawn_in: Duration,
+}
+
+/// Drives a screen, resizes the terminal under it, and answers once it
+/// has drawn again.
 ///
-/// The only way to prove a panel reacts to a resize: the kernel raises
-/// `SIGWINCH` on the foreground group when the size is set, which is
-/// where a redraw has to come from. Everything before the resize is the
-/// first answer, everything after it the second.
-pub fn resized(
-    command: Command,
-    wait_for: &str,
-    to: (u16, u16),
-    answer: &[u8],
-) -> (String, String) {
-    let (before, after, status) = drive(command, wait_for, Some(to), answer);
-    assert!(status.success(), "exited {status}:\n{before}{after}");
-    (before, after)
+/// The only way to prove a screen reacts to a resize: the kernel raises
+/// `SIGWINCH` on the terminal's foreground group when the size is set,
+/// which is where a redraw has to come from.
+pub fn resized(command: Command, wait_for: &str, to: (u16, u16), answer: &[u8]) -> Resized {
+    let driven = drive(command, TERMINAL_SIZE, wait_for, Some(to), answer);
+    assert!(
+        driven.status.success(),
+        "exited {}:\n{}{}",
+        driven.status,
+        driven.before,
+        driven.after
+    );
+    Resized {
+        before: driven.before,
+        after: driven.after,
+        redrawn_in: driven.redrawn_in.expect("a resize was answered"),
+    }
 }
 
 /// The pty loop both wrappers share. The caller judges the exit.
@@ -181,24 +213,44 @@ pub fn drive_terminal(
     wait_for: &str,
     answer: &[u8],
 ) -> (String, std::process::ExitStatus) {
-    let (before, after, status) = drive(command, wait_for, None, answer);
-    (before + &after, status)
+    let driven = drive(command, TERMINAL_SIZE, wait_for, None, answer);
+    (driven.before + &driven.after, driven.status)
+}
+
+struct Driven {
+    before: String,
+    after: String,
+    status: std::process::ExitStatus,
+    redrawn_in: Option<Duration>,
 }
 
 fn drive(
     mut command: Command,
+    size: (u16, u16),
     wait_for: &str,
     resize: Option<(u16, u16)>,
     answer: &[u8],
-) -> (String, String, std::process::ExitStatus) {
-    let pty = nix::pty::openpty(Some(&TERMINAL), None).expect("a pty");
-    let child = command
+) -> Driven {
+    use std::os::unix::process::CommandExt as _;
+
+    let pty = nix::pty::openpty(Some(&winsize(size)), None).expect("a pty");
+    command
         .env("TERM", "xterm")
         .stdin(Stdio::from(pty.slave.try_clone().expect("slave fd")))
         .stdout(Stdio::from(pty.slave.try_clone().expect("slave fd")))
-        .stderr(Stdio::from(pty.slave))
-        .spawn()
-        .expect("wormhole binary should spawn");
+        .stderr(Stdio::from(pty.slave));
+    // A session of its own with the pty as its terminal, as a shell gives
+    // it: without one a resize signals nobody.
+    #[expect(unsafe_code, reason = "pre_exec runs between fork and exec")]
+    // SAFETY: setsid and ioctl are async-signal-safe, and fd 0 is the pty by then.
+    unsafe {
+        command.pre_exec(|| {
+            nix::unistd::setsid()?;
+            take_as_controlling_terminal(0, 0)?;
+            Ok(())
+        });
+    }
+    let child = command.spawn().expect("wormhole binary should spawn");
     // A `Command` keeps the stdio handles it was given. Held past the
     // spawn, its copies of the slave keep the pty open from this side, so
     // the read below never reaches end-of-file and the test hangs instead
@@ -217,11 +269,12 @@ fn drive(
     });
 
     let mut master = std::fs::File::from(pty.master);
-    let mut seen = String::new();
+    let mut before = String::new();
     let mut after = String::new();
     let mut buffer = [0u8; 4096];
     let mut answered = false;
-    let mut resizing = false;
+    let mut resized_at: Option<Instant> = None;
+    let mut redrawn_in = None;
     loop {
         let read = match master.read(&mut buffer) {
             Ok(0) => break,
@@ -230,49 +283,54 @@ fn drive(
             Err(e) if e.raw_os_error() == Some(nix::errno::Errno::EIO as i32) => break,
             Err(e) => panic!("cannot read the pty: {e}"),
         };
-        if resizing || answered {
+        if answered || resized_at.is_some() {
             after.push_str(&read);
         } else {
-            seen.push_str(&read);
+            before.push_str(&read);
         }
-        // Resized, and now waiting for the redraw it causes. Answering
-        // here instead would race it: the panel could read the key and
-        // leave before it ever looked at the new size, and a test that
-        // cannot tell those apart proves nothing.
-        if resizing && !after.is_empty() {
-            master.write_all(answer).expect("answer the screen");
-            (resizing, answered) = (false, true);
+        if answered {
             continue;
         }
-        if !answered && !resizing && shown(&seen).contains(wait_for) {
-            if let Some((width, height)) = resize {
-                let size = nix::pty::Winsize {
-                    ws_col: width,
-                    ws_row: height,
-                    ..TERMINAL
-                };
-                #[expect(
-                    unsafe_code,
-                    reason = "an ioctl on a pty this test owns, with a size it owns"
-                )]
-                unsafe {
-                    use std::os::fd::AsRawFd;
-                    set_terminal_size(master.as_raw_fd(), &size).expect("resize the terminal");
-                }
-                resizing = true;
-                continue;
-            }
+        // Resized, and this is the redraw it caused. Answering before it
+        // would race it: the screen could read the key and leave before
+        // it ever looked at the new size.
+        if let Some(at) = resized_at {
+            redrawn_in = Some(at.elapsed());
             master.write_all(answer).expect("answer the screen");
             answered = true;
+            continue;
         }
+        if !shown(&before).contains(wait_for) {
+            continue;
+        }
+        if let Some(to) = resize {
+            #[expect(
+                unsafe_code,
+                reason = "an ioctl on a pty this test owns, with a size it owns"
+            )]
+            // SAFETY: the fd is the master this function holds, the size a live value.
+            unsafe {
+                use std::os::fd::AsRawFd;
+                set_terminal_size(master.as_raw_fd(), &winsize(to)).expect("resize the terminal");
+            }
+            resized_at = Some(Instant::now());
+            continue;
+        }
+        master.write_all(answer).expect("answer the screen");
+        answered = true;
     }
     let status = child.lock().expect("the child").wait().expect("it exits");
     let _ = done.send(());
     assert!(
         answered,
-        "never drew {wait_for:?} or never redrew:\n{seen}{after}"
+        "never drew {wait_for:?} or never redrew:\n{before}{after}"
     );
-    (seen, after, status)
+    Driven {
+        before,
+        after,
+        status,
+        redrawn_in,
+    }
 }
 
 /// A gzipped tarball of `content`, and its sha256 — what `[image] base`
@@ -314,6 +372,7 @@ pub fn rootfs_tarball(dir: &Path) -> (String, String) {
 ///
 /// The libraries come from `ldd`, not from a list: the host may be glibc
 /// or musl and the test must not care which.
+#[cfg(feature = "kernel-tests")]
 pub fn rootfs_with(dir: &Path, tools: &[&str]) -> (String, String) {
     let content = dir.join("content");
     std::fs::create_dir_all(content.join("bin")).expect("rootfs layout");
@@ -327,6 +386,7 @@ pub fn rootfs_with(dir: &Path, tools: &[&str]) -> (String, String) {
     tarball_of(dir, &content)
 }
 
+#[cfg(feature = "kernel-tests")]
 fn on_path(tool: &str) -> std::path::PathBuf {
     std::env::split_paths(&std::env::var_os("PATH").expect("a PATH"))
         .map(|dir| dir.join(tool))
@@ -334,6 +394,7 @@ fn on_path(tool: &str) -> std::path::PathBuf {
         .unwrap_or_else(|| panic!("the host has no {tool} for the test image"))
 }
 
+#[cfg(feature = "kernel-tests")]
 fn install_libraries(binary: &Path, content: &Path) {
     let ldd = Command::new("ldd")
         .arg(binary)

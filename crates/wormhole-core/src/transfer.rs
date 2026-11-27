@@ -18,30 +18,27 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_transfer_the_network_broke_is_tried_again() {
-        // connect, reset, empty reply, stall, HTTP/2 stream error
-        for status in [7, 56, 52, 28, 92] {
-            assert!(worth_another_try(status, "000"), "curl exit {status}");
-        }
-    }
-
-    #[test]
-    fn a_busy_or_failing_server_is_tried_again() {
-        for http in ["408", "429", "500", "502", "503", "504"] {
-            assert!(worth_another_try(22, http), "HTTP {http}");
-        }
-    }
-
-    /// A missing file, a wrong address or a refused request stays so.
-    #[test]
-    fn what_another_try_cannot_change_fails_at_once() {
-        assert!(
-            !worth_another_try(37, "000"),
-            "file:// path that is not there"
-        );
-        assert!(!worth_another_try(6, "000"), "a host that does not resolve");
-        for http in ["401", "403", "404"] {
-            assert!(!worth_another_try(22, http), "HTTP {http}");
+    fn only_a_failure_another_try_can_change_is_tried_again() {
+        let cases = [
+            ("the connection failed", 7, "000", true),
+            ("the connection was reset", 56, "000", true),
+            ("an empty reply", 52, "000", true),
+            ("a stall under --speed-limit", 28, "000", true),
+            ("an HTTP/2 stream error", 92, "000", true),
+            ("a request timeout", 22, "408", true),
+            ("too many requests", 22, "429", true),
+            ("a server error", 22, "500", true),
+            ("a bad gateway", 22, "502", true),
+            ("a busy server", 22, "503", true),
+            ("a gateway timeout", 22, "504", true),
+            ("a file:// path that is not there", 37, "000", false),
+            ("a host that does not resolve", 6, "000", false),
+            ("unauthorized", 22, "401", false),
+            ("forbidden", 22, "403", false),
+            ("not found", 22, "404", false),
+        ];
+        for (case, status, http, again) in cases {
+            assert_eq!(worth_another_try(status, http), again, "{case}");
         }
     }
 }

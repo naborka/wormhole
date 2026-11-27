@@ -6,9 +6,8 @@ use std::path::Path;
 
 use wormhole_core::source;
 
-mod common;
-use common::sandbox::{Base, Sandbox, write_manifest};
-use common::{a_record, drive_terminal, on_a_refused_terminal, said};
+use crate::common::sandbox::{Base, Sandbox, write_manifest};
+use crate::common::{a_record, drive_terminal, on_a_refused_terminal, said};
 
 /// A sandbox, and beside its workspace a role that runs `run`: one quoted
 /// name, or a list of them. Returns the role as `--role` takes it.
@@ -47,6 +46,12 @@ fn naming_the_product_skips_the_question() {
     let said = said(&output);
     assert!(!said.contains("pass --run"), "{said}");
     assert!(said.contains("(new)"), "{said}");
+    let kept = sandbox.record_of(&sandbox.kept_home());
+    assert_eq!(
+        kept.agent.as_deref(),
+        Some("grok"),
+        "the box runs another product: {said}"
+    );
 }
 
 #[test]
@@ -100,4 +105,10 @@ fn a_terminal_start_binds_the_product_that_was_picked() {
     assert!(seen.contains("> grok"), "{seen}");
     assert!(seen.contains("(new)"), "{seen}");
     assert!(!seen.contains("pass --run"), "{seen}");
+    let kept = sandbox.record_of(&sandbox.kept_home());
+    assert_eq!(
+        kept.agent.as_deref(),
+        Some("grok"),
+        "the box runs another product: {seen}"
+    );
 }

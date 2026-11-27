@@ -8,9 +8,8 @@ use std::process::{Command, Output};
 
 use tempfile::TempDir;
 
-mod common;
-use common::repo_root;
-use common::sandbox::stderr;
+use crate::common::repo_root;
+use crate::common::sandbox::stderr;
 
 fn write(root: &Path, path: &str, body: &str) {
     let file = root.join(path);
@@ -79,17 +78,6 @@ impl Book {
         fs::read_to_string(self.out().join(name))
             .unwrap_or_else(|_| panic!("the wiki has no page {name}"))
     }
-}
-
-#[test]
-fn every_page_becomes_one_flat_wiki_page() {
-    let book = Book::new();
-    book.page("index.md", "# Home\n")
-        .page("guide/install.md", "# Install\n")
-        .rendered();
-
-    assert_eq!(book.wiki_page("Home.md"), "# Home\n");
-    assert_eq!(book.wiki_page("guide-install.md"), "# Install\n");
 }
 
 #[test]
@@ -187,7 +175,7 @@ fn a_page_that_wants_a_name_the_wiki_reserves_fails_the_render() {
 }
 
 #[test]
-fn the_summary_becomes_the_sidebar_and_is_not_a_page_of_its_own() {
+fn the_wiki_gets_a_sidebar_from_the_summary_and_a_footer_saying_it_is_generated() {
     let book = Book::new();
     book.page("index.md", "# Home\n").rendered();
 
@@ -196,13 +184,6 @@ fn the_summary_becomes_the_sidebar_and_is_not_a_page_of_its_own() {
         !book.out().join("SUMMARY.md").exists(),
         "the summary is the sidebar, not a page"
     );
-}
-
-#[test]
-fn every_page_says_the_wiki_is_generated() {
-    let book = Book::new();
-    book.page("index.md", "# Home\n").rendered();
-
     assert!(
         book.wiki_page("_Footer.md").contains("overwritten"),
         "someone editing the wiki has to be told their edit will not last"

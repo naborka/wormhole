@@ -1,7 +1,6 @@
 //! Tests that need a kernel with unprivileged user namespaces:
 //! `cargo test -p wormhole --features kernel-tests`. Every box here is a real
 //! `wormhole box`, started from an image built out of the host's own tools.
-#![cfg(feature = "kernel-tests")]
 
 use std::collections::BTreeSet;
 use std::io::{BufRead, BufReader};
@@ -9,9 +8,8 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 
-mod common;
-use common::sandbox::{Base, Sandbox, stderr, stdout, write_manifest};
-use common::{one_image, rootfs_with};
+use crate::common::sandbox::{Base, Sandbox, stderr, stdout, write_manifest};
+use crate::common::{one_image, rootfs_with};
 
 /// What the test image holds, under `/bin`.
 const TOOLS: &[&str] = &[
@@ -46,6 +44,13 @@ impl RealBox {
 
     fn wormhole(&self, args: &[&str]) -> Command {
         self.sandbox.command(args)
+    }
+
+    /// The manifest again, with the same `[image]` and `manifest` after it:
+    /// what follows `[image]` is not in its digest, so nothing is rebuilt.
+    fn rewrite(&self, manifest: &str) {
+        let (tarball, digest) = image_tarball();
+        write_manifest(self.workspace(), &Base::file(tarball, digest), manifest);
     }
 
     /// `wormhole box <args> -- <command>`.
@@ -146,32 +151,26 @@ fn signal(child: &Child, signal: nix::sys::signal::Signal) {
 #[test]
 fn the_commands_exit_code_is_wormholes() {
     let real = RealBox::new("");
-    assert_eq!(real.code(&["/bin/true"]), Some(0));
-    assert_eq!(real.code(&["/bin/false"]), Some(1));
-    assert_eq!(real.code(&["sh", "-c", "exit 7"]), Some(7));
+    for (command, code) in [
+        (&["sh", "-c", "exit 7"][..], 7),
+        (&["/no/such/binary"], 127),
+        (&["no-such-binary"], 127),
+    ] {
+        assert_eq!(real.code(command), Some(code), "{command:?}");
+    }
 }
 
-#[test]
-fn a_command_that_is_not_there_exits_127() {
-    assert_eq!(RealBox::new("").code(&["/no/such/binary"]), Some(127));
-    assert_eq!(RealBox::new("").code(&["no-such-binary"]), Some(127));
-}
-
-/// The command never waits for an orphan: `exec sleep` replaced the shell.
+/// The command is not the orphan's parent: only the box's PID 1 can reap it.
 #[test]
 fn an_orphan_is_reaped_while_the_command_runs() {
-    let real = RealBox::new("");
-    let mut running = real.spawn(
-        &["--as", "probe"],
-        "echo ready; (sleep 0.1 &); exec sleep 5",
+    let told = RealBox::new("").out(
+        "( sh -c 'echo $$ > /tmp/orphan; exec sleep 0.1' & ); \
+         while [ ! -s /tmp/orphan ]; do sleep 0.01; done; read orphan < /tmp/orphan; \
+         n=0; while [ -e /proc/$orphan ] && [ $n -lt 500 ]; do sleep 0.01; n=$((n + 1)); done; \
+         test -e /proc/$orphan && echo left || echo reaped",
     );
-    std::thread::sleep(std::time::Duration::from_secs(1));
 
-    let zombies = real.attached("probe", "cat /proc/[0-9]*/stat | grep -c ') Z ' || true");
-
-    let _ = running.kill();
-    let _ = running.wait();
-    assert_eq!(zombies, "0");
+    assert_eq!(told, "reaped");
 }
 
 #[test]
@@ -198,9 +197,13 @@ fn stop_reaches_the_command_through_pid_one() {
 #[test]
 fn an_interrupt_does_not_kill_wormhole_while_the_box_runs() {
     let real = RealBox::new("");
-    let mut child = real.spawn(&[], "echo ready; sleep 1; exit 7");
+    let mut child = real.spawn(
+        &[],
+        "echo ready; while [ ! -e go ]; do sleep 0.01; done; exit 7",
+    );
 
     signal(&child, nix::sys::signal::Signal::SIGINT);
+    std::fs::write(real.workspace().join("go"), "").expect("go");
 
     let status = child.wait().expect("wormhole should exit on its own");
     assert_eq!(status.code(), Some(7));
@@ -424,9 +427,7 @@ fn the_workspace_git_cannot_be_written_or_replaced_unless_writable() {
 
     assert_eq!(real.out(try_git), "config\nmoved");
 
-    let real = RealBox::new("[access]\nwritable = [\".git\"]\n");
-    std::fs::create_dir(real.workspace().join(".git")).expect(".git");
-    std::fs::write(real.workspace().join(".git/config"), "").expect("config");
+    real.rewrite("[access]\nwritable = [\".git\"]\n");
     assert_eq!(
         real.out("echo '[core]' >> .git/config && echo written"),
         "written"
@@ -481,11 +482,20 @@ fn the_box_cannot_reach_an_abstract_socket_outside_it() {
     assert_eq!(told, "7");
 }
 
-/// What a box's curl says to a service on the host's loopback that never
-/// answers: 7 is "could not connect", 28 a connection that timed out.
+/// What a box's curl says to a service on the host's loopback that answers
+/// every request: 0 is an answer, 7 "could not connect".
 fn curl_to_the_hosts_loopback(access: &str) -> String {
+    use std::io::{Read as _, Write as _};
     let listening = std::net::TcpListener::bind("127.0.0.1:0").expect("listening");
     let port = listening.local_addr().expect("an address").port();
+    std::thread::spawn(move || {
+        for stream in listening.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let mut request = [0u8; 4096];
+            let _ = stream.read(&mut request);
+            let _ = stream.write_all(b"HTTP/1.0 200 OK\r\nContent-Length: 0\r\n\r\n");
+        }
+    });
     let sandbox = Sandbox::new();
     built_on(curl_tarball(), &sandbox, access);
 
@@ -501,7 +511,7 @@ fn the_box_cannot_reach_a_service_on_the_hosts_loopback() {
 fn a_box_on_the_hosts_network_reaches_its_loopback() {
     assert_eq!(
         curl_to_the_hosts_loopback("[access]\nnetwork = \"host\"\n"),
-        "28"
+        "0"
     );
 }
 
@@ -510,7 +520,17 @@ fn the_box_has_no_route_to_cloud_metadata() {
     let routes = RealBox::new("").out("cat /proc/net/route");
 
     // 169.254.169.254 as the kernel prints it: little-endian hex.
-    assert!(routes.contains("FEA9FEA9"), "{routes}");
+    let flags = routes
+        .lines()
+        .map(|line| line.split_whitespace().collect::<Vec<_>>())
+        .find(|fields| fields.get(1) == Some(&"FEA9FEA9"))
+        .and_then(|fields| u16::from_str_radix(fields.get(3)?, 16).ok())
+        .unwrap_or_else(|| panic!("no route names it: {routes}"));
+    assert_ne!(
+        flags & nix::libc::RTF_REJECT,
+        0,
+        "the route to it leads somewhere: {routes}"
+    );
 }
 
 #[test]
@@ -544,68 +564,33 @@ fn the_build_box_is_narrowed_too() {
 
 /// A nested user namespace starts with every capability again.
 #[test]
-fn a_box_cannot_open_a_nested_user_namespace() {
-    let output = RealBox::new("").exec(&[], &["unshare", "-Ur", "true"]);
-    assert!(
-        !output.status.success(),
-        "the box opened a nested user namespace: {}",
-        stderr(&output)
-    );
-}
-
-#[test]
-fn a_box_can_still_fork_and_run_ordinary_programs() {
-    let seen = RealBox::new("").out("for i in 1 2 3; do echo line $i; done");
-    assert_eq!(seen, "line 1\nline 2\nline 3");
-}
-
-#[test]
 fn a_box_holds_no_capability_and_cannot_regain_one() {
-    let told = RealBox::new("").out("grep -E 'CapBnd|NoNewPrivs' /proc/self/status");
-    assert!(told.contains("CapBnd:\t0000000000000000"), "{told}");
-    assert!(told.contains("NoNewPrivs:\t1"), "{told}");
+    let told = RealBox::new("").out(
+        "grep -E 'CapBnd|NoNewPrivs' /proc/self/status; \
+         unshare -Ur true 2>/dev/null && echo nested || echo refused",
+    );
+    assert!(
+        told.contains("CapBnd:\t0000000000000000"),
+        "the box holds a capability: {told}"
+    );
+    assert!(
+        told.contains("NoNewPrivs:\t1"),
+        "the box may gain privileges: {told}"
+    );
+    assert!(
+        told.ends_with("refused"),
+        "the box opened a nested user namespace: {told}"
+    );
 }
 
 #[test]
-fn attach_joins_a_running_box() {
+fn an_attached_session_joins_the_box_and_is_narrowed_like_it() {
     let real = RealBox::new("");
-    let mut running = real.spawn(&["--as", "probe"], "echo ready; sleep 5");
+    let mut running = real.spawn(&["--as", "probe"], "echo ready; sleep 300");
 
-    let told = real.attached("probe", "uname -n; echo $$");
-
-    let mut lines = told.lines();
-    assert_eq!(lines.next(), Some("wormhole"));
-    // A pid in the box's own namespace: small, where a host pid would not be.
-    assert!(
-        lines
-            .next()
-            .expect("a pid")
-            .parse::<u32>()
-            .expect("a number")
-            < 100
-    );
-    running.wait().expect("box should exit");
-}
-
-#[test]
-fn an_attached_session_is_narrowed_like_the_box_itself() {
-    let real = RealBox::new("");
-    let mut running = real.spawn(&["--as", "probe"], "echo ready; sleep 5");
-
-    let status = real.attach("probe", "grep -E 'CapBnd|NoNewPrivs' /proc/self/status");
-    let text = stdout(&status);
-    assert!(
-        text.contains("CapBnd:\t0000000000000000"),
-        "an attached session kept capabilities: {text}"
-    );
-    assert!(text.contains("NoNewPrivs:\t1"), "{text}");
-
+    let joined = real.attached("probe", "uname -n; echo $$");
+    let narrowed = real.attach("probe", "grep -E 'CapBnd|NoNewPrivs' /proc/self/status");
     let nested = real.attach("probe", "unshare -Ur true");
-    assert!(
-        !nested.status.success(),
-        "an attached session opened a nested user namespace"
-    );
-
     let env = real
         .wormhole(&[
             "attach",
@@ -618,10 +603,39 @@ fn an_attached_session_is_narrowed_like_the_box_itself() {
         .env("HOST_ONLY", "secret")
         .output()
         .expect("attach should run");
-    let told = stdout(&env);
-    assert!(told.starts_with("[] /home/"), "{told}");
+    let _ = running.kill();
+    let _ = running.wait();
 
-    running.wait().expect("box should exit");
+    let mut lines = joined.lines();
+    assert_eq!(
+        lines.next(),
+        Some("wormhole"),
+        "the session is not in the box: {joined}"
+    );
+    // A pid in the box's own namespace: small, where a host pid would not be.
+    let pid = lines.next().and_then(|pid| pid.parse::<u32>().ok());
+    assert!(
+        pid.is_some_and(|pid| pid < 100),
+        "the session is not among the box's processes: {joined}"
+    );
+    let narrowed = stdout(&narrowed);
+    assert!(
+        narrowed.contains("CapBnd:\t0000000000000000"),
+        "an attached session kept capabilities: {narrowed}"
+    );
+    assert!(
+        narrowed.contains("NoNewPrivs:\t1"),
+        "an attached session may gain privileges: {narrowed}"
+    );
+    assert!(
+        !nested.status.success(),
+        "an attached session opened a nested user namespace"
+    );
+    let env = stdout(&env);
+    assert!(
+        env.starts_with("[] /home/"),
+        "the host's environment reached the session: {env}"
+    );
 }
 
 /// Builds the sandbox's image from a recipe body appended after `[image]`,
@@ -741,15 +755,17 @@ fn a_read_only_root_cannot_be_written_and_etc_still_can() {
 
 #[test]
 fn a_link_in_the_image_does_not_lead_a_start_onto_the_host() {
+    let real = RealBox::new("");
+    let victim = real.sandbox.path().join("victim");
+    std::fs::write(&victim, "mine\n").expect("victim");
+    let etc = real.image().join("etc");
+    std::fs::create_dir_all(&etc).expect("etc");
+    for name in ["hosts", "passwd", "resolv.conf"] {
+        std::os::unix::fs::symlink(&victim, etc.join(name)).expect("planted");
+    }
+
     for runtime in ["", "[runtime]\nrootfs = \"readonly\"\n"] {
-        let real = RealBox::new(runtime);
-        let victim = real.sandbox.path().join("victim");
-        std::fs::write(&victim, "mine\n").expect("victim");
-        let etc = real.image().join("etc");
-        std::fs::create_dir_all(&etc).expect("etc");
-        for name in ["hosts", "passwd", "resolv.conf"] {
-            std::os::unix::fs::symlink(&victim, etc.join(name)).expect("planted");
-        }
+        real.rewrite(runtime);
 
         let said = real.said(&[], "read line < /etc/hosts; echo \"hosts: $line\"");
 

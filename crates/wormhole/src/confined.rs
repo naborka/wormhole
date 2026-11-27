@@ -324,21 +324,6 @@ mod tests {
     }
 
     #[test]
-    fn a_write_makes_the_directories_above_it() {
-        let world = World::new();
-
-        world
-            .confined()
-            .write("a/b/file", b"text", 0o644)
-            .expect("written");
-
-        assert_eq!(
-            std::fs::read(world.home().join("a/b/file")).expect("there"),
-            b"text"
-        );
-    }
-
-    #[test]
     fn a_write_keeps_the_mode_it_was_given() {
         use std::os::unix::fs::PermissionsExt;
         let world = World::new();

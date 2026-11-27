@@ -357,30 +357,67 @@ mod tests {
     }
 
     #[test]
-    fn a_home_whose_workspace_is_gone_is_dead() {
-        let verdict = home_verdict(kept(false, Recipe::Here));
-        assert!(taken(&verdict, LOOK), "{verdict:?}");
-        assert!(verdict.reason().contains("/home/me/proj"));
-    }
-
-    #[test]
-    fn a_home_whose_workspace_is_still_there_is_live() {
-        for recipe in [Recipe::Here, Recipe::Unread] {
-            assert!(!taken(&home_verdict(kept(true, recipe)), WIDE));
+    fn a_home_is_judged_by_its_strongest_evidence() {
+        let gone = |role: &str| Recipe::Gone(role.to_owned());
+        for (case, evidence, word, says) in [
+            (
+                "a home that records no workspace is never removed on a guess",
+                None,
+                "unproven",
+                "records no workspace",
+            ),
+            (
+                "a home with a process in it is live whatever else is gone",
+                Some(Evidence {
+                    running: Some(42),
+                    workspace: "/home/me/proj",
+                    any_workspace_exists: false,
+                    recipe: gone("/roles/x"),
+                }),
+                "live",
+                "pid 42 is running in it",
+            ),
+            (
+                "a box whose role is gone is dead wherever it ran",
+                kept(true, gone("/roles/alphaca")),
+                "dead",
+                "/roles/alphaca",
+            ),
+            (
+                "a box any workspace may resume is live without its workspaces",
+                kept(false, Recipe::Anywhere),
+                "live",
+                "any workspace",
+            ),
+            (
+                "a home whose workspace is still there is live",
+                kept(true, Recipe::Here),
+                "live",
+                "/home/me/proj",
+            ),
+            (
+                "a home whose workspace is still there is live, role unread",
+                kept(true, Recipe::Unread),
+                "live",
+                "/home/me/proj",
+            ),
+            (
+                "a box whose role cannot be read and whose workspaces are gone is unproven",
+                kept(false, Recipe::Unread),
+                "unproven",
+                "could not be read",
+            ),
+            (
+                "a home whose workspace is gone is dead",
+                kept(false, Recipe::Here),
+                "dead",
+                "/home/me/proj",
+            ),
+        ] {
+            let verdict = home_verdict(evidence);
+            assert_eq!(verdict.word(), word, "{case}: {verdict:?}");
+            assert!(verdict.reason().contains(says), "{case}: {verdict:?}");
         }
-    }
-
-    #[test]
-    fn a_box_any_workspace_may_resume_is_live_without_its_workspaces() {
-        let verdict = home_verdict(kept(false, Recipe::Anywhere));
-        assert!(!taken(&verdict, WIDE), "{verdict:?}");
-    }
-
-    #[test]
-    fn a_box_whose_role_is_gone_is_dead_wherever_it_ran() {
-        let verdict = home_verdict(kept(true, Recipe::Gone("/roles/alphaca".to_owned())));
-        assert!(taken(&verdict, LOOK), "{verdict:?}");
-        assert!(verdict.reason().contains("/roles/alphaca"), "{verdict:?}");
     }
 
     #[test]
@@ -425,23 +462,16 @@ mod tests {
     }
 
     #[test]
-    fn a_box_whose_role_cannot_be_read_and_whose_workspaces_are_gone_is_unproven() {
-        let verdict = home_verdict(kept(false, Recipe::Unread));
-        assert!(matches!(verdict, Verdict::Unproven(_)), "{verdict:?}");
-    }
-
-    #[test]
-    fn a_lock_outlives_its_box_and_then_becomes_reclaimable() {
+    fn a_lock_or_a_record_outlives_its_box_and_then_becomes_reclaimable() {
+        type Judge = fn(&str, &std::collections::BTreeSet<String>) -> Verdict;
         let kept = keys(&["proj-0123456789ab"]);
-        assert!(taken(&lock_verdict("gone-0123456789ab", &kept), LOOK));
-        assert!(!taken(&lock_verdict("proj-0123456789ab", &kept), WIDE));
-    }
-
-    #[test]
-    fn a_record_whose_home_is_gone_is_dead() {
-        let kept = keys(&["proj-0123456789ab"]);
-        assert!(taken(&kept_verdict("gone-0123456789ab", &kept), LOOK));
-        assert!(!taken(&kept_verdict("proj-0123456789ab", &kept), WIDE));
+        for (case, judge) in [
+            ("a lock", lock_verdict as Judge),
+            ("a record", kept_verdict),
+        ] {
+            assert!(taken(&judge("gone-0123456789ab", &kept), LOOK), "{case}");
+            assert!(!taken(&judge("proj-0123456789ab", &kept), WIDE), "{case}");
+        }
     }
 
     fn keys(names: &[&str]) -> std::collections::BTreeSet<String> {
@@ -480,38 +510,40 @@ mod tests {
     }
 
     #[test]
-    fn a_built_thing_no_box_starts_from_is_unreferenced() {
-        let verdict = built_verdict("def", &referenced(&["abc"]), true, "image");
-        assert!(matches!(verdict, Verdict::Unreferenced(_)), "{verdict:?}");
-        assert!(verdict.reason().contains("image"), "{verdict:?}");
-    }
-
-    #[test]
-    fn unreferenced_is_given_back_only_when_it_is_asked_for_by_name() {
-        let verdict = built_verdict("def", &referenced(&["abc"]), true, "image");
-        assert!(!taken(&verdict, LOOK), "{verdict:?}");
-        assert!(taken(&verdict, WIDE), "{verdict:?}");
-    }
-
-    #[test]
-    fn a_built_thing_a_box_starts_from_is_live_however_it_is_asked() {
-        let verdict = built_verdict("abc", &referenced(&["abc"]), true, "image");
-        assert!(matches!(verdict, Verdict::Live(_)), "{verdict:?}");
-        assert!(!taken(&verdict, WIDE), "{verdict:?}");
-    }
-
-    #[test]
-    fn nothing_is_unreferenced_while_a_recipe_could_not_be_read() {
-        let verdict = built_verdict("abc", &referenced(&[]), false, "base");
-        assert!(matches!(verdict, Verdict::Unproven(_)), "{verdict:?}");
-        assert!(!taken(&verdict, WIDE), "{verdict:?}");
-    }
-
-    #[test]
-    fn a_home_that_records_no_workspace_is_never_removed_on_a_guess() {
-        let verdict = home_verdict(None);
-        assert!(!taken(&verdict, WIDE), "{verdict:?}");
-        assert!(matches!(verdict, Verdict::Unproven(_)));
+    fn a_built_thing_is_given_back_only_when_proven_unreferenced_and_asked_for_by_name() {
+        for (case, digest, recipes, complete, what, word) in [
+            (
+                "no box starts from it: unreferenced",
+                "def",
+                &["abc"][..],
+                true,
+                "image",
+                "unreferenced",
+            ),
+            (
+                "a box starts from it: live however it is asked",
+                "abc",
+                &["abc"][..],
+                true,
+                "image",
+                "live",
+            ),
+            (
+                "a recipe could not be read: nothing is unreferenced",
+                "abc",
+                &[][..],
+                false,
+                "base",
+                "unproven",
+            ),
+        ] {
+            let verdict = built_verdict(digest, &referenced(recipes), complete, what);
+            assert_eq!(verdict.word(), word, "{case}: {verdict:?}");
+            assert!(verdict.reason().contains(what), "{case}: {verdict:?}");
+            let by_name = word == "unreferenced";
+            assert!(!taken(&verdict, LOOK), "{case}: {verdict:?}");
+            assert_eq!(taken(&verdict, WIDE), by_name, "{case}: {verdict:?}");
+        }
     }
 
     fn item(path: &str, bytes: u64, verdict: Verdict) -> Item {
@@ -521,17 +553,6 @@ mod tests {
             verdict,
             guard: None,
         }
-    }
-
-    #[test]
-    fn a_home_with_a_process_in_it_is_live_whatever_else_is_gone() {
-        let verdict = home_verdict(Some(Evidence {
-            running: Some(42),
-            workspace: "/home/me/proj",
-            any_workspace_exists: false,
-            recipe: Recipe::Gone("/roles/x".to_owned()),
-        }));
-        assert_eq!(verdict, Verdict::Live("pid 42 is running in it".to_owned()));
     }
 
     #[test]

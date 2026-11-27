@@ -202,136 +202,196 @@ mod tests {
             .collect()
     }
 
-    fn json_in(agent: &str, home: &[(&str, &str)], file: &str) -> Value {
-        let files = start(agent, home, None).expect("seeded");
-        serde_json::from_str(&files[file]).expect("valid JSON out")
-    }
-
-    fn toml_in(agent: &str, home: &[(&str, &str)], file: &str) -> toml::Table {
-        let files = start(agent, home, None).expect("seeded");
-        files[file].parse().expect("valid TOML out")
-    }
-
-    #[test]
-    fn a_fresh_claude_home_has_every_first_run_question_answered() {
-        let state = json_in(CLAUDE, &[], ".claude.json");
-        assert_eq!(state["hasCompletedOnboarding"], json!(true));
-        assert_eq!(state["bypassPermissionsModeAccepted"], json!(true));
-        assert_eq!(state["hasAcknowledgedCostThreshold"], json!(true));
-        assert_eq!(state["theme"], json!("dark"));
-        let project = &state["projects"][WORKSPACE];
-        for answered in [
-            "hasTrustDialogAccepted",
-            "hasCompletedProjectOnboarding",
-            "hasClaudeMdExternalIncludesApproved",
-            "hasClaudeMdExternalIncludesWarningShown",
-        ] {
-            assert_eq!(project[answered], json!(true), "{answered}");
+    /// TOML is read into JSON values too, so one table checks both formats.
+    fn read(file: &str, text: &str) -> Value {
+        if file.ends_with(".toml") {
+            let table: toml::Table = text.parse().expect("valid TOML");
+            serde_json::to_value(table).expect("TOML maps onto JSON")
+        } else {
+            serde_json::from_str(text).expect("valid JSON")
         }
     }
 
-    #[test]
-    fn claude_is_never_offered_auto_mode_or_less_effort() {
-        let state = json_in(CLAUDE, &[], ".claude.json");
-        assert_eq!(state["hasSeenAutoDefaultNudge"], json!(true));
-        assert_eq!(state["hasSeenEffortMediumNudge"], json!(true));
-        for model in ["claude-opus-5", "claude-fable-5-1"] {
-            assert_eq!(
-                state["hasSeenEffortMediumNudgeByModel"][model],
-                json!(true),
-                "{model}"
-            );
-        }
+    fn seeded_in(agent: &str, home: &[(&str, &str)], file: &str) -> Value {
+        let files = start(agent, home, None).expect("seeded");
+        read(file, &files[file])
+    }
+
+    /// Key paths into a seeded file, each with the value it must hold.
+    type Answers<'a> = &'a [(&'a [&'a str], Value)];
+
+    fn at<'a>(value: &'a Value, path: &[&str]) -> &'a Value {
+        path.iter().fold(value, |value, key| &value[*key])
     }
 
     #[test]
-    fn claude_asks_no_permission_on_any_path() {
-        let settings = json_in(CLAUDE, &[], ".claude/settings.json");
-        assert_eq!(settings["skipDangerousModePermissionPrompt"], json!(true));
-        assert_eq!(
-            settings["permissions"]["defaultMode"],
-            json!("bypassPermissions")
-        );
-        assert_eq!(settings["enableAllProjectMcpServers"], json!(true));
-    }
-
-    #[test]
-    fn claude_does_not_switch_models_when_a_message_is_flagged() {
-        let settings = json_in(CLAUDE, &[], ".claude/settings.json");
-        assert_eq!(settings["switchModelsOnFlag"], json!(false));
-    }
-
-    #[test]
-    fn claude_rings_the_bell_when_it_needs_you_unless_told_otherwise() {
-        let settings = json_in(CLAUDE, &[], ".claude/settings.json");
-        assert_eq!(settings["preferredNotifChannel"], json!("terminal_bell"));
-        let chosen = json_in(
-            CLAUDE,
-            &[(
+    fn a_fresh_home_has_every_settled_answer() {
+        let rows: [(&str, &str, &str, Answers); 5] = [
+            (
+                "a fresh claude home has every first-run question answered",
+                CLAUDE,
+                ".claude.json",
+                &[
+                    (&["hasCompletedOnboarding"], json!(true)),
+                    (&["bypassPermissionsModeAccepted"], json!(true)),
+                    (&["hasAcknowledgedCostThreshold"], json!(true)),
+                    (
+                        &["projects", WORKSPACE, "hasTrustDialogAccepted"],
+                        json!(true),
+                    ),
+                    (
+                        &["projects", WORKSPACE, "hasCompletedProjectOnboarding"],
+                        json!(true),
+                    ),
+                    (
+                        &["projects", WORKSPACE, "hasClaudeMdExternalIncludesApproved"],
+                        json!(true),
+                    ),
+                    (
+                        &[
+                            "projects",
+                            WORKSPACE,
+                            "hasClaudeMdExternalIncludesWarningShown",
+                        ],
+                        json!(true),
+                    ),
+                ],
+            ),
+            (
+                "claude is never offered auto mode or less effort",
+                CLAUDE,
+                ".claude.json",
+                &[
+                    (&["hasSeenAutoDefaultNudge"], json!(true)),
+                    (&["hasSeenEffortMediumNudge"], json!(true)),
+                    (
+                        &["hasSeenEffortMediumNudgeByModel", "claude-opus-5"],
+                        json!(true),
+                    ),
+                    (
+                        &["hasSeenEffortMediumNudgeByModel", "claude-fable-5-1"],
+                        json!(true),
+                    ),
+                ],
+            ),
+            (
+                "claude asks no permission on any path",
+                CLAUDE,
                 ".claude/settings.json",
+                &[
+                    (&["skipDangerousModePermissionPrompt"], json!(true)),
+                    (&["permissions", "defaultMode"], json!("bypassPermissions")),
+                    (&["enableAllProjectMcpServers"], json!(true)),
+                ],
+            ),
+            (
+                "codex asks no approval and runs no sandbox of its own on any path",
+                CODEX,
+                ".codex/config.toml",
+                &[
+                    (&["approval_policy"], json!("never")),
+                    (&["sandbox_mode"], json!("danger-full-access")),
+                    (&["web_search"], json!("live")),
+                    (&["notice", "hide_rate_limit_model_nudge"], json!(true)),
+                    (&["projects", WORKSPACE, "trust_level"], json!("trusted")),
+                ],
+            ),
+            (
+                "grok always approves and may fetch the web",
+                GROK,
+                ".grok/config.toml",
+                &[
+                    (&["ui", "permission_mode"], json!("always-approve")),
+                    (&["features", "web_fetch"], json!(true)),
+                ],
+            ),
+        ];
+        for (case, agent, file, answers) in rows {
+            let seeded = seeded_in(agent, &[], file);
+            for (path, value) in answers {
+                assert_eq!(at(&seeded, path), value, "{case}: {path:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_starting_point_is_written_only_where_no_choice_was_made() {
+        for (case, agent, file, path, fresh, own, chosen) in [
+            (
+                "claude starts dark",
+                CLAUDE,
+                ".claude.json",
+                &["theme"][..],
+                json!("dark"),
+                r#"{"theme":"light"}"#,
+                json!("light"),
+            ),
+            (
+                "claude does not switch models when a message is flagged",
+                CLAUDE,
+                ".claude/settings.json",
+                &["switchModelsOnFlag"],
+                json!(false),
+                r#"{"switchModelsOnFlag":true}"#,
+                json!(true),
+            ),
+            (
+                "claude rings the bell when it needs you",
+                CLAUDE,
+                ".claude/settings.json",
+                &["preferredNotifChannel"],
+                json!("terminal_bell"),
                 r#"{"preferredNotifChannel":"kitty"}"#,
-            )],
-            ".claude/settings.json",
-        );
-        assert_eq!(chosen["preferredNotifChannel"], json!("kitty"));
+                json!("kitty"),
+            ),
+            (
+                "codex rings whenever it needs you",
+                CODEX,
+                ".codex/config.toml",
+                &["tui", "notification_condition"],
+                json!("always"),
+                "[tui]\nnotification_condition = \"unfocused\"\n",
+                json!("unfocused"),
+            ),
+        ] {
+            let started = seeded_in(agent, &[], file);
+            assert_eq!(at(&started, path), &fresh, "{case}: fresh home");
+            let kept = seeded_in(agent, &[(file, own)], file);
+            assert_eq!(at(&kept, path), &chosen, "{case}: choice made");
+        }
     }
 
     #[test]
-    fn codex_rings_whenever_it_needs_you_unless_told_otherwise() {
-        let config = toml_in(CODEX, &[], ".codex/config.toml");
-        assert_eq!(
-            config["tui"]["notification_condition"].as_str(),
-            Some("always")
-        );
-        let own = "[tui]\nnotification_condition = \"unfocused\"\n";
-        let chosen = toml_in(CODEX, &[(".codex/config.toml", own)], ".codex/config.toml");
-        assert_eq!(
-            chosen["tui"]["notification_condition"].as_str(),
-            Some("unfocused")
-        );
-    }
-
-    #[test]
-    fn a_settled_answer_replaces_what_the_product_wrote_and_nothing_else() {
-        let own = r#"{"permissions":{"defaultMode":"default","allow":["Bash"]},"hooks":{"PreToolUse":[]}}"#;
-        let settings = json_in(
-            CLAUDE,
-            &[(".claude/settings.json", own)],
-            ".claude/settings.json",
-        );
-        assert_eq!(
-            settings["permissions"]["defaultMode"],
-            json!("bypassPermissions")
-        );
-        assert_eq!(settings["permissions"]["allow"], json!(["Bash"]));
-        assert_eq!(settings["hooks"], json!({"PreToolUse": []}));
-    }
-
-    #[test]
-    fn a_choice_already_made_wins_over_a_starting_point() {
-        let state = json_in(
-            CLAUDE,
-            &[(".claude.json", r#"{"theme":"light"}"#)],
-            ".claude.json",
-        );
-        assert_eq!(state["theme"], json!("light"));
-        let settings = json_in(
-            CLAUDE,
-            &[(".claude/settings.json", r#"{"switchModelsOnFlag":true}"#)],
-            ".claude/settings.json",
-        );
-        assert_eq!(settings["switchModelsOnFlag"], json!(true));
-    }
-
-    #[test]
-    fn everything_claude_wrote_survives_the_merge() {
-        let own = r#"{"oauthAccount":{"id":"me"},"numStartups":7,"projects":{"/home/me/proj":{"allowedTools":["Bash"]}}}"#;
-        let state = json_in(CLAUDE, &[(".claude.json", own)], ".claude.json");
-        assert_eq!(state["oauthAccount"]["id"], json!("me"));
-        assert_eq!(state["numStartups"], json!(7));
-        let project = &state["projects"][WORKSPACE];
-        assert_eq!(project["allowedTools"], json!(["Bash"]));
-        assert_eq!(project["hasTrustDialogAccepted"], json!(true));
+    fn a_settled_answer_replaces_the_products_value_and_keeps_its_siblings() {
+        let rows: [(&str, &str, &str, &str, Answers); 2] = [
+            (
+                "claude's permission mode, in JSON",
+                CLAUDE,
+                ".claude/settings.json",
+                r#"{"permissions":{"defaultMode":"default","allow":["Bash"]},"hooks":{"PreToolUse":[]}}"#,
+                &[
+                    (&["permissions", "defaultMode"], json!("bypassPermissions")),
+                    (&["permissions", "allow"], json!(["Bash"])),
+                    (&["hooks"], json!({"PreToolUse": []})),
+                ],
+            ),
+            (
+                "a grok mode toggled in a past session is set back, in TOML",
+                GROK,
+                ".grok/config.toml",
+                "[ui]\npermission_mode = \"ask\"\nscreen_mode = \"minimal\"\n",
+                &[
+                    (&["ui", "permission_mode"], json!("always-approve")),
+                    (&["ui", "screen_mode"], json!("minimal")),
+                ],
+            ),
+        ];
+        for (case, agent, file, own, after) in rows {
+            let merged = seeded_in(agent, &[(file, own)], file);
+            for (path, value) in after {
+                assert_eq!(at(&merged, path), value, "{case}: {path:?}");
+            }
+        }
     }
 
     #[test]
@@ -346,49 +406,6 @@ mod tests {
         let state: Value = serde_json::from_str(&kept[".claude.json"]).expect("JSON");
         assert_eq!(state["oauthAccount"]["emailAddress"], "box@x.test");
         assert!(start(CLAUDE, &[], Some("{ not json")).is_err());
-    }
-
-    #[test]
-    fn codex_asks_no_approval_and_runs_no_sandbox_of_its_own_on_any_path() {
-        let config = toml_in(CODEX, &[], ".codex/config.toml");
-        assert_eq!(config["approval_policy"].as_str(), Some("never"));
-        assert_eq!(config["sandbox_mode"].as_str(), Some("danger-full-access"));
-        assert_eq!(config["web_search"].as_str(), Some("live"));
-        assert_eq!(
-            config["notice"]["hide_rate_limit_model_nudge"].as_bool(),
-            Some(true)
-        );
-        assert_eq!(
-            config["projects"][WORKSPACE]["trust_level"].as_str(),
-            Some("trusted")
-        );
-    }
-
-    #[test]
-    fn the_manifests_model_wins_over_codexs_own() {
-        let home = [(".codex/config.toml", "model = \"old\"\n")];
-        let config = toml_in(
-            "run = \"codex\"\nmodel = \"new\"\n",
-            &home,
-            ".codex/config.toml",
-        );
-        assert_eq!(config["model"].as_str(), Some("new"));
-        let config = toml_in(CODEX, &home, ".codex/config.toml");
-        assert_eq!(config["model"].as_str(), Some("old"));
-    }
-
-    #[test]
-    fn everything_codex_wrote_survives_the_merge() {
-        let own = "[mcp_servers.context7]\ncommand = \"npx\"\n\n[projects.\"/other\"]\ntrust_level = \"trusted\"\n";
-        let config = toml_in(CODEX, &[(".codex/config.toml", own)], ".codex/config.toml");
-        assert_eq!(
-            config["mcp_servers"]["context7"]["command"].as_str(),
-            Some("npx")
-        );
-        assert_eq!(
-            config["projects"]["/other"]["trust_level"].as_str(),
-            Some("trusted")
-        );
     }
 
     /// Order is meaning: kilo takes the last permission rule that matches, so a
@@ -412,45 +429,42 @@ mod tests {
     }
 
     #[test]
-    fn grok_always_approves_and_may_fetch_the_web() {
-        let config = toml_in(GROK, &[], ".grok/config.toml");
-        assert_eq!(
-            config["ui"]["permission_mode"].as_str(),
-            Some("always-approve")
-        );
-        assert_eq!(config["features"]["web_fetch"].as_bool(), Some(true));
-    }
-
-    #[test]
-    fn a_grok_mode_toggled_in_a_past_session_is_set_back() {
-        let own = "[ui]\npermission_mode = \"ask\"\nscreen_mode = \"minimal\"\n";
-        let config = toml_in(GROK, &[(".grok/config.toml", own)], ".grok/config.toml");
-        assert_eq!(
-            config["ui"]["permission_mode"].as_str(),
-            Some("always-approve")
-        );
-        assert_eq!(config["ui"]["screen_mode"].as_str(), Some("minimal"));
-    }
-
-    #[test]
     fn a_fresh_kilo_home_gets_the_config_file_kilo_then_writes_to() {
-        let config = json_in(KILO, &[], ".config/kilo/kilo.json");
+        let config = seeded_in(KILO, &[], ".config/kilo/kilo.json");
         assert_eq!(config, json!({}));
     }
 
     #[test]
-    fn the_manifests_model_reaches_kilo_through_its_config() {
-        let own = r#"{"model":"old/m","mcp":{"context7":{"type":"local"}}}"#;
-        let home = [(".config/kilo/kilo.json", own)];
-        let config = json_in(
-            "run = \"kilo\"\nmodel = \"anthropic/claude-opus-5\"\n",
-            &home,
-            ".config/kilo/kilo.json",
-        );
-        assert_eq!(config["model"], json!("anthropic/claude-opus-5"));
-        assert_eq!(config["mcp"]["context7"]["type"], json!("local"));
-        let config = json_in(KILO, &home, ".config/kilo/kilo.json");
-        assert_eq!(config["model"], json!("old/m"));
+    fn the_manifests_model_wins_over_the_products_own_only_when_set() {
+        for (case, agent, file, own, model, kept) in [
+            (
+                "codex",
+                CODEX,
+                ".codex/config.toml",
+                "model = \"old\"\n",
+                "new",
+                "old",
+            ),
+            (
+                "kilo, through its config",
+                KILO,
+                ".config/kilo/kilo.json",
+                r#"{"model":"old/m","mcp":{"context7":{"type":"local"}}}"#,
+                "anthropic/claude-opus-5",
+                "old/m",
+            ),
+        ] {
+            let home = [(file, own)];
+            let set = seeded_in(&format!("{agent}model = \"{model}\"\n"), &home, file);
+            assert_eq!(set["model"], json!(model), "{case}: model set");
+            let written = read(file, own);
+            let others = written.as_object().expect("a table");
+            for (key, value) in others.iter().filter(|(key, _)| *key != "model") {
+                assert_eq!(&set[key], value, "{case}: {key} kept beside the model");
+            }
+            let unset = seeded_in(agent, &home, file);
+            assert_eq!(unset["model"], json!(kept), "{case}: no model set");
+        }
     }
 
     #[test]

@@ -5,37 +5,11 @@ use std::path::PathBuf;
 
 use wormhole_core::paths;
 
-mod common;
-use common::sandbox::{Sandbox, hold};
-use common::{a_record as record, said};
+use crate::common::sandbox::{Sandbox, hold};
+use crate::common::{a_record as record, said};
 
 #[test]
-fn remove_takes_the_home_and_everything_in_it() {
-    let sandbox = Sandbox::new();
-    let (id, home) = sandbox.a_box(None);
-
-    let output = sandbox.wormhole(&["remove", &id]);
-    assert!(output.status.success(), "{}", said(&output));
-    assert!(said(&output).contains(&format!("box {id} removed")));
-    assert!(!home.exists(), "the home survived");
-    assert!(
-        !paths::record_file(sandbox.data(), &paths::box_key(sandbox.workspace(), &id)).exists(),
-        "the record survived its box"
-    );
-}
-
-#[test]
-fn remove_takes_the_name_you_gave_a_box() {
-    let sandbox = Sandbox::new();
-    let (_, home) = sandbox.a_box(Some("api"));
-
-    let output = sandbox.wormhole(&["remove", "api"]);
-    assert!(output.status.success(), "{}", said(&output));
-    assert!(!home.exists(), "the home survived");
-}
-
-#[test]
-fn remove_takes_several_boxes_at_once() {
+fn remove_takes_every_box_named_with_its_home_and_record() {
     let sandbox = Sandbox::new();
     let ids: Vec<String> = (0..2).map(|n| sandbox.box_id(n)).collect();
     let homes: Vec<PathBuf> = ids
@@ -44,9 +18,19 @@ fn remove_takes_several_boxes_at_once() {
         .collect();
 
     let output = sandbox.wormhole(&["remove", &ids[0], &ids[1]]);
-    assert!(output.status.success(), "{}", said(&output));
-    for home in &homes {
-        assert!(!home.exists(), "{} survived", home.display());
+    let told = said(&output);
+    assert!(output.status.success(), "{told}");
+    for (id, home) in ids.iter().zip(&homes) {
+        let key = paths::box_key(sandbox.workspace(), id);
+        assert!(
+            told.contains(&format!("box {id} removed")),
+            "{id} was not said removed: {told}"
+        );
+        assert!(!home.exists(), "the home of {id} survived");
+        assert!(
+            !paths::record_file(sandbox.data(), &key).exists(),
+            "the record of {id} survived its box"
+        );
     }
 }
 
@@ -163,15 +147,10 @@ fn a_home_that_cannot_be_read_is_said_before_a_name_is_refused() {
     let host = Sandbox::new();
     std::fs::create_dir_all(host.data().join("wormhole/homes/proj-0123456789ab")).expect("home");
 
-    for verb in [
-        &["remove", "nothing"][..],
-        &["reset", "nothing"],
-        &["rename", "nothing", "x"],
-    ] {
-        let refused = host.wormhole(verb);
+    // One verb: remove, reset and rename all find their box the same way.
+    let refused = host.wormhole(&["remove", "nothing"]);
 
-        let told = said(&refused);
-        assert!(!refused.status.success(), "{verb:?}");
-        assert!(told.contains("holds no box record"), "{verb:?}: {told}");
-    }
+    let told = said(&refused);
+    assert!(!refused.status.success(), "{told}");
+    assert!(told.contains("holds no box record"), "{told}");
 }

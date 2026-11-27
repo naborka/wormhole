@@ -233,7 +233,7 @@ add_skills mattpocock/skills c55ee46073ed923f86ce59a5eb3b6d895095d1b7 \
 
 # rtk ships no hook for kilo. This plugin drives the one it ships for
 # OpenCode, which kilo forked, and the test in the repository's
-# crates/wormhole/tests/alphaca_hook.rs runs it as written here.
+# crates/wormhole/tests/it/alphaca_hook.rs runs it as written here.
 kilo_rtk_plugin() {
     cat <<'PLUGIN'
 // rtk for kilo, through rtk's OpenCode hook. Kilo judges a command after
