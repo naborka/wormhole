@@ -246,15 +246,26 @@ fn hook_functions(names: &[&str]) -> String {
 fn a_claude_the_image_can_no_longer_run_is_installed_again() {
     let home = TempDir::new().expect("temp dir");
     let bin = home.path().join(".local/bin");
+    let versions = home.path().join(".local/share/claude/versions");
     let stubs = home.path().join("stubs");
     fs::create_dir_all(&bin).expect("bin");
+    fs::create_dir_all(&versions).expect("versions");
     fs::create_dir_all(&stubs).expect("stubs");
-    fs::write(bin.join("claude"), "#!/bin/sh\nexit 127\n").expect("old claude");
-    make_executable(&bin.join("claude"));
-    // `curl` serves the installer, which lays down a claude that runs.
-    let installer = "mkdir -p \"$HOME/.local/bin\"\n\
-                     printf '#!/bin/sh\\necho 9.9.9 \\(Claude Code\\)\\n' > \"$HOME/.local/bin/claude\"\n\
-                     chmod +x \"$HOME/.local/bin/claude\"\n";
+    // Laid out as Claude's own installer lays it out, at the version it
+    // would install again: the old image's build, which cannot run here.
+    fs::write(versions.join("9.9.9"), "#!/bin/sh\nexit 127\n").expect("old claude");
+    make_executable(&versions.join("9.9.9"));
+    std::os::unix::fs::symlink(versions.join("9.9.9"), bin.join("claude")).expect("link");
+    // `curl` serves the installer. Like the real one, it keeps a version it
+    // already has and only links it.
+    let installer = "v=\"$HOME/.local/share/claude/versions/9.9.9\"\n\
+                     if [ ! -e \"$v\" ]; then\n\
+                     \x20 mkdir -p \"$(dirname \"$v\")\"\n\
+                     \x20 printf '#!/bin/sh\\necho 9.9.9 \\(Claude Code\\)\\n' > \"$v\"\n\
+                     \x20 chmod +x \"$v\"\n\
+                     fi\n\
+                     mkdir -p \"$HOME/.local/bin\"\n\
+                     ln -sfn \"$v\" \"$HOME/.local/bin/claude\"\n";
     fs::write(stubs.join("installer"), installer).expect("installer");
     fs::write(
         stubs.join("curl"),

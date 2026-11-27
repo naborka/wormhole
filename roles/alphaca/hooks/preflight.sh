@@ -39,7 +39,8 @@ fetch_release() {
 }
 
 # A claude that does not run is no claude: a musl build an Alpine image
-# left in the home cannot even update itself on Arch.
+# left in the home cannot even update itself on Arch. It goes before the
+# install, which keeps a version it already has and only links it.
 install_claude() {
     version() { claude --version 2>/dev/null; }
     if version >/dev/null; then
@@ -48,7 +49,10 @@ install_claude() {
         else
             echo "[preflight] WARN: claude update failed; keeping $(version)" >&2
         fi
-    elif web -fsSL https://claude.ai/install.sh | bash && version >/dev/null; then
+        return
+    fi
+    rm -rf "$HOME/.local/share/claude/versions" "$HOME/.local/bin/claude"
+    if web -fsSL https://claude.ai/install.sh | bash && version >/dev/null; then
         echo "[preflight] installed claude $(version)"
     else
         echo "[preflight] ERROR: claude install failed; nothing to run" >&2
