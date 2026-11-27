@@ -706,7 +706,8 @@ pub enum Action {
     Read(String),
     /// Go to this tab.
     Goto(Tab),
-    /// Run this command line and put what it printed on a screen.
+    /// Leave the panel and run this command of the tool's own on the
+    /// terminal, as the palette shows it.
     Run(Vec<String>),
     /// Every command this tool has, as a list to pick from.
     Commands(Vec<Entry>),

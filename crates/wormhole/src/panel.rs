@@ -35,6 +35,8 @@ pub enum Pick {
     Workspaces(String),
     /// Start another box in the current workspace.
     New,
+    /// Run this command of the tool's own, then come back.
+    Run(Vec<String>),
     Quit,
 }
 
@@ -52,9 +54,6 @@ pub trait Host {
     fn recipe(&mut self, name: &str) -> Result<String, String>;
     /// Installs a role by the reference typed, or says why not.
     fn install(&mut self, reference: &str) -> Result<(), String>;
-    /// Runs one of this tool's own commands and hands back what it
-    /// printed, so the palette runs the line it showed.
-    fn run(&mut self, argv: &[String]) -> Result<String, String>;
 }
 
 pub fn run(panel: &mut Panel, host: &mut dyn Host) -> Result<Pick, String> {
@@ -123,6 +122,7 @@ fn perform(
         Action::Attach(id) => return Ok(Some(Pick::Attach(id))),
         Action::Workspaces(id) => return Ok(Some(Pick::Workspaces(id))),
         Action::New => return Ok(Some(Pick::New)),
+        Action::Run(argv) => return Ok(Some(Pick::Run(argv))),
         Action::Quit => return Ok(Some(Pick::Quit)),
         Action::Ask(what) => {
             let next = panel.put(what);
@@ -143,7 +143,6 @@ fn perform(
         Action::Gather(tab) => gather(panel, host, tab),
         Action::Read(text) => read(raw, text)?,
         Action::Show(name) => read(raw, host.recipe(&name).unwrap_or_else(|why| why))?,
-        Action::Run(argv) => read(raw, host.run(&argv).unwrap_or_else(|why| why))?,
         Action::Install => {
             let mut asking = Ask::role();
             while let Some(reference) = drive(raw, &mut asking)? {

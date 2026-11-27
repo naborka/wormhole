@@ -74,6 +74,12 @@ Newest first, in plain words. Details are in the git history.
 
 ### Fixes
 
+- **`build` and `init` from the panel's command list ask where you can
+  see.** They ran with their output caught, so a recipe's approval
+  question was drawn where nobody saw it, and the next key answered it.
+  Now they run on the terminal and wait for a key when done. A question
+  is asked only when both what you type and what is shown are a
+  terminal.
 - A download the network broke is tried again, up to three times; a
   file that is not there fails at once.
 - The `alphaca` hook replaces a CLI that no longer runs, such as a musl

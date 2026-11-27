@@ -30,6 +30,24 @@ fn a_recipe_nobody_approved_is_refused_where_nobody_can_be_asked() {
     assert!(!sandbox.data().join("wormhole/homes").exists());
 }
 
+/// Typing on a terminal is not enough: the question would be drawn where
+/// nobody reads it, and a key meant for something else would answer it.
+#[test]
+fn a_recipe_is_refused_when_its_question_would_go_unseen() {
+    let sandbox = Sandbox::new();
+    write_manifest(sandbox.workspace(), &sandbox.rootfs(), "");
+    let pty = nix::pty::openpty(None, None).expect("a pty");
+
+    let refused = sandbox
+        .command_unapproved(&["build"])
+        .stdin(std::fs::File::from(pty.slave))
+        .output()
+        .expect("spawns");
+
+    assert!(!refused.status.success());
+    assert!(said(&refused).contains(NOT_APPROVED), "{}", said(&refused));
+}
+
 #[test]
 fn a_recipe_that_changed_is_refused_until_it_is_approved_again() {
     let sandbox = Sandbox::new();

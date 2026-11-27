@@ -624,10 +624,11 @@ fn canonical(dir: &Path) -> PathBuf {
     std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_owned())
 }
 
-/// Whether a question would reach a person. Without a terminal, whatever
-/// would have asked must refuse instead.
+/// Whether a question would reach a person: drawn on a terminal and
+/// answered from one. Otherwise whatever would have asked refuses.
 pub(crate) fn someone_is_present() -> bool {
-    std::io::IsTerminal::is_terminal(&std::io::stdin())
+    use std::io::IsTerminal as _;
+    std::io::stdin().is_terminal() && std::io::stdout().is_terminal()
 }
 
 /// Only reports: never fetches, never asks. A prompt here would hang a

@@ -48,7 +48,17 @@ pub fn on_a_terminal_of(
     wait_for: &str,
     answer: &[u8],
 ) -> String {
-    let driven = drive(command, size, wait_for, None, answer);
+    in_steps(command, size, &[(wait_for, answer)])
+}
+
+/// The same, answering each step once its words are drawn after the
+/// answer before it: keys sent early would go to whoever reads first.
+pub fn on_a_terminal_in_steps(command: Command, steps: &[(&str, &[u8])]) -> String {
+    in_steps(command, TERMINAL_SIZE, steps)
+}
+
+fn in_steps(command: Command, size: (u16, u16), steps: &[(&str, &[u8])]) -> String {
+    let driven = drive(command, size, steps, None);
     let seen = driven.before + &driven.after;
     assert!(driven.status.success(), "exited {}:\n{seen}", driven.status);
     seen
@@ -192,7 +202,7 @@ pub struct Resized {
 /// `SIGWINCH` on the terminal's foreground group when the size is set,
 /// which is where a redraw has to come from.
 pub fn resized(command: Command, wait_for: &str, to: (u16, u16), answer: &[u8]) -> Resized {
-    let driven = drive(command, TERMINAL_SIZE, wait_for, Some(to), answer);
+    let driven = drive(command, TERMINAL_SIZE, &[(wait_for, answer)], Some(to));
     assert!(
         driven.status.success(),
         "exited {}:\n{}{}",
@@ -213,7 +223,7 @@ pub fn drive_terminal(
     wait_for: &str,
     answer: &[u8],
 ) -> (String, std::process::ExitStatus) {
-    let driven = drive(command, TERMINAL_SIZE, wait_for, None, answer);
+    let driven = drive(command, TERMINAL_SIZE, &[(wait_for, answer)], None);
     (driven.before + &driven.after, driven.status)
 }
 
@@ -224,12 +234,12 @@ struct Driven {
     redrawn_in: Option<Duration>,
 }
 
+/// `before` is what was drawn up to the first answer, `after` the rest.
 fn drive(
     mut command: Command,
     size: (u16, u16),
-    wait_for: &str,
+    steps: &[(&str, &[u8])],
     resize: Option<(u16, u16)>,
-    answer: &[u8],
 ) -> Driven {
     use std::os::unix::process::CommandExt as _;
 
@@ -272,7 +282,8 @@ fn drive(
     let mut before = String::new();
     let mut after = String::new();
     let mut buffer = [0u8; 4096];
-    let mut answered = false;
+    let mut answered = 0;
+    let mut since = String::new();
     let mut resized_at: Option<Instant> = None;
     let mut redrawn_in = None;
     loop {
@@ -283,27 +294,29 @@ fn drive(
             Err(e) if e.raw_os_error() == Some(nix::errno::Errno::EIO as i32) => break,
             Err(e) => panic!("cannot read the pty: {e}"),
         };
-        if answered || resized_at.is_some() {
+        if answered > 0 || resized_at.is_some() {
             after.push_str(&read);
         } else {
             before.push_str(&read);
         }
-        if answered {
+        since.push_str(&read);
+        let Some(&(wait_for, answer)) = steps.get(answered) else {
             continue;
-        }
+        };
         // Resized, and this is the redraw it caused. Answering before it
         // would race it: the screen could read the key and leave before
         // it ever looked at the new size.
-        if let Some(at) = resized_at {
+        if let Some(at) = resized_at.filter(|_| answered == 0) {
             redrawn_in = Some(at.elapsed());
             master.write_all(answer).expect("answer the screen");
-            answered = true;
+            answered += 1;
+            since.clear();
             continue;
         }
-        if !shown(&before).contains(wait_for) {
+        if !shown(&since).contains(wait_for) {
             continue;
         }
-        if let Some(to) = resize {
+        if let Some(to) = resize.filter(|_| answered == 0) {
             #[expect(
                 unsafe_code,
                 reason = "an ioctl on a pty this test owns, with a size it owns"
@@ -317,13 +330,15 @@ fn drive(
             continue;
         }
         master.write_all(answer).expect("answer the screen");
-        answered = true;
+        answered += 1;
+        since.clear();
     }
     let status = child.lock().expect("the child").wait().expect("it exits");
     let _ = done.send(());
     assert!(
-        answered,
-        "never drew {wait_for:?} or never redrew:\n{before}{after}"
+        answered == steps.len(),
+        "never drew {:?} or never redrew:\n{before}{after}",
+        steps.get(answered).map(|step| step.0)
     );
     Driven {
         before,

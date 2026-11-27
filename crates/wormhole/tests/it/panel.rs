@@ -378,6 +378,31 @@ fn preview_on(data: &Path, workspace: &Path, size: (u16, u16), keys: &str) -> Ve
         .clone()
 }
 
+/// A command from the palette runs on the terminal, as typed: a question
+/// it asks is seen and answered there, and the panel waits until its
+/// words are read.
+#[test]
+fn a_build_from_the_palette_asks_on_the_terminal() {
+    let temp = tempfile::tempdir().expect("temp dir");
+    let data = temp.path();
+    let workspace = a_workspace_building(data, &["true"]);
+
+    let mut command = crate::common::binary();
+    command.env("XDG_DATA_HOME", data).current_dir(&workspace);
+    let seen = shown(&crate::common::on_a_terminal_in_steps(
+        command,
+        &[
+            // Open, filter to the one entry, end the typing, choose it.
+            ("quit", b":/build this recipe\r\r"),
+            ("built from: file:///nothing/base.tar.gz", b"q"),
+            ("any key for the panel", b" "),
+            ("quit", b"q"),
+        ],
+    ));
+
+    assert!(seen.contains("not approved"), "{seen:?}");
+}
+
 #[test]
 fn the_last_line_of_a_preview_is_reachable_on_a_narrow_terminal() {
     let temp = tempfile::tempdir().expect("temp dir");

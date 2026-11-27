@@ -164,9 +164,17 @@ fn tui() -> ! {
         let data_home = machine.data_home.clone();
         match picked {
             panel::Pick::Quit => std::process::exit(0),
-            panel::Pick::Attach(id) => session(&["attach".to_owned(), id], None),
+            panel::Pick::Attach(id) => {
+                session(&["attach".to_owned(), id], None);
+            }
             panel::Pick::Workspaces(id) => start_somewhere(&data_home, &id),
             panel::Pick::New => new_box_from_panel(&data_home),
+            // What it printed is the point of running it: read first.
+            panel::Pick::Run(argv) => {
+                if session(&argv, None) {
+                    panel::pause(&format!("wormhole {} done", argv.join(" ")));
+                }
+            }
         }
     }
 }
@@ -174,13 +182,17 @@ fn tui() -> ! {
 /// Runs one of this tool's own commands on the terminal the panel gave
 /// back, and returns when it ends, so the panel is drawn again: a
 /// launcher that exits is a list you cannot come back to. As itself, in
-/// a child, for the same reason the palette does. A session that failed
-/// waits for a key first, or the panel would cover what it said.
-fn session(argv: &[String], cwd: Option<&Path>) {
+/// a child: every command ends in `exit`, which the panel's loop cannot.
+/// A session that failed waits for a key first, or the panel would cover
+/// what it said. Whether it succeeded.
+fn session(argv: &[String], cwd: Option<&Path>) -> bool {
     let line = format!("wormhole {}", argv.join(" "));
     let me = match std::env::current_exe() {
         Ok(me) => me,
-        Err(e) => return panel::pause(&format!("cannot find this wormhole to run: {e}")),
+        Err(e) => {
+            panel::pause(&format!("cannot find this wormhole to run: {e}"));
+            return false;
+        }
     };
     let mut command = std::process::Command::new(me);
     command.args(argv);
@@ -194,10 +206,11 @@ fn session(argv: &[String], cwd: Option<&Path>) {
         child.wait()
     });
     match waited {
-        Ok(status) if status.success() => {}
+        Ok(status) if status.success() => return true,
         Ok(status) => panel::pause(&format!("{line}: {status}")),
         Err(e) => panel::pause(&format!("cannot run {line}: {e}")),
     }
+    false
 }
 
 /// Every kept box with the pid running it, most recently used first,
@@ -287,27 +300,6 @@ impl panel::Host for Machine {
 
     fn install(&mut self, reference: &str) -> Result<(), String> {
         roles::install(reference)
-    }
-
-    /// Runs one of this tool's own commands and hands back what it
-    /// printed.
-    ///
-    /// As itself, in a child: the palette shows the command line, so
-    /// running anything other than that line would make the line a lie,
-    /// and every one of these commands ends in `exit`, which a panel
-    /// cannot do in the middle of its own loop.
-    fn run(&mut self, argv: &[String]) -> Result<String, String> {
-        let me = std::env::current_exe()
-            .map_err(|e| format!("cannot find this wormhole to run: {e}"))?;
-        let done = std::process::Command::new(me)
-            .args(argv)
-            .output()
-            .map_err(|e| format!("cannot run wormhole {}: {e}", argv.join(" ")))?;
-        Ok(format!(
-            "{}{}",
-            String::from_utf8_lossy(&done.stdout),
-            String::from_utf8_lossy(&done.stderr)
-        ))
     }
 }
 
@@ -483,7 +475,8 @@ fn new_box_from_panel(data_home: &Path) {
             }
             let mut argv = vec!["box".to_owned()];
             argv.extend(args);
-            return session(&argv, None);
+            session(&argv, None);
+            return;
         }
     }
 }
