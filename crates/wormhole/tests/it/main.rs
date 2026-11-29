@@ -18,6 +18,7 @@ mod panel;
 mod product;
 mod ps;
 mod roles;
+mod secrets;
 mod start;
 mod stop;
 mod wiki;

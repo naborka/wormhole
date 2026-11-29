@@ -29,7 +29,11 @@ pub(crate) fn secret_cmd(args: &[String]) -> ! {
                 let mut piped = String::new();
                 std::io::Read::read_to_string(&mut std::io::stdin(), &mut piped)
                     .unwrap_or_else(|e| fail(&format!("cannot read the value: {e}")));
-                piped.trim_end_matches(['\r', '\n']).to_owned()
+                let value = piped.trim_end_matches(['\r', '\n']).to_owned();
+                if let Some(why) = wormhole_core::secrets::refusal(&value) {
+                    fail(&format!("{name}: {why}; give the value itself"));
+                }
+                value
             };
             if value.is_empty() {
                 fail("an empty value would keep nothing; give one");
@@ -129,28 +133,45 @@ pub(crate) fn ask_secrets(
 
 /// Read masked from `/dev/tty`, not stdin, so it works under a pipe.
 /// `None`: no terminal, nobody can answer. An empty answer means "not
-/// now" and is the caller's to interpret.
+/// now" and is the caller's to interpret. One that cannot be kept is
+/// asked again.
 fn prompt_secret(name: &str) -> Option<String> {
-    use std::io::{BufRead, BufReader, Write};
+    use std::io::Write;
     let mut tty = std::fs::OpenOptions::new()
         .read(true)
         .write(true)
         .open("/dev/tty")
         .ok()?;
+    loop {
+        let value = read_masked(&mut tty, name)?;
+        match wormhole_core::secrets::refusal(&value) {
+            None => return Some(value),
+            Some(why) => {
+                let _ = writeln!(tty, "{why}; type the value itself, or nothing to skip");
+            }
+        }
+    }
+}
+
+fn read_masked(tty: &mut std::fs::File, name: &str) -> Option<String> {
+    use std::io::{BufRead, BufReader, Write};
     let _ = write!(
         tty,
         "{name} (asked once, kept for every box; empty skips): "
     );
     let _ = tty.flush();
-    let quiet = nix::sys::termios::tcgetattr(&tty).ok().inspect(|original| {
-        let mut masked = original.clone();
-        masked.local_flags &= !nix::sys::termios::LocalFlags::ECHO;
-        let _ = nix::sys::termios::tcsetattr(&tty, nix::sys::termios::SetArg::TCSANOW, &masked);
-    });
+    let quiet = nix::sys::termios::tcgetattr(&*tty)
+        .ok()
+        .inspect(|original| {
+            let mut masked = original.clone();
+            masked.local_flags &= !nix::sys::termios::LocalFlags::ECHO;
+            let _ =
+                nix::sys::termios::tcsetattr(&*tty, nix::sys::termios::SetArg::TCSANOW, &masked);
+        });
     let mut value = String::new();
-    let read = BufReader::new(&tty).read_line(&mut value);
+    let read = BufReader::new(&*tty).read_line(&mut value);
     if let Some(original) = quiet {
-        let _ = nix::sys::termios::tcsetattr(&tty, nix::sys::termios::SetArg::TCSANOW, &original);
+        let _ = nix::sys::termios::tcsetattr(&*tty, nix::sys::termios::SetArg::TCSANOW, &original);
     }
     let _ = writeln!(tty);
     read.ok()?;
