@@ -45,7 +45,7 @@ const BOXES: &[Line] = &[
     Line {
         name: "box",
         args: "--run CLI",
-        blurb: "claude, codex, grok or kilo; omit to pick",
+        blurb: "claude, codex, grok, kilo or gemini; omit to pick",
     },
     Line {
         name: "box",
@@ -243,7 +243,8 @@ MANIFEST
   into = "/tmp/tool.tgz"            # connection for it
 
   [agent]
-  run = "claude"                    # or ["claude", "codex", "grok", "kilo"]
+  run = "claude"                    # one CLI, or a list to pick from:
+  # run = ["claude", "codex", "grok", "kilo", "gemini"]
   model = "claude-opus-5"           # the way this agent reads a model
   instructions = "ROLE.md"          # added to the built-in instructions
   preflight = "hooks/setup.sh"      # runs in the box before the agent
@@ -283,21 +284,20 @@ MAKE A ROLE
 
 const HOOK: &str = r#"
 THE HOOK
-  hooks/setup.sh runs in the box before the agent, with WORMHOLE_RUN set
-  to the product this box is. Set up that one. Install into $HOME:
-  the box's cwd is your workspace, and a tool told nothing writes there.
+  hooks/setup.sh runs in the box before the agent; WORMHOLE_RUN names its
+  product. Set that one up in $HOME, never the cwd: that is your workspace.
 
-  case "$WORMHOLE_RUN" in         # every tool has its own name for a CLI
-    claude) skills_agent=claude-code ;;   # the `skills` installer's name
-    codex | grok | kilo) skills_agent=$WORMHOLE_RUN ;;
+  case "$WORMHOLE_RUN" in       # names differ; MCP at user scope, every folder
+    claude) skills=claude-code; claude mcp add -s user name -- npx -y an-mcp ;;
+    gemini) skills=gemini-cli; gemini mcp add -s user name npx -y an-mcp ;;
+    codex | grok | kilo) skills=$WORMHOLE_RUN
+      "$WORMHOLE_RUN" mcp add name -- npx -y an-mcp ;;
   esac
-  npx -y skills add owner/repo --skill '*' -a "$skills_agent" -g --yes
-  "$WORMHOLE_RUN" mcp add context7 -- npx -y @upstash/context7-mcp
+  npx -y skills add owner/repo --skill '*' -a "$skills" -g --yes
   [ "$WORMHOLE_RUN" = claude ] && claude plugin install name@marketplace
 
-  Warn and go on when an extra fails. exit 1 only when the CLI itself is
-  missing: a failing hook stops the box. No secrets here; use [env] ask.
-  Skills, MCP and plugins stay in $HOME: install them once, behind a stamp.
+  An extra that fails warns; exit 1 only for a missing CLI: it stops the box.
+  No secrets here, use [env] ask. Extras live in $HOME: once, behind a stamp.
 "#;
 
 const UPDATE: &str = r#"

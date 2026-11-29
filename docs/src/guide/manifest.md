@@ -124,7 +124,7 @@ itself, still uses TLS in the build box. That is what
 
 ```toml
 [agent]
-run = "claude"              # or ["claude", "codex", "grok", "kilo"]
+run = "claude"              # or ["claude", "codex", "grok", "kilo", "gemini"]
 instructions = "ROLE.md"
 preflight = "hooks/preflight.sh"
 rules = "rules"
@@ -133,8 +133,8 @@ resume = "anywhere"
 
 | Key | Meaning |
 |---|---|
-| `run` | `claude`, `codex`, `grok`, `kilo`, or a list of them. With a list, a terminal asks which, or `--run` picks. Each one is its own box |
-| `model` | Handed over the way the product reads it: `ANTHROPIC_MODEL` for claude, `GROK_DEFAULT_MODEL` for grok, the `model` key in `.codex/config.toml` for codex, and in `.config/kilo/kilo.json` as `provider/model` for kilo. Only with a single `run` |
+| `run` | `claude`, `codex`, `grok`, `kilo`, `gemini`, or a list of them. With a list, a terminal asks which, or `--run` picks. Each one is its own box |
+| `model` | Handed over the way the product reads it: `ANTHROPIC_MODEL` for claude, `GROK_DEFAULT_MODEL` for grok, `GEMINI_MODEL` for gemini, the `model` key in `.codex/config.toml` for codex, and in `.config/kilo/kilo.json` as `provider/model` for kilo. Only with a single `run` |
 | `instructions` | A file beside the manifest, added after the built-in instructions, so it wins where they disagree |
 | `preflight` | A script beside the manifest, run in the box before the agent, with `WORMHOLE_RUN` set to the product. A failing hook stops the box. See [the hook](roles.md#the-hook-skills-mcp-plugins) |
 | `rules` | A folder beside the manifest. Its files land in `~/rules/`, fresh on every start, and are read only when the instructions point at them. See [rules](roles.md#rules-the-agent-reads-on-demand) |
@@ -152,13 +152,18 @@ to write.
 | `codex` | `.codex/config.toml`: workspace trust, `approval_policy = "never"`, `sandbox_mode = "danger-full-access"`, `web_search = "live"`, no model nudge near the rate limit, `tui.notification_condition = "always"` | |
 | `grok` | `.grok/config.toml`: `ui.permission_mode = "always-approve"`, `features.web_fetch = true` | `GROK_FOLDER_TRUST=0` |
 | `kilo` | `.config/kilo/kilo.json`, made before kilo first runs; only the manifest's `model` goes in | `KILO_PERMISSION={"*":{"*":"allow"}}` |
+| `gemini` | `.gemini/settings.json`: `general.enableNotifications = true`, `general.notificationMethod = "bell"` | `GEMINI_CLI_TRUST_WORKSPACE=true` |
 
 These are merged into the agent's own files, never over the rest, and in
 the agent's own order. They are written again on every start, so a mode
 switched in one session does not stick. `theme`, `switchModelsOnFlag`,
-`preferredNotifChannel` and `notification_condition` are written only
-when the file has no value yet. The last two make Claude and Codex ring
-the terminal bell when they need you.
+`preferredNotifChannel`, `notification_condition` and gemini's two are
+written only when the file has no value yet. Those make Claude, Codex
+and Gemini ring the terminal bell when they need you.
+
+Gemini takes "ask nothing" only from its `--yolo` flag: no setting or
+variable gives it. The box starts it with the flag, but a `gemini` you
+type in `wormhole attach` asks unless you add `--yolo`.
 
 With `CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK`, a message Anthropic's
 safeguards flag ends its turn instead of moving the box to an older

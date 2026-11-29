@@ -29,7 +29,7 @@ The process running in a box, assumed hostile.
 _Avoid_: bot, assistant
 
 **Product**:
-The vendor CLI a box runs: `claude`, `codex`, `grok` or `kilo`. Set by `[agent] run` or `--run`.
+The vendor CLI a box runs: `claude`, `codex`, `grok`, `kilo` or `gemini`. Set by `[agent] run` or `--run`.
 _Avoid_: agent (that is the process), client, runner, backend
 
 **Session**:

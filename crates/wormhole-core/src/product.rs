@@ -99,9 +99,9 @@ struct ConfigFile {
     answers: &'static [Answer],
     /// Where the manifest's `model` goes, for a product that reads no variable for one.
     model_key: Option<&'static str>,
-    /// Top-level fields of the host's copy that are the other half of a login.
+    /// Key paths into the host's copy, each the other half of a login.
     /// The credential file is the first half.
-    login_fields: &'static [&'static str],
+    login_fields: &'static [&'static [&'static str]],
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -110,7 +110,7 @@ pub struct ConfigWrite {
     pub file: &'static str,
     pub format: Format,
     pub entries: Vec<Entry>,
-    pub login_fields: &'static [&'static str],
+    pub login_fields: &'static [&'static [&'static str]],
 }
 
 /// `table` is the path of nested tables down to `key`.
@@ -127,6 +127,7 @@ pub struct Entry {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CredentialWrite {
     /// Writes the file it was given. Verified for codex through a bind mount; assumed for claude.
+    /// Gemini renames, then writes in place when that fails, as on a mount point: read off 0.71.1.
     InPlace,
     /// Replaces the file. Verified for grok: a shared login fails with `Resource busy (os error 16)`.
     Replace,
@@ -158,6 +159,7 @@ pub struct Product {
 const TRUE: Literal = Literal::Bool(true);
 const PROJECT: &[Key] = &[Key::Name("projects"), Key::Workspace];
 const EFFORT_NUDGE: &[Key] = &[Key::Name("hasSeenEffortMediumNudgeByModel")];
+const GENERAL: &[Key] = &[Key::Name("general")];
 
 /// Claude Code's state file: questions it asks once. Key names read off
 /// 2.1.270, and present in 2.1.246, the oldest a role pins.
@@ -187,7 +189,7 @@ const CLAUDE_STATE: ConfigFile = ConfigFile {
         settled(PROJECT, "hasClaudeMdExternalIncludesWarningShown", TRUE),
     ],
     model_key: None,
-    login_fields: &["oauthAccount"],
+    login_fields: &[&["oauthAccount"]],
 };
 
 /// Claude Code's user settings. The flag reaches only the process wormhole
@@ -274,7 +276,23 @@ const KILO_CONFIG: ConfigFile = ConfigFile {
     login_fields: &[],
 };
 
-static PRODUCTS: [Product; 4] = [
+/// Gemini's user settings. Nothing is settled: approvals have no key here,
+/// only the flag, and folder trust travels in `GEMINI_CLI_TRUST_WORKSPACE`.
+const GEMINI_SETTINGS: ConfigFile = ConfigFile {
+    file: ".gemini/settings.json",
+    format: Format::Json,
+    answers: &[
+        // Off by default. Its `auto` method sends OSC 777 to most terminals,
+        // which tmux drops; the bell is the one alert every terminal passes on.
+        initial(GENERAL, "enableNotifications", TRUE),
+        initial(GENERAL, "notificationMethod", Literal::Text("bell")),
+    ],
+    model_key: None,
+    // Without it a copied login still opens the sign-in dialog.
+    login_fields: &[&["security", "auth", "selectedType"]],
+};
+
+static PRODUCTS: [Product; 5] = [
     Product {
         name: "claude",
         command: &["claude", "--dangerously-skip-permissions"],
@@ -363,6 +381,26 @@ static PRODUCTS: [Product; 4] = [
         // typed in an attached shell and any client of its server. It is
         // the rule kilo's own `/auto-approve` saves.
         env: &[("KILO_PERMISSION", r#"{"*":{"*":"allow"}}"#)],
+        owned_files: &[],
+    },
+    Product {
+        name: "gemini",
+        // Only the flag turns approvals off; no setting or variable does,
+        // so a `gemini` typed in an attached shell asks. Gemini's own
+        // sandbox is off on Linux unless asked for.
+        command: &["gemini", "--yolo"],
+        // Read wherever gemini starts. Its import syntax resolves beside
+        // the file; a link needs no syntax.
+        instructions: ".gemini/GEMINI.md",
+        pointer: Pointer::Symlink,
+        model_env: Some("GEMINI_MODEL"),
+        credential_files: &[".gemini/oauth_creds.json"],
+        credential_write: CredentialWrite::InPlace,
+        config: &[GEMINI_SETTINGS],
+        // Folder trust is on by default, and in a folder it does not trust
+        // gemini drops `--yolo` to asking. This beats the setting and the
+        // trust file, for every directory and every gemini the box starts.
+        env: &[("GEMINI_CLI_TRUST_WORKSPACE", "true")],
         owned_files: &[],
     },
 ];
@@ -576,6 +614,22 @@ mod tests {
                     "{} names {path:?}",
                     product.name
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn every_login_field_names_a_key() {
+        for product in &PRODUCTS {
+            for config in product.config {
+                for path in config.login_fields {
+                    assert!(
+                        !path.is_empty() && path.iter().all(|key| !key.is_empty()),
+                        "{} {}: {path:?}",
+                        product.name,
+                        config.file
+                    );
+                }
             }
         }
     }

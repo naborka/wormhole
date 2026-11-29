@@ -298,3 +298,217 @@ fn a_claude_the_image_can_no_longer_run_is_installed_again() {
         "9.9.9 (Claude Code)\n"
     );
 }
+
+/// The hook's Claude subagents, written into `home`.
+fn claude_agents(home: &Path) {
+    let script = format!(
+        "set -eu\n{}claude_agents\n",
+        hook_functions(&["claude_agents", "agent", "coder_brief"])
+    );
+    let output = Command::new("sh")
+        .args(["-c", &script])
+        .env("HOME", home)
+        .output()
+        .expect("sh runs");
+    assert!(output.status.success(), "{}", stderr(&output));
+}
+
+/// Frontmatter keys and values, and the body after it.
+fn frontmatter(text: &str) -> (Vec<(String, String)>, String) {
+    let rest = text.strip_prefix("---\n").expect("starts with frontmatter");
+    let (head, body) = rest.split_once("\n---\n").expect("frontmatter ends");
+    let fields = head
+        .lines()
+        .map(|line| {
+            let (key, value) = line.split_once(": ").expect("key: value");
+            (key.to_owned(), value.to_owned())
+        })
+        .collect();
+    (fields, body.to_owned())
+}
+
+/// Claude Code skips an agent file it cannot parse, without a word. A
+/// plain YAML value may not hold `: ` or ` #`, so none does.
+#[test]
+fn every_claude_agent_parses_and_names_its_file() {
+    let home = TempDir::new().expect("temp dir");
+
+    claude_agents(home.path());
+
+    let dir = home.path().join(".claude/agents");
+    let mut seen = 0;
+    for entry in fs::read_dir(&dir).expect("agents written") {
+        let path = entry.expect("entry").path();
+        let (fields, body) = frontmatter(&fs::read_to_string(&path).expect("agent"));
+        let get = |key: &str| {
+            fields
+                .iter()
+                .find(|(k, _)| k == key)
+                .map(|(_, v)| v.as_str())
+                .unwrap_or_else(|| panic!("{}: no {key}", path.display()))
+        };
+        let stem = path.file_stem().expect("stem").to_string_lossy();
+        assert_eq!(get("name"), stem);
+        assert!(["haiku", "sonnet"].contains(&get("model")), "{stem}");
+        for (key, value) in &fields {
+            assert!(
+                !value.contains(": ") && !value.contains(" #"),
+                "{stem}: {key} is not a plain YAML value"
+            );
+        }
+        assert!(!body.trim().is_empty(), "{stem}: no prompt");
+        seen += 1;
+    }
+    assert!(seen > 1, "too few agents: {seen}");
+}
+
+/// The built-in Explore runs on the main model, Opus or Fable. Ours, by
+/// the same name, replaces it: Haiku, and it cannot edit.
+#[test]
+fn explore_runs_on_haiku_and_reads_only() {
+    let home = TempDir::new().expect("temp dir");
+    let explore = home.path().join(".claude/agents/Explore.md");
+    fs::create_dir_all(explore.parent().expect("dir")).expect("agents dir");
+    fs::write(&explore, "edited in the box\n").expect("edit");
+
+    claude_agents(home.path());
+
+    let (fields, _) = frontmatter(&fs::read_to_string(&explore).expect("explore"));
+    assert!(fields.contains(&("model".to_owned(), "haiku".to_owned())));
+    let denied = fields
+        .iter()
+        .find(|(k, _)| k == "disallowedTools")
+        .map(|(_, v)| v.as_str())
+        .expect("Explore denies tools");
+    for tool in ["Edit", "Write", "NotebookEdit"] {
+        assert!(denied.split(", ").any(|t| t == tool), "{tool}: {denied}");
+    }
+}
+
+/// Stand-ins on `PATH` that log each call's arguments, one line per call,
+/// to `calls`, and do nothing else.
+fn recorders(dir: &Path, names: &[&str]) {
+    for name in names {
+        let path = dir.join(name);
+        fs::write(
+            &path,
+            format!(
+                "#!/bin/sh\necho \"{name} $*\" >> \"{}\"\n",
+                dir.join("calls").display()
+            ),
+        )
+        .expect("recorder");
+        make_executable(&path);
+    }
+}
+
+/// `body` after the hook's functions, as product `run`, with only `bin` and
+/// the system on `PATH`. Returns the logged calls.
+fn run_hook(home: &Path, bin: &Path, run: &str, functions: &[&str], body: &str) -> String {
+    let script = format!("set -eu\nrun={run}\n{}{body}\n", hook_functions(functions));
+    let output = Command::new("sh")
+        .args(["-c", &script])
+        .env("HOME", home)
+        .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+        .env("CONTEXT7_API_KEY", "k")
+        .output()
+        .expect("sh runs");
+    assert!(output.status.success(), "{}", stderr(&output));
+    fs::read_to_string(bin.join("calls")).unwrap_or_default()
+}
+
+/// One box serves every folder, and claude and gemini both add a server for
+/// the folder they run in unless told otherwise. Gemini takes no `--`: it
+/// reads the command after it as missing.
+#[test]
+fn context7_is_added_for_every_folder() {
+    let home = TempDir::new().expect("temp dir");
+    let bin = home.path().join("bin");
+    fs::create_dir(&bin).expect("bin");
+    recorders(&bin, &["claude", "gemini"]);
+    let functions = ["warn", "add_context7"];
+
+    let claude = run_hook(home.path(), &bin, "claude", &functions, "add_context7");
+    fs::remove_file(bin.join("calls")).expect("reset");
+    let gemini = run_hook(home.path(), &bin, "gemini", &functions, "add_context7");
+
+    assert!(
+        claude.lines().any(|call| call
+            == "claude mcp add -s user context7 --env CONTEXT7_API_KEY=k -- npx -y @upstash/context7-mcp"),
+        "{claude}"
+    );
+    assert_eq!(
+        gemini,
+        "gemini mcp add -s user -e CONTEXT7_API_KEY=k context7 npx -y @upstash/context7-mcp\n"
+    );
+}
+
+/// Without `--hook-only`, rtk writes its own text over `~/.gemini/GEMINI.md`,
+/// which links to the box's instructions: the role's text would be gone.
+#[test]
+fn rtk_hooks_gemini_and_leaves_its_instructions_alone() {
+    let home = TempDir::new().expect("temp dir");
+    let bin = home.path().join("bin");
+    fs::create_dir(&bin).expect("bin");
+    recorders(&bin, &["rtk"]);
+
+    let calls = run_hook(home.path(), &bin, "gemini", &["rtk_init"], "rtk_init");
+
+    assert_eq!(calls, "rtk init -g --gemini --hook-only --auto-patch\n");
+}
+
+/// Gemini ships as an npm package. The hook takes the version GitHub calls
+/// latest and installs that exact one, beside the old tree until it runs.
+/// No package's install script runs: gemini needs none of them.
+#[test]
+fn gemini_is_the_npm_package_at_the_latest_release() {
+    let home = TempDir::new().expect("temp dir");
+    let bin = home.path().join("stubs");
+    fs::create_dir(&bin).expect("stubs");
+    fs::write(
+        bin.join("curl"),
+        "#!/bin/sh\nprintf 'location: https://github.com/google-gemini/gemini-cli/releases/tag/v9.9.9\\r\\n'\n",
+    )
+    .expect("fake curl");
+    make_executable(&bin.join("curl"));
+    // npm as `install -g --prefix DIR` lays a package out: DIR/bin/gemini.
+    let npm = format!(
+        "#!/bin/sh\necho \"npm $*\" >> \"{calls}\"\n\
+         while [ \"$1\" != --prefix ]; do shift; done\n\
+         mkdir -p \"$2/bin\"\n\
+         printf '#!/bin/sh\\necho 9.9.9\\n' > \"$2/bin/gemini\"\n\
+         chmod +x \"$2/bin/gemini\"\n",
+        calls = bin.join("calls").display()
+    );
+    fs::write(bin.join("npm"), npm).expect("fake npm");
+    make_executable(&bin.join("npm"));
+    let local = home.path().join(".local/bin");
+    let functions = [
+        "web",
+        "latest_tag",
+        "installed_version",
+        "install_tree",
+        "fetch_gemini",
+    ];
+    let body = format!(
+        "bin={}\nmkdir -p \"$bin\"\nPATH=\"$bin:$PATH\"\n\
+         install_tree gemini google-gemini/gemini-cli v bin/gemini fetch_gemini\n\
+         install_tree gemini google-gemini/gemini-cli v bin/gemini fetch_gemini",
+        local.display()
+    );
+
+    let calls = run_hook(home.path(), &bin, "gemini", &functions, &body);
+
+    let installs: Vec<&str> = calls.lines().collect();
+    assert_eq!(installs.len(), 1, "a second start reinstalls: {calls}");
+    assert!(
+        installs[0].ends_with(" @google/gemini-cli@9.9.9"),
+        "{calls}"
+    );
+    assert!(installs[0].contains(" --ignore-scripts "), "{calls}");
+    let now = Command::new(local.join("gemini"))
+        .arg("--version")
+        .output()
+        .expect("gemini runs");
+    assert_eq!(String::from_utf8_lossy(&now.stdout), "9.9.9\n");
+}

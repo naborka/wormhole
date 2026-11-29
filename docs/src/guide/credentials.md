@@ -43,6 +43,7 @@ When the box's home has no login yet, your login files are copied in:
 | `codex` | `~/.codex/auth.json` |
 | `grok` | `~/.grok/auth.json` |
 | `kilo` | `~/.local/share/kilo/auth.json` |
+| `gemini` | `~/.gemini/oauth_creds.json`, plus which kind of login it is from `.gemini/settings.json` |
 
 Only once. A box that already has a login keeps it, so the next start
 never clobbers a token the box refreshed. From then on you and the box
@@ -58,7 +59,8 @@ machine. The start's last line counts it as a grant, because it is one.
 It only works for an agent that writes that file in place. A mounted
 file cannot be replaced by a rename, so an agent that saves its login
 that way would fail after the whole login. Grok is one, so `share` with
-grok is refused before the box starts.
+grok is refused before the box starts. Gemini renames too, but writes in
+place when the rename fails, so `share` works for it.
 
 A refresh token changes on every use. If your agent and a box refresh at
 the same moment, one of them has to `/login` again. Two boxes sharing a

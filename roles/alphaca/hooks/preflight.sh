@@ -62,8 +62,9 @@ install_claude() {
 
 # A CLI laid out the way its vendor's installer lays it out: a tree,
 # with $bin/<cli> a link into it. Codex spawns its helpers from beside
-# its own real path and kilo reads its grammars from there, so a lone
-# binary starts, reports the right version, then fails mid-task.
+# its own real path, kilo reads its grammars and gemini its chunks from
+# there, so a lone binary starts, reports the right version, then fails
+# mid-task.
 #
 #   install_tree <cli> <repo> <tag prefix> <binary in the tree> <fetch>
 #
@@ -131,6 +132,14 @@ fetch_kilo() {
     tar -xzf "$3/$asset" -C "$3" && rm "$3/$asset"
 }
 
+# The npm package at the release's version, laid out as `npm -g` lays it
+# out: bin/gemini links into the package beside it. Its terminal comes
+# prebuilt, so no install script runs.
+fetch_gemini() {
+    npm install -g --prefix "$3" --no-fund --no-audit --ignore-scripts \
+        "@google/gemini-cli@${2#v}" </dev/null >/dev/null
+}
+
 install_grok() {
     latest=$(web -fsSL https://x.ai/cli/stable 2>/dev/null | tr -d '[:space:]')
     have=$(grok --version 2>/dev/null | sed -n 's/^grok \([^ ]*\).*/\1/p')
@@ -152,9 +161,55 @@ install_grok() {
     fi
 }
 
+# Claude's subagents by tier: Haiku reads and makes easy changes, Sonnet
+# the middle, the main model keeps the hard calls. Claude routes by each
+# description. Explore replaces the built-in one, which runs on the main
+# model. Rewritten every start, so the box cannot keep an edited one.
+claude_agents() {
+    mkdir -p "$HOME/.claude/agents"
+    agent Explore haiku "Read-only scout on Haiku. Use proactively to find files, classes and call sites, read many files, logs, docs and library APIs, or answer where and how something is done. Ask one precise question; it answers with path:line evidence, not file dumps." \
+        "disallowedTools: Edit, Write, NotebookEdit" <<'EOF'
+You search and read. You never change files.
+
+Answer only the question asked. Lead with the answer, then the evidence as
+`path:line`, quoting a few lines at most. Say what you did not find or
+could not confirm. Stay under 300 words unless asked for a list.
+EOF
+    coder_brief | agent easy-coder haiku "Haiku coder for easy, well-specified changes. DTOs and boilerplate, tests from a given spec, mechanical refactors, a local fix with a test that reproduces it. Use proactively instead of editing yourself when the change fits a short brief with goal, files and acceptance test. Not for design, concurrency, transactions or bugs across components. Run the test command it reports once yourself to confirm. If it reports BLOCKED, give the brief to medium-coder."
+    coder_brief | agent medium-coder sonnet "Sonnet coder for changes that need judgment inside a clear goal. A feature across a few files, a bug that needs investigation, a brief easy-coder reported BLOCKED. Not for architecture trade-offs, concurrency, transactions or the final review of a risky change, which stay with you. Run the test command it reports once yourself to confirm. If it reports BLOCKED, do it yourself."
+}
+
+# A subagent file: name $1, model $2, description $3, extra frontmatter
+# line $4; the prompt comes on stdin.
+agent() {
+    {
+        printf -- '---\nname: %s\ndescription: %s\nmodel: %s\n' "$1" "$3" "$2"
+        [ -z "${4:-}" ] || printf '%s\n' "$4"
+        printf -- '---\n'
+        cat
+    } >"$HOME/.claude/agents/$1.md"
+}
+
+coder_brief() {
+    cat <<'EOF'
+You make one well-specified change from a brief. Do not commit.
+
+Work test-first: write or extend a test that fails for the stated reason,
+make it pass, then run the tests around it. Change only what the brief
+needs, in the style of the code around it. Never weaken or delete a test
+to make it pass.
+
+Stop and report BLOCKED with the reason when the brief is ambiguous, the
+change needs a design decision, or the tests still fail after two tries.
+
+Report in under 10 lines: DONE or BLOCKED, files changed, the test command
+and its result.
+EOF
+}
+
 # The `skills` installer has its own name for each product.
 case "$run" in
-    claude) install_claude; skills_agent=claude-code ;;
+    claude) install_claude; claude_agents; skills_agent=claude-code ;;
     codex)
         install_tree codex openai/codex rust-v bin/codex fetch_codex
         skills_agent=codex
@@ -163,6 +218,11 @@ case "$run" in
     kilo)
         install_tree kilo Kilo-Org/kilocode v kilo fetch_kilo
         skills_agent=kilo
+        ;;
+    # Gemini keeps the subagents it ships with; its scout runs on Flash.
+    gemini)
+        install_tree gemini google-gemini/gemini-cli v bin/gemini fetch_gemini
+        skills_agent=gemini-cli
         ;;
     *)
         echo "[preflight] ERROR: unknown product $run" >&2
@@ -318,33 +378,39 @@ export default {
 PLUGIN
 }
 
-# RTK flavour: claude and codex get a PreToolUse rewrite, kilo the plugin
-# above, grok a rules file. The text rtk appends to an instructions file
-# is wiped at the next start, so ROLE.md carries it instead.
-if command -v rtk >/dev/null 2>&1; then
-    rtk telemetry disable >/dev/null 2>&1 </dev/null || true
-    rtk_ok=0
+# RTK flavour: claude and codex get a PreToolUse rewrite, gemini a
+# BeforeTool one, kilo the plugin above, grok a rules file. The text rtk
+# appends to an instructions file is wiped at the next start, so ROLE.md
+# carries it instead.
+rtk_init() {
     case "$run" in
         claude)
-            rtk init -g --auto-patch </dev/null && rtk_ok=1
+            rtk init -g --auto-patch </dev/null
             ;;
         codex)
             mkdir -p "$HOME/.codex" \
                 && printf '{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"rtk hook codex"}]}]}}\n' \
-                    >"$HOME/.codex/hooks.json" \
-                && rtk_ok=1
+                    >"$HOME/.codex/hooks.json"
             ;;
         grok)
             # grok reads every *.md in that directory, RTK.md included.
-            CODEX_HOME="$HOME/.grok/rules" rtk init -g --codex </dev/null && rtk_ok=1
+            CODEX_HOME="$HOME/.grok/rules" rtk init -g --codex </dev/null
             ;;
         kilo)
             mkdir -p "$HOME/.config/kilo/plugins" \
-                && kilo_rtk_plugin >"$HOME/.config/kilo/plugins/rtk.js" \
-                && rtk_ok=1
+                && kilo_rtk_plugin >"$HOME/.config/kilo/plugins/rtk.js"
+            ;;
+        gemini)
+            # Without --hook-only rtk writes over GEMINI.md, a link to the
+            # box's instructions.
+            rtk init -g --gemini --hook-only --auto-patch </dev/null
             ;;
     esac
-    if [ "$rtk_ok" -eq 1 ]; then
+}
+
+if command -v rtk >/dev/null 2>&1; then
+    rtk telemetry disable >/dev/null 2>&1 </dev/null || true
+    if rtk_init; then
         echo "[preflight] rtk init done"
     else
         warn "rtk init failed"
@@ -359,58 +425,73 @@ else
     warn "rtk binary not on PATH"
 fi
 
-# context7 as an MCP server in this product's own config. Added once:
-# each CLI merges, never overwrites.
-case "$run" in
-    claude)
-        if claude mcp list 2>/dev/null | grep -q context7; then
-            :
-        elif claude mcp add context7 \
-            ${CONTEXT7_API_KEY:+--env CONTEXT7_API_KEY="$CONTEXT7_API_KEY"} \
-            -- npx -y @upstash/context7-mcp </dev/null; then
-            echo "[preflight] context7 MCP added"
-        else
-            warn "context7 MCP add failed"
-        fi
-        ;;
-    codex)
-        if codex mcp get context7 >/dev/null 2>&1; then
-            :
-        elif codex mcp add context7 \
-            ${CONTEXT7_API_KEY:+--env CONTEXT7_API_KEY="$CONTEXT7_API_KEY"} \
-            -- npx -y @upstash/context7-mcp </dev/null; then
-            echo "[preflight] context7 MCP added"
-        else
-            warn "context7 MCP add failed"
-        fi
-        ;;
-    grok)
-        if grok mcp list 2>/dev/null | grep -q '^ *context7:'; then
-            :
-        elif grok mcp add context7 \
-            ${CONTEXT7_API_KEY:+-e CONTEXT7_API_KEY="$CONTEXT7_API_KEY"} \
-            -- npx -y @upstash/context7-mcp </dev/null; then
-            echo "[preflight] context7 MCP added"
-        else
-            warn "context7 MCP add failed"
-        fi
-        ;;
-    kilo)
-        # Named, `mcp add` writes the global config, never the workspace's.
-        if kilo mcp list </dev/null 2>/dev/null | grep -q context7; then
-            :
-        elif kilo mcp add context7 \
-            ${CONTEXT7_API_KEY:+--env CONTEXT7_API_KEY="$CONTEXT7_API_KEY"} \
-            -- npx -y @upstash/context7-mcp </dev/null; then
-            echo "[preflight] context7 MCP added"
-        else
-            warn "context7 MCP add failed"
-        fi
-        ;;
-esac
+# context7 as an MCP server in this product's own config, for every
+# folder: the box serves them all. Each CLI merges, never overwrites.
+add_context7() {
+    case "$run" in
+        claude)
+            # Its default scope is the folder setup runs in. One added there
+            # before stays there; this one serves every folder.
+            claude mcp remove -s user context7 </dev/null >/dev/null 2>&1 || true
+            if claude mcp add -s user context7 \
+                ${CONTEXT7_API_KEY:+--env CONTEXT7_API_KEY="$CONTEXT7_API_KEY"} \
+                -- npx -y @upstash/context7-mcp </dev/null; then
+                echo "[preflight] context7 MCP added"
+            else
+                warn "context7 MCP add failed"
+            fi
+            ;;
+        codex)
+            if codex mcp get context7 >/dev/null 2>&1; then
+                :
+            elif codex mcp add context7 \
+                ${CONTEXT7_API_KEY:+--env CONTEXT7_API_KEY="$CONTEXT7_API_KEY"} \
+                -- npx -y @upstash/context7-mcp </dev/null; then
+                echo "[preflight] context7 MCP added"
+            else
+                warn "context7 MCP add failed"
+            fi
+            ;;
+        grok)
+            if grok mcp list 2>/dev/null | grep -q '^ *context7:'; then
+                :
+            elif grok mcp add context7 \
+                ${CONTEXT7_API_KEY:+-e CONTEXT7_API_KEY="$CONTEXT7_API_KEY"} \
+                -- npx -y @upstash/context7-mcp </dev/null; then
+                echo "[preflight] context7 MCP added"
+            else
+                warn "context7 MCP add failed"
+            fi
+            ;;
+        kilo)
+            # Named, `mcp add` writes the global config, never the workspace's.
+            if kilo mcp list </dev/null 2>/dev/null | grep -q context7; then
+                :
+            elif kilo mcp add context7 \
+                ${CONTEXT7_API_KEY:+--env CONTEXT7_API_KEY="$CONTEXT7_API_KEY"} \
+                -- npx -y @upstash/context7-mcp </dev/null; then
+                echo "[preflight] context7 MCP added"
+            else
+                warn "context7 MCP add failed"
+            fi
+            ;;
+        gemini)
+            # Its default scope is the workspace. It takes no `--`, and a
+            # second add replaces the first.
+            if gemini mcp add -s user \
+                ${CONTEXT7_API_KEY:+-e CONTEXT7_API_KEY="$CONTEXT7_API_KEY"} \
+                context7 npx -y @upstash/context7-mcp </dev/null; then
+                echo "[preflight] context7 MCP added"
+            else
+                warn "context7 MCP add failed"
+            fi
+            ;;
+    esac
+}
+add_context7
 
-# Claude plugins have no codex, grok or kilo analogue. Skip them there and
-# say so; rust-analyzer-lsp is the one that is not also a skill repo.
+# Claude plugins are Claude's alone. Skip them elsewhere and say so;
+# rust-analyzer-lsp is the one that is not also a skill repo.
 case "$run" in
     claude)
         claude plugin marketplace add anthropics/claude-plugins-official </dev/null \
@@ -422,7 +503,7 @@ case "$run" in
         fi
         ;;
     *)
-        echo "[preflight] skipping Claude plugins; $run has no analogue"
+        echo "[preflight] skipping Claude plugins on $run"
         ;;
 esac
 

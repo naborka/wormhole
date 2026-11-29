@@ -12,13 +12,14 @@ my-role/
   rules/rust.md       # read on demand, named by [agent] rules
 ```
 
-This repository ships `alphaca`. It runs as claude, codex, grok or kilo.
+This repository ships `alphaca`. It runs as claude, codex, grok, kilo or
+gemini.
 
 ## Role and product
 
 The role is who the agent is. The product is which CLI runs it:
-`claude`, `codex`, `grok` or `kilo`. One role gives one box per product,
-each with its own home, login and history.
+`claude`, `codex`, `grok`, `kilo` or `gemini`. One role gives one box
+per product, each with its own home, login and history.
 
 ```sh
 wormhole box --role alphaca             # asks which CLI
@@ -39,20 +40,22 @@ each other. See [one box, many workspaces](boxes.md#one-box-many-workspaces).
 ## The hook: skills, MCP, plugins
 
 Before the agent starts, `hooks/preflight.sh` runs inside the box, in
-its home, with `WORMHOLE_RUN` set to `claude`, `codex`, `grok` or
-`kilo`. A box is one product; set up that one. The hook uses each CLI's
-own commands, so wormhole never falls behind a CLI.
+its home, with `WORMHOLE_RUN` set to `claude`, `codex`, `grok`, `kilo`
+or `gemini`. A box is one product; set up that one. The hook uses each
+CLI's own commands, so wormhole never falls behind a CLI.
 
 What makes a good hook:
 
 1. **Branch on `WORMHOLE_RUN`.** Each CLI has its own binary, its own
    MCP command and its own idea of a plugin.
 2. **Use each tool's own name for the CLI.** The `skills` installer
-   calls Claude Code `claude-code`. Pass it `claude` and it installs
-   nothing.
+   calls Claude Code `claude-code` and Gemini CLI `gemini-cli`. Pass it
+   `claude` and it installs nothing.
 3. **Install into `$HOME`, never the current folder.** The current
    folder is the user's project. `skills add -g` writes into the kept
-   home instead.
+   home instead. `mcp add` needs `-s user` in claude, which otherwise
+   adds a server for the current folder alone, and in gemini, which
+   otherwise writes the project's settings.
 4. **Warn and carry on when an extra fails.** `exit 1` only when the CLI
    itself is missing, because a failing hook stops the box.
 5. **Do one-time work once.** Skills, MCP servers and plugins stay in
@@ -107,6 +110,7 @@ case "$run" in                       # the CLI, and each tool's name for it
     codex)  install_codex;  skills_agent=codex ;;
     grok)   install_grok;   skills_agent=grok ;;
     kilo)   install_kilo;   skills_agent=kilo ;;
+    gemini) install_gemini; skills_agent=gemini-cli ;;
     *) echo "unknown product $run" >&2; exit 1 ;;
 esac
 
@@ -117,9 +121,12 @@ git init -q "$src" && git -C "$src" fetch -q --depth 1 "$repo_url" "$sha" \
 npx -y skills add "$src" -s tdd -s code-review -a "$skills_agent" -g --yes </dev/null \
     || echo "WARN: skills add failed" >&2
 
-# MCP: every CLI has `mcp add`, each with its own config file
-"$run" mcp add context7 -- npx -y @upstash/context7-mcp </dev/null \
-    || echo "WARN: context7 failed" >&2
+# MCP: every CLI has `mcp add`, each with its own config file and scope
+case "$run" in
+    claude) claude mcp add -s user context7 -- npx -y @upstash/context7-mcp ;;
+    gemini) gemini mcp add -s user context7 npx -y @upstash/context7-mcp ;;
+    *) "$run" mcp add context7 -- npx -y @upstash/context7-mcp ;;
+esac </dev/null || echo "WARN: context7 failed" >&2
 
 # plugins: claude only
 if [ "$run" = claude ]; then
@@ -303,9 +310,9 @@ home before each start:
 
 - **Instructions** are joined after the built-in ones into `~/AGENTS.md`.
   Each CLI's own path points there: `.claude/CLAUDE.md` holds
-  `@~/AGENTS.md`, and `.codex/AGENTS.md`, `.grok/rules/AGENTS.md` and
-  `.config/kilo/AGENTS.md` are links. Both are rewritten on every start,
-  so text a tool appends lasts one session.
+  `@~/AGENTS.md`, and `.codex/AGENTS.md`, `.grok/rules/AGENTS.md`,
+  `.config/kilo/AGENTS.md` and `.gemini/GEMINI.md` are links. Both are
+  rewritten on every start, so text a tool appends lasts one session.
 - **The hook** is copied to `~/.wormhole/preflight` and runs from there.
 - **Rules** are copied to `~/rules/`.
 

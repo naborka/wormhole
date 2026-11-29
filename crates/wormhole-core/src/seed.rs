@@ -44,10 +44,11 @@ fn merge<T: Document>(
             write
                 .login_fields
                 .iter()
-                .filter_map(|field| {
-                    host.field(field).map(|value| Entry {
-                        table: Vec::new(),
-                        key: (*field).to_owned(),
+                .filter_map(|path| {
+                    let (key, table) = path.split_last()?;
+                    host.lookup(path).map(|value| Entry {
+                        table: table.iter().map(|name| (*name).to_owned()).collect(),
+                        key: (*key).to_owned(),
                         value,
                         rule: Rule::Initial,
                     })
@@ -87,9 +88,21 @@ trait Document: Default {
     /// The table at `key`, made where there is none. `None` when `key` holds something else.
     fn child(&mut self, key: &str) -> Option<&mut Self>;
     fn has(&self, key: &str) -> bool;
+    /// The table at `key`, if that is what it holds.
+    fn table(&self, key: &str) -> Option<&Self>;
     fn field(&self, key: &str) -> Option<Value>;
     fn set(&mut self, key: &str, value: &Value) -> Result<(), String>;
     fn render(&self) -> Result<String, String>;
+
+    /// The value at the end of `path`, through the tables before it.
+    fn lookup(&self, path: &[&str]) -> Option<Value> {
+        let (key, tables) = path.split_last()?;
+        let mut table = self;
+        for name in tables {
+            table = table.table(name)?;
+        }
+        table.field(key)
+    }
 }
 
 impl Document for Map<String, Value> {
@@ -107,6 +120,10 @@ impl Document for Map<String, Value> {
 
     fn has(&self, key: &str) -> bool {
         self.contains_key(key)
+    }
+
+    fn table(&self, key: &str) -> Option<&Self> {
+        self.get(key)?.as_object()
     }
 
     fn field(&self, key: &str) -> Option<Value> {
@@ -140,6 +157,10 @@ impl Document for toml::Table {
         self.contains_key(key)
     }
 
+    fn table(&self, key: &str) -> Option<&Self> {
+        self.get(key)?.as_table()
+    }
+
     fn field(&self, key: &str) -> Option<Value> {
         self.get(key)
             .and_then(|value| serde_json::to_value(value).ok())
@@ -171,6 +192,7 @@ mod tests {
     const CODEX: &str = "run = \"codex\"\n";
     const GROK: &str = "run = \"grok\"\n";
     const KILO: &str = "run = \"kilo\"\n";
+    const GEMINI: &str = "run = \"gemini\"\n";
 
     fn manifest(agent: &str) -> Manifest {
         manifest::parse(&format!(
@@ -353,6 +375,24 @@ mod tests {
                 "[tui]\nnotification_condition = \"unfocused\"\n",
                 json!("unfocused"),
             ),
+            (
+                "gemini says when it needs you",
+                GEMINI,
+                ".gemini/settings.json",
+                &["general", "enableNotifications"],
+                json!(true),
+                r#"{"general":{"enableNotifications":false}}"#,
+                json!(false),
+            ),
+            (
+                "gemini says it with the bell",
+                GEMINI,
+                ".gemini/settings.json",
+                &["general", "notificationMethod"],
+                json!("bell"),
+                r#"{"general":{"notificationMethod":"osc9"}}"#,
+                json!("osc9"),
+            ),
         ] {
             let started = seeded_in(agent, &[], file);
             assert_eq!(at(&started, path), &fresh, "{case}: fresh home");
@@ -406,6 +446,27 @@ mod tests {
         let state: Value = serde_json::from_str(&kept[".claude.json"]).expect("JSON");
         assert_eq!(state["oauthAccount"]["emailAddress"], "box@x.test");
         assert!(start(CLAUDE, &[], Some("{ not json")).is_err());
+    }
+
+    /// Gemini keeps which kind of login it holds three tables down, beside
+    /// the host's own choices. Only that one key travels.
+    #[test]
+    fn a_nested_login_field_travels_alone() {
+        let host = r#"{"security":{"auth":{"selectedType":"oauth-personal"},"folderTrust":{"enabled":true}},"ui":{"theme":"Dracula"}}"#;
+        let seeded = start(GEMINI, &[], Some(host)).expect("seeded");
+        let settings = read(".gemini/settings.json", &seeded[".gemini/settings.json"]);
+        assert_eq!(
+            settings["security"],
+            json!({"auth": {"selectedType": "oauth-personal"}})
+        );
+        assert_eq!(settings["ui"], Value::Null, "only the login travels");
+        let own = r#"{"security":{"auth":{"selectedType":"gemini-api-key"}}}"#;
+        let kept = start(GEMINI, &[(".gemini/settings.json", own)], Some(host)).expect("merged");
+        let settings = read(".gemini/settings.json", &kept[".gemini/settings.json"]);
+        assert_eq!(
+            settings["security"]["auth"]["selectedType"],
+            "gemini-api-key"
+        );
     }
 
     /// Order is meaning: kilo takes the last permission rule that matches, so a

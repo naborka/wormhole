@@ -73,6 +73,15 @@ Aim: robust, maintainable, elegant.
 - Secrets, tokens, PII: never in code, commits or logs.
 - Generated image (PNG, WEBP): view it with image-reading tool, check against requirements.
 
+## Delegation
+
+Cheaper subagents do the typing and reading; you plan, decide, check. Applies when CLI offers subagents.
+
+- Delegate work that fits short brief (goal, files, acceptance test): finding and reading code, logs, docs; DTOs and boilerplate; tests from given spec; mechanical refactor; local fix with reproducing test.
+- Keep yourself: design, architecture trade-offs, concurrency, transactions, bugs across components, final review of risky change.
+- Edit of a few lines in code already read: do it yourself; brief costs more.
+- Check delegated change: run its test command, read its diff, not whole files.
+
 ## Output
 
 - State flaws directly and harshly. Clarity over politeness.
