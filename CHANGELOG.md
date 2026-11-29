@@ -77,7 +77,8 @@ Newest first, in plain words. Details are in the git history.
 - **A key pressed at a secret's question is not kept.** The answer is
   typed unseen, so Esc pressed there became the value, reached every
   box, and broke Gemini's settings file. Now such an answer is asked
-  again, and `secret set` refuses one piped in.
+  again, and `secret set` refuses one piped in. One kept before reaches
+  no box: the next start says so and asks again.
 - **`build` and `init` from the panel's command list ask where you can
   see.** They ran with their output caught, so a recipe's approval
   question was drawn where nobody saw it, and the next key answered it.

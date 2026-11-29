@@ -71,6 +71,7 @@ fn last_flags(cli: &[EnvArg]) -> BTreeMap<&str, &EnvArg> {
 }
 
 /// Precedence: `fixed`, then `--env`, then the host, then the store, then `default`.
+/// A kept value that could not be kept today counts as none.
 #[must_use]
 pub fn resolve(
     declared: &BTreeMap<String, EnvVar>,
@@ -89,7 +90,9 @@ pub fn resolve(
                 flagged(arg, host).unwrap_or_else(unset)
             } else if let Some(value) = carried(host, name) {
                 (value, Source::Host)
-            } else if let Some(value) = carried(store, name) {
+            } else if let Some(value) =
+                carried(store, name).filter(|value| crate::secrets::refusal(value).is_none())
+            {
                 (value, Source::Store)
             } else if var.default.is_empty() {
                 unset()
@@ -423,6 +426,22 @@ mod tests {
         assert_eq!(env["B"].value, "stored");
         assert_eq!(env["B"].source, Source::Store);
         assert_eq!(env["C"].source, Source::Unset);
+    }
+
+    /// Kept before a refused answer could be told apart: Esc pressed three
+    /// times at the question. No box gets it, and the start asks again.
+    #[test]
+    fn a_kept_value_that_holds_a_key_press_is_no_value() {
+        let vars = declared(&[(
+            "KEY",
+            EnvVar {
+                ask: true,
+                ..plain()
+            },
+        )]);
+        let env = resolve(&vars, &[], &host(&[]), &host(&[("KEY", "\x1b\x1b\x1b")]));
+        assert_eq!(env["KEY"].source, Source::Unset);
+        assert_eq!(to_ask(&vars, &env), vec!["KEY"]);
     }
 
     #[test]

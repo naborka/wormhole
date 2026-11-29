@@ -107,6 +107,12 @@ pub(crate) fn ask_secrets(
 ) -> Option<wormhole_core::secrets::Store> {
     let mut kept = false;
     for name in boxenv::to_ask(declared, baked) {
+        if let Some(why) = store
+            .get(name)
+            .and_then(|kept| wormhole_core::secrets::refusal(kept))
+        {
+            eprintln!("wormhole: the kept {name} cannot be used, {why}; asking again");
+        }
         let Some(value) = prompt_secret(name) else {
             eprintln!(
                 "wormhole: {name} has no value and no terminal to ask on; \

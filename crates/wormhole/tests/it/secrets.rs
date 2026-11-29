@@ -6,7 +6,8 @@ use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
-use crate::common::{binary, on_a_terminal_in_steps};
+use crate::common::sandbox::{Sandbox, write_manifest};
+use crate::common::{binary, drive_terminal, on_a_terminal_in_steps};
 
 fn secret_set(config: &Path) -> Command {
     let mut command = binary();
@@ -78,4 +79,31 @@ fn a_piped_value_keeps_its_inner_line_breaks() {
     assert!(child.wait().expect("wormhole ends").success());
     let kept = store(temp.path());
     assert!(kept.contains("first\nsecond"), "{kept}");
+}
+
+/// A value kept before such answers were refused still sits in the store.
+/// A start says so and asks again, and the answer takes its place.
+#[test]
+fn a_start_asks_again_for_a_kept_key_press() {
+    let sandbox = Sandbox::new();
+    write_manifest(
+        sandbox.workspace(),
+        &sandbox.rootfs(),
+        "[agent]\nrun = \"claude\"\n[env.KEY]\nask = true\n",
+    );
+    assert!(sandbox.build().status.success());
+    let config = sandbox.config().join("wormhole");
+    std::fs::create_dir_all(&config).expect("config home");
+    std::fs::write(
+        config.join("secrets.toml"),
+        "KEY = \"\\u001b\\u001b\\u001b\"\n",
+    )
+    .expect("secret store");
+    let mut start = sandbox.command(&["box"]);
+    start.args(["--", "/bin/true"]);
+
+    let (seen, _) = drive_terminal(start, "control character", b"real\r");
+
+    assert!(seen.contains("KEY"), "{seen}");
+    assert_eq!(store(sandbox.config()), "KEY = \"real\"\n");
 }
