@@ -224,6 +224,18 @@ case "$run" in
         install_tree gemini google-gemini/gemini-cli v bin/gemini fetch_gemini
         skills_agent=gemini-cli
         ;;
+    agy)
+        if agy --version >/dev/null 2>&1; then
+            exit 0
+        fi
+        if installer=$(web -fsSL https://antigravity.google/cli/install.sh) \
+            && bash -c "$installer" </dev/null \
+            && agy --version >/dev/null 2>&1; then
+            exit 0
+        fi
+        echo "[preflight] ERROR: Antigravity install failed" >&2
+        exit 1
+        ;;
     *)
         echo "[preflight] ERROR: unknown product $run" >&2
         exit 1

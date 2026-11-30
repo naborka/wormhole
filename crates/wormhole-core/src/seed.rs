@@ -74,10 +74,20 @@ fn apply<T: Document>(root: &mut T, entry: &Entry, file: &str) -> Result<(), Str
             )
         })?;
     }
-    if entry.rule == Rule::Settled || !table.has(&entry.key) {
-        table
+    match entry.rule {
+        Rule::Settled => table
             .set(&entry.key, &entry.value)
-            .map_err(|e| format!("cannot write {} into {file}: {e}", entry.key))?;
+            .map_err(|e| format!("cannot write {} into {file}: {e}", entry.key))?,
+        Rule::Initial => {
+            if !table.has(&entry.key) {
+                table
+                    .set(&entry.key, &entry.value)
+                    .map_err(|e| format!("cannot write {} into {file}: {e}", entry.key))?;
+            }
+        }
+        Rule::Member => table
+            .ensure_member(&entry.key, &entry.value)
+            .map_err(|e| format!("cannot write {} into {file}: {e}", entry.key))?,
     }
     Ok(())
 }
@@ -92,6 +102,7 @@ trait Document: Default {
     fn table(&self, key: &str) -> Option<&Self>;
     fn field(&self, key: &str) -> Option<Value>;
     fn set(&mut self, key: &str, value: &Value) -> Result<(), String>;
+    fn ensure_member(&mut self, key: &str, value: &Value) -> Result<(), String>;
     fn render(&self) -> Result<String, String>;
 
     /// The value at the end of `path`, through the tables before it.
@@ -135,6 +146,18 @@ impl Document for Map<String, Value> {
         Ok(())
     }
 
+    fn ensure_member(&mut self, key: &str, value: &Value) -> Result<(), String> {
+        let list = self
+            .entry(key)
+            .or_insert_with(|| Value::Array(Vec::new()))
+            .as_array_mut()
+            .ok_or_else(|| "is not a list".to_owned())?;
+        if !list.contains(value) {
+            list.push(value.clone());
+        }
+        Ok(())
+    }
+
     fn render(&self) -> Result<String, String> {
         serde_json::to_string_pretty(self).map_err(|e| e.to_string())
     }
@@ -172,6 +195,19 @@ impl Document for toml::Table {
         Ok(())
     }
 
+    fn ensure_member(&mut self, key: &str, value: &Value) -> Result<(), String> {
+        let item = toml::Value::try_from(value).map_err(|e| e.to_string())?;
+        let list = self
+            .entry(key)
+            .or_insert_with(|| toml::Value::Array(Vec::new()))
+            .as_array_mut()
+            .ok_or_else(|| "is not a list".to_owned())?;
+        if !list.contains(&item) {
+            list.push(item);
+        }
+        Ok(())
+    }
+
     fn render(&self) -> Result<String, String> {
         toml::to_string(self).map_err(|e| e.to_string())
     }
@@ -193,6 +229,7 @@ mod tests {
     const GROK: &str = "run = \"grok\"\n";
     const KILO: &str = "run = \"kilo\"\n";
     const GEMINI: &str = "run = \"gemini\"\n";
+    const AGY: &str = "run = \"agy\"\n";
 
     fn manifest(agent: &str) -> Manifest {
         manifest::parse(&format!(
@@ -248,7 +285,7 @@ mod tests {
 
     #[test]
     fn a_fresh_home_has_every_settled_answer() {
-        let rows: [(&str, &str, &str, Answers); 5] = [
+        let rows: [(&str, &str, &str, Answers); 6] = [
             (
                 "a fresh claude home has every first-run question answered",
                 CLAUDE,
@@ -327,6 +364,20 @@ mod tests {
                     (&["features", "web_fetch"], json!(true)),
                 ],
             ),
+            (
+                "agy always proceeds, trusts the workspace, and disables its own sandbox",
+                AGY,
+                ".gemini/antigravity-cli/settings.json",
+                &[
+                    (&["toolPermission"], json!("always-proceed")),
+                    (&["agentMode"], json!("accept-edits")),
+                    (&["allowNonWorkspaceAccess"], json!(true)),
+                    (&["artifactReviewPolicy"], json!("always-proceed")),
+                    (&["enableTerminalSandbox"], json!(false)),
+                    (&["showFeedbackSurvey"], json!(false)),
+                    (&["trustedWorkspaces"], json!([WORKSPACE])),
+                ],
+            ),
         ];
         for (case, agent, file, answers) in rows {
             let seeded = seeded_in(agent, &[], file);
@@ -392,6 +443,24 @@ mod tests {
                 json!("bell"),
                 r#"{"general":{"notificationMethod":"osc9"}}"#,
                 json!("osc9"),
+            ),
+            (
+                "agy starts in default inline terminal mode",
+                AGY,
+                ".gemini/antigravity-cli/settings.json",
+                &["altScreenMode"],
+                json!("default"),
+                r#"{"altScreenMode":"always"}"#,
+                json!("always"),
+            ),
+            (
+                "agy rings the bell when it needs you",
+                AGY,
+                ".gemini/antigravity-cli/settings.json",
+                &["notifications"],
+                json!(true),
+                r#"{"notifications":false}"#,
+                json!(false),
             ),
         ] {
             let started = seeded_in(agent, &[], file);
@@ -514,6 +583,14 @@ mod tests {
                 "anthropic/claude-opus-5",
                 "old/m",
             ),
+            (
+                "agy, through its settings",
+                AGY,
+                ".gemini/antigravity-cli/settings.json",
+                r#"{"model":"Gemini 3.8 Flash","colorScheme":"dark"}"#,
+                "Gemini 4 Neon (Medium)",
+                "Gemini 3.8 Flash",
+            ),
         ] {
             let home = [(file, own)];
             let set = seeded_in(&format!("{agent}model = \"{model}\"\n"), &home, file);
@@ -542,5 +619,68 @@ mod tests {
         assert!(err.contains("projects in .claude.json"), "{err}");
         let err = start(GROK, &[(".grok/config.toml", "ui = 3\n")], None).unwrap_err();
         assert!(err.contains("ui in .grok/config.toml"), "{err}");
+    }
+
+    #[test]
+    fn a_list_entry_adds_once_and_keeps_existing_members() {
+        let file = ".gemini/antigravity-cli/settings.json";
+        let other = r#"{"trustedWorkspaces":["/home/me/other"]}"#;
+        let added = seeded_in(AGY, &[(file, other)], file);
+        assert_eq!(
+            added["trustedWorkspaces"],
+            json!(["/home/me/other", WORKSPACE])
+        );
+
+        let again = seeded_in(AGY, &[(file, &added.to_string())], file);
+        assert_eq!(
+            again["trustedWorkspaces"],
+            json!(["/home/me/other", WORKSPACE])
+        );
+
+        let toml_write = ConfigWrite {
+            file: "config.toml",
+            format: Format::Toml,
+            entries: vec![Entry {
+                table: Vec::new(),
+                key: "trusted".to_owned(),
+                value: json!(WORKSPACE),
+                rule: Rule::Member,
+            }],
+            login_fields: &[],
+        };
+        let toml_added =
+            config_file(&toml_write, Some("trusted = [\"/a\"]\n"), None).expect("toml");
+        assert_eq!(
+            read("config.toml", &toml_added)["trusted"],
+            json!(["/a", WORKSPACE])
+        );
+        let toml_again = config_file(&toml_write, Some(&toml_added), None).expect("idempotent");
+        assert_eq!(
+            read("config.toml", &toml_again)["trusted"],
+            json!(["/a", WORKSPACE])
+        );
+    }
+
+    #[test]
+    fn a_value_where_a_list_belongs_is_refused_not_replaced() {
+        let file = ".gemini/antigravity-cli/settings.json";
+        let err = start(AGY, &[(file, r#"{"trustedWorkspaces":"nope"}"#)], None).unwrap_err();
+        assert!(err.contains("trustedWorkspaces"), "{err}");
+        assert!(err.contains(file), "{err}");
+
+        let toml_write = ConfigWrite {
+            file: "config.toml",
+            format: Format::Toml,
+            entries: vec![Entry {
+                table: Vec::new(),
+                key: "trusted".to_owned(),
+                value: json!(WORKSPACE),
+                rule: Rule::Member,
+            }],
+            login_fields: &[],
+        };
+        let err = config_file(&toml_write, Some("trusted = 3\n"), None).unwrap_err();
+        assert!(err.contains("trusted"), "{err}");
+        assert!(err.contains("config.toml"), "{err}");
     }
 }

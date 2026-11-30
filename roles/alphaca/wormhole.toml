@@ -81,7 +81,7 @@ build = [
 ]
 
 [agent]
-run = ["claude", "codex", "grok", "kilo", "gemini"]
+run = ["claude", "codex", "grok", "kilo", "agy"]
 instructions = "ROLE.md"
 preflight = "hooks/preflight.sh"
 rules = "rules"
@@ -149,10 +149,6 @@ default = ""
 
 # Empty: a box signs in with `kilo auth login`. Kilo skips an empty one.
 [env.KILO_API_KEY]
-default = ""
-
-# Empty: a box signs in with Google. Gemini skips an empty one.
-[env.GEMINI_API_KEY]
 default = ""
 
 # The agent hands it to hooks and commands, and it must exist in the box.

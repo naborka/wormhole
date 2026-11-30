@@ -13,12 +13,12 @@ my-role/
 ```
 
 This repository ships `alphaca`. It runs as claude, codex, grok, kilo or
-gemini.
+Antigravity CLI (`agy`).
 
 ## Role and product
 
 The role is who the agent is. The product is which CLI runs it:
-`claude`, `codex`, `grok`, `kilo` or `gemini`. One role gives one box
+`claude`, `codex`, `grok`, `kilo`, `gemini` or `agy`. One role gives one box
 per product, each with its own home, login and history.
 
 ```sh
@@ -41,7 +41,7 @@ each other. See [one box, many workspaces](boxes.md#one-box-many-workspaces).
 
 Before the agent starts, `hooks/preflight.sh` runs inside the box, in
 its home, with `WORMHOLE_RUN` set to `claude`, `codex`, `grok`, `kilo`
-or `gemini`. A box is one product; set up that one. The hook uses each
+`gemini` or `agy`. A box is one product; set up that one. The hook uses each
 CLI's own commands, so wormhole never falls behind a CLI.
 
 What makes a good hook:

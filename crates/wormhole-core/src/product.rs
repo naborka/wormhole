@@ -22,6 +22,8 @@ pub enum Rule {
     Settled,
     /// Written only where the file has no value, so a later choice survives.
     Initial,
+    /// Added to a list if absent, keeping existing members.
+    Member,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,6 +44,7 @@ enum Key {
 enum Literal {
     Bool(bool),
     Text(&'static str),
+    Workspace,
 }
 
 #[derive(Debug)]
@@ -70,6 +73,15 @@ const fn initial(table: &'static [Key], key: &'static str, value: Literal) -> An
     }
 }
 
+const fn member(table: &'static [Key], key: &'static str, value: Literal) -> Answer {
+    Answer {
+        table,
+        key,
+        value,
+        rule: Rule::Member,
+    }
+}
+
 impl Answer {
     fn resolve(&self, workspace: &str) -> Entry {
         Entry {
@@ -85,6 +97,7 @@ impl Answer {
             value: match self.value {
                 Literal::Bool(value) => serde_json::Value::Bool(value),
                 Literal::Text(value) => serde_json::Value::String(value.to_owned()),
+                Literal::Workspace => serde_json::Value::String(workspace.to_owned()),
             },
             rule: self.rule,
         }
@@ -157,6 +170,7 @@ pub struct Product {
 }
 
 const TRUE: Literal = Literal::Bool(true);
+const FALSE: Literal = Literal::Bool(false);
 const PROJECT: &[Key] = &[Key::Name("projects"), Key::Workspace];
 const EFFORT_NUDGE: &[Key] = &[Key::Name("hasSeenEffortMediumNudgeByModel")];
 const GENERAL: &[Key] = &[Key::Name("general")];
@@ -292,7 +306,29 @@ const GEMINI_SETTINGS: ConfigFile = ConfigFile {
     login_fields: &[&["security", "auth", "selectedType"]],
 };
 
-static PRODUCTS: [Product; 5] = [
+/// Antigravity's user settings. The flag reaches only the process wormhole
+/// starts; a resumed session, a subagent, and an `agy` typed in an attached
+/// shell start from these.
+const AGY_SETTINGS: ConfigFile = ConfigFile {
+    file: ".gemini/antigravity-cli/settings.json",
+    format: Format::Json,
+    answers: &[
+        settled(&[], "toolPermission", Literal::Text("always-proceed")),
+        settled(&[], "agentMode", Literal::Text("accept-edits")),
+        settled(&[], "allowNonWorkspaceAccess", TRUE),
+        settled(&[], "artifactReviewPolicy", Literal::Text("always-proceed")),
+        // Box is the sandbox; agy's own cannot nest inside it.
+        settled(&[], "enableTerminalSandbox", FALSE),
+        settled(&[], "showFeedbackSurvey", FALSE),
+        member(&[], "trustedWorkspaces", Literal::Workspace),
+        initial(&[], "altScreenMode", Literal::Text("default")),
+        initial(&[], "notifications", TRUE),
+    ],
+    model_key: Some("model"),
+    login_fields: &[],
+};
+
+static PRODUCTS: [Product; 6] = [
     Product {
         name: "claude",
         command: &["claude", "--dangerously-skip-permissions"],
@@ -401,6 +437,20 @@ static PRODUCTS: [Product; 5] = [
         // gemini drops `--yolo` to asking. This beats the setting and the
         // trust file, for every directory and every gemini the box starts.
         env: &[("GEMINI_CLI_TRUST_WORKSPACE", "true")],
+        owned_files: &[],
+    },
+    Product {
+        name: "agy",
+        command: &["agy", "--dangerously-skip-permissions"],
+        instructions: ".gemini/GEMINI.md",
+        pointer: Pointer::Symlink,
+        model_env: None,
+        // Without D-Bus inside a box, agy falls back to file token storage here.
+        credential_files: &[".gemini/antigravity-cli/antigravity-oauth-token"],
+        // Unverified whether agy writes in place or replaces; refuse share until proven.
+        credential_write: CredentialWrite::Replace,
+        config: &[AGY_SETTINGS],
+        env: &[],
         owned_files: &[],
     },
 ];

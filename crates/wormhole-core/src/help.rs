@@ -45,7 +45,7 @@ const BOXES: &[Line] = &[
     Line {
         name: "box",
         args: "--run CLI",
-        blurb: "claude, codex, grok, kilo or gemini; omit to pick",
+        blurb: "claude/codex/grok/kilo/gemini/agy; omit to pick",
     },
     Line {
         name: "box",
@@ -244,7 +244,7 @@ MANIFEST
 
   [agent]
   run = "claude"                    # one CLI, or a list to pick from:
-  # run = ["claude", "codex", "grok", "kilo", "gemini"]
+  # run = ["claude", "codex", "grok", "kilo", "gemini", "agy"]
   model = "claude-opus-5"           # the way this agent reads a model
   instructions = "ROLE.md"          # added to the built-in instructions
   preflight = "hooks/setup.sh"      # runs in the box before the agent
@@ -286,10 +286,10 @@ const HOOK: &str = r#"
 THE HOOK
   hooks/setup.sh runs in the box before the agent; WORMHOLE_RUN names its
   product. Set that one up in $HOME, never the cwd: that is your workspace.
-
   case "$WORMHOLE_RUN" in       # names differ; MCP at user scope, every folder
     claude) skills=claude-code; claude mcp add -s user name -- npx -y an-mcp ;;
     gemini) skills=gemini-cli; gemini mcp add -s user name npx -y an-mcp ;;
+    agy) exit 0 ;;             # launch an already installed Antigravity CLI
     codex | grok | kilo) skills=$WORMHOLE_RUN
       "$WORMHOLE_RUN" mcp add name -- npx -y an-mcp ;;
   esac

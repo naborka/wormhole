@@ -124,7 +124,7 @@ itself, still uses TLS in the build box. That is what
 
 ```toml
 [agent]
-run = "claude"              # or ["claude", "codex", "grok", "kilo", "gemini"]
+run = "claude"              # or ["claude", "codex", "grok", "kilo", "gemini", "agy"]
 instructions = "ROLE.md"
 preflight = "hooks/preflight.sh"
 rules = "rules"
@@ -133,8 +133,8 @@ resume = "anywhere"
 
 | Key | Meaning |
 |---|---|
-| `run` | `claude`, `codex`, `grok`, `kilo`, `gemini`, or a list of them. With a list, a terminal asks which, or `--run` picks. Each one is its own box |
-| `model` | Handed over the way the product reads it: `ANTHROPIC_MODEL` for claude, `GROK_DEFAULT_MODEL` for grok, `GEMINI_MODEL` for gemini, the `model` key in `.codex/config.toml` for codex, and in `.config/kilo/kilo.json` as `provider/model` for kilo. Only with a single `run` |
+| `run` | `claude`, `codex`, `grok`, `kilo`, `gemini`, `agy`, or a list of them. With a list, a terminal asks which, or `--run` picks. Each one is its own box |
+| `model` | Handed over the way the product reads it: `ANTHROPIC_MODEL` for claude, `GROK_DEFAULT_MODEL` for grok, `GEMINI_MODEL` for gemini, the `model` key in `.codex/config.toml` for codex, in `.config/kilo/kilo.json` as `provider/model` for kilo, and in `.gemini/antigravity-cli/settings.json` for agy. Only with a single `run` |
 | `instructions` | A file beside the manifest, added after the built-in instructions, so it wins where they disagree |
 | `preflight` | A script beside the manifest, run in the box before the agent, with `WORMHOLE_RUN` set to the product. A failing hook stops the box. See [the hook](roles.md#the-hook-skills-mcp-plugins) |
 | `rules` | A folder beside the manifest. Its files land in `~/rules/`, fresh on every start, and are read only when the instructions point at them. See [rules](roles.md#rules-the-agent-reads-on-demand) |

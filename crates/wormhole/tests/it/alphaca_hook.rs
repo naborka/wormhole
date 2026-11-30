@@ -417,6 +417,41 @@ fn run_hook(home: &Path, bin: &Path, run: &str, functions: &[&str], body: &str) 
     fs::read_to_string(bin.join("calls")).unwrap_or_default()
 }
 
+#[test]
+fn antigravity_installs_once_and_skips_optional_setup() {
+    let home = TempDir::new().expect("temp dir");
+    let bin = home.path().join(".local/bin");
+    fs::create_dir_all(&bin).expect("bin");
+    fs::write(
+        bin.join("curl"),
+        r#"#!/bin/sh
+[ "$*" = '--connect-timeout 10 --speed-limit 1024 --speed-time 30 -fsSL https://antigravity.google/cli/install.sh' ] || exit 1
+echo fetched >> "$HOME/calls"
+cat <<'INSTALLER'
+printf '#!/bin/sh\necho agy 1.0\n' > "$HOME/.local/bin/agy"
+chmod +x "$HOME/.local/bin/agy"
+INSTALLER
+"#,
+    )
+    .expect("fake curl");
+    make_executable(&bin.join("curl"));
+
+    for _ in 0..2 {
+        let output = Command::new("sh")
+            .arg(repo_root().join("roles/alphaca/hooks/preflight.sh"))
+            .env("HOME", home.path())
+            .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+            .env("WORMHOLE_RUN", "agy")
+            .output()
+            .expect("hook runs");
+        assert!(output.status.success(), "{}", stderr(&output));
+    }
+    assert_eq!(
+        fs::read_to_string(home.path().join("calls")).expect("calls"),
+        "fetched\n"
+    );
+}
+
 /// One box serves every folder, and claude and gemini both add a server for
 /// the folder they run in unless told otherwise. Gemini takes no `--`: it
 /// reads the command after it as missing.
