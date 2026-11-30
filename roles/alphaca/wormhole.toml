@@ -104,7 +104,7 @@ writable = [".git"]
 # git over ssh. Box signs through own agent, for these hosts only; key
 # stays on host.
 [access.ssh]
-key = "~/.ssh/id_ed25519"
+key = "~/.ssh/id_ed25519_galchonok"
 hosts = ["github.com"]
 
 # CARGO_HOME stays unset: ~/.cargo is in the kept home, so the registry
