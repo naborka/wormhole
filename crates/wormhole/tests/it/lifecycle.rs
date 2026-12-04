@@ -31,6 +31,10 @@ fn remove_takes_every_box_named_with_its_home_and_record() {
             !paths::record_file(sandbox.data(), &key).exists(),
             "the record of {id} survived its box"
         );
+        assert!(
+            !paths::lock_file(sandbox.data(), &key).exists(),
+            "the claim of {id} survived its box"
+        );
     }
 }
 

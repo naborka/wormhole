@@ -3,6 +3,7 @@
 pub mod boxenv;
 pub mod ca;
 pub mod doctor;
+pub mod footprint;
 pub mod gc;
 pub mod help;
 pub mod home;

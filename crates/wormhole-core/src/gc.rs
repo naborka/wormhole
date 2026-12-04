@@ -6,9 +6,19 @@
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+/// What a scan of the data home found.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Store {
+    pub items: Vec<Item>,
+    /// Bytes several items hold together, such as a box's copy of its
+    /// image. No item counts them: removing one alone gives none back.
+    pub shared: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Item {
     pub path: PathBuf,
+    /// Bytes only this item holds: what removing it gives back.
     pub bytes: u64,
     pub verdict: Verdict,
     /// The claim to hold while this is removed: a box's for its home, a build's
@@ -133,23 +143,27 @@ pub fn partial_verdict(building: bool, what: &str) -> Verdict {
     }
 }
 
-/// `stem` is the lock's file stem, `kept` the key of every kept home. `rm`
-/// leaves its lock behind on purpose: unlinking a held lock would let another
-/// start take a second one for the same box. A build claim is never taken:
-/// unlinked while held, the next builder locks a new file.
-pub fn lock_verdict(stem: &str, kept: &std::collections::BTreeSet<String>) -> Verdict {
-    if crate::paths::is_build_lock(stem) {
-        return Verdict::Live("a build's claim, never a box's".to_owned());
+/// `stem` is the lock's file stem, `kept` the key of every kept home, and
+/// `held` whether a process holds the lock now. A build removes its claim's
+/// file when it ends, so one nobody holds was left by a build that died.
+pub fn lock_verdict(stem: &str, kept: &std::collections::BTreeSet<String>, held: bool) -> Verdict {
+    if !crate::paths::is_build_lock(stem) {
+        return kept_verdict(stem, kept);
     }
-    kept_verdict(stem, kept)
+    if held {
+        Verdict::Live("a build holds this claim now".to_owned())
+    } else {
+        Verdict::Dead("a build that never finished left this claim".to_owned())
+    }
 }
 
-/// For a lock or a record: without a kept home there is no box left.
+/// For a record, and for a box's lock: `kept` is every home this sweep
+/// leaves, and without one there is no box left.
 pub fn kept_verdict(stem: &str, kept: &std::collections::BTreeSet<String>) -> Verdict {
     if kept.contains(stem) {
         Verdict::Live("the box it belongs to is still kept".to_owned())
     } else {
-        Verdict::Dead("the box it belonged to is gone".to_owned())
+        Verdict::Dead("the box it belonged to is gone or dead".to_owned())
     }
 }
 
@@ -239,9 +253,12 @@ pub struct Plan<'a> {
     pub keep: Vec<&'a Item>,
     /// Bytes `--unreferenced` would add. Zero when this sweep already takes them.
     pub offered: u64,
+    /// The store's [`Store::shared`].
+    pub shared: u64,
 }
 
-pub fn plan(items: &[Item], sweep: Sweep) -> Plan<'_> {
+pub fn plan(store: &Store, sweep: Sweep) -> Plan<'_> {
+    let items = &store.items;
     let (take, keep) = items.iter().partition(|item| item.verdict.taken_by(sweep));
     let offered = if sweep.unreferenced {
         0
@@ -249,31 +266,40 @@ pub fn plan(items: &[Item], sweep: Sweep) -> Plan<'_> {
         items
             .iter()
             .filter(|item| matches!(item.verdict, Verdict::Unreferenced(_)))
-            .map(|item| item.bytes)
-            .sum()
+            .fold(0, |sum: u64, item| sum.saturating_add(item.bytes))
     };
     Plan {
         take,
         keep,
         offered,
+        shared: store.shared,
     }
 }
 
 /// `(taken, kept)` in bytes.
 #[must_use]
 pub fn weights(plan: &Plan<'_>) -> (u64, u64) {
-    let weight = |of: &[&Item]| -> u64 { of.iter().map(|item| item.bytes).sum() };
+    let weight = |of: &[&Item]| -> u64 {
+        of.iter()
+            .fold(0, |sum: u64, item| sum.saturating_add(item.bytes))
+    };
     (weight(&plan.take), weight(&plan.keep))
 }
 
-/// The total under every listing of the store.
+/// The total under every listing of the store. Every byte is counted once.
 #[must_use]
 pub fn totals(plan: &Plan<'_>) -> String {
     let (taken, kept) = weights(plan);
-    format!("{} reclaimable, {} kept", Bytes(taken), Bytes(kept))
+    let all = taken.saturating_add(kept).saturating_add(plan.shared);
+    let total = format!("{} reclaimable of {} in all", Bytes(taken), Bytes(all));
+    match plan.shared {
+        0 => total,
+        shared => format!("{total}, {} of it shared", Bytes(shared)),
+    }
 }
 
-pub fn report(items: &[Item], sweep: Sweep, plan: &Plan<'_>) -> String {
+pub fn report(store: &Store, sweep: Sweep, plan: &Plan<'_>) -> String {
+    let items = &store.items;
     if items.is_empty() {
         return format!("{EMPTY}\n");
     }
@@ -308,9 +334,9 @@ impl fmt::Display for Bytes {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let bytes = self.0;
         for (limit, suffix, scale) in [
-            (1024u64.pow(3), "GB", 1024u64.pow(3)),
-            (1024u64.pow(2), "MB", 1024u64.pow(2)),
-            (1024, "kB", 1024),
+            (1024u64.pow(3), "GiB", 1024u64.pow(3)),
+            (1024u64.pow(2), "MiB", 1024u64.pow(2)),
+            (1024, "KiB", 1024),
         ] {
             if bytes >= limit {
                 #[expect(
@@ -339,12 +365,22 @@ mod tests {
     };
 
     fn taken(verdict: &Verdict, sweep: Sweep) -> bool {
-        let items = [item("/d/x", 1, verdict.clone())];
-        !plan(&items, sweep).take.is_empty()
+        !plan(&store(&[item("/d/x", 1, verdict.clone())]), sweep)
+            .take
+            .is_empty()
+    }
+
+    /// Items that share nothing.
+    fn store(items: &[Item]) -> Store {
+        Store {
+            items: items.to_vec(),
+            shared: 0,
+        }
     }
 
     fn said(items: &[Item], sweep: Sweep) -> String {
-        report(items, sweep, &plan(items, sweep))
+        let store = store(items);
+        report(&store, sweep, &plan(&store, sweep))
     }
 
     fn kept(any_workspace_exists: bool, recipe: Recipe) -> Option<Evidence<'static>> {
@@ -466,7 +502,10 @@ mod tests {
         type Judge = fn(&str, &std::collections::BTreeSet<String>) -> Verdict;
         let kept = keys(&["proj-0123456789ab"]);
         for (case, judge) in [
-            ("a lock", lock_verdict as Judge),
+            (
+                "a lock",
+                (|stem, kept| lock_verdict(stem, kept, false)) as Judge,
+            ),
             ("a record", kept_verdict),
         ] {
             assert!(taken(&judge("gone-0123456789ab", &kept), LOOK), "{case}");
@@ -480,10 +519,29 @@ mod tests {
 
     #[test]
     fn a_build_claim_is_never_judged_as_a_box_that_is_gone() {
-        let build = format!("build-{}", "ab".repeat(32));
-        assert!(!taken(&lock_verdict(&build, &keys(&[])), WIDE));
+        for build in [
+            format!("build-{}", "ab".repeat(32)),
+            // A role's checkout is claimed by its commit.
+            format!("build-{}", "ab".repeat(20)),
+        ] {
+            assert!(
+                !taken(&lock_verdict(&build, &keys(&[]), true), WIDE),
+                "{build}"
+            );
+        }
         // A workspace called `build` is still a box, judged by its home.
-        assert!(taken(&lock_verdict("build-0123456789ab", &keys(&[])), LOOK));
+        assert!(taken(
+            &lock_verdict("build-0123456789ab", &keys(&[]), false),
+            LOOK
+        ));
+    }
+
+    /// A build lets its claim's file go when it ends; one left is from a
+    /// build that died, and nothing waits on it.
+    #[test]
+    fn a_build_claim_nobody_holds_is_dead() {
+        let build = format!("build-{}", "ab".repeat(32));
+        assert!(taken(&lock_verdict(&build, &keys(&[]), false), LOOK));
     }
 
     #[test]
@@ -493,12 +551,13 @@ mod tests {
             item("/d/unref", 2, Verdict::Unreferenced("nothing".to_owned())),
             item("/d/live", 4, Verdict::Live("in use".to_owned())),
         ];
-        let narrow = plan(&items, LOOK);
+        let store = store(&items);
+        let narrow = plan(&store, LOOK);
         assert_eq!(narrow.take.len(), 1);
         assert_eq!(narrow.take[0].path, PathBuf::from("/d/dead"));
         assert_eq!(narrow.offered, 2);
 
-        let wide = plan(&items, WIDE);
+        let wide = plan(&store, WIDE);
         assert_eq!(wide.take.len(), 2);
         assert_eq!(wide.keep.len(), 1);
         // Already taking it, so there is nothing left to offer.
@@ -590,11 +649,35 @@ mod tests {
             ),
         ];
         let text = said(&items, Sweep::default());
-        assert!(text.contains("2.0 GB reclaimable"), "{text}");
-        assert!(text.contains("1.0 GB kept"), "{text}");
+        assert!(
+            text.contains("2.0 GiB reclaimable of 3.0 GiB in all\n"),
+            "{text}"
+        );
         assert!(text.contains("/d/homes/gone-abc"), "{text}");
         assert!(text.contains("no longer exists"), "{text}");
         assert!(text.contains("gc --delete"), "{text}");
+    }
+
+    /// A box's root and its image share their blocks: neither row counts
+    /// them, since removing one alone gives none back. The total does, once.
+    #[test]
+    fn the_total_counts_once_what_several_items_share() {
+        let store = Store {
+            items: vec![item(
+                "/d/boxes/7",
+                1024 * 1024,
+                Verdict::Dead("pid 7 is gone".to_owned()),
+            )],
+            shared: 4 * 1024 * 1024 * 1024,
+        };
+        let sweep = Sweep::default();
+
+        let text = report(&store, sweep, &plan(&store, sweep));
+
+        assert!(
+            text.contains("1.0 MiB reclaimable of 4.0 GiB in all, 4.0 GiB of it shared\n"),
+            "{text}"
+        );
     }
 
     #[test]
@@ -611,12 +694,12 @@ mod tests {
             Verdict::Unreferenced("no box on this host starts from this image".to_owned()),
         )];
         let offered = said(&items, LOOK);
-        assert!(offered.contains("1.0 GB more"), "{offered}");
+        assert!(offered.contains("1.0 GiB more"), "{offered}");
         assert!(offered.contains("--unreferenced"), "{offered}");
         // Already taking it: there is nothing left to offer.
         let widened = said(&items, WIDE);
         assert!(!widened.contains("--unreferenced"), "{widened}");
-        assert!(widened.contains("1.0 GB reclaimable"), "{widened}");
+        assert!(widened.contains("1.0 GiB reclaimable"), "{widened}");
     }
 
     #[test]
@@ -627,7 +710,8 @@ mod tests {
     #[test]
     fn sizes_read_as_a_person_reads_them() {
         assert_eq!(Bytes(512).to_string(), "512 B");
-        assert_eq!(Bytes(2048).to_string(), "2.0 kB");
-        assert_eq!(Bytes(1024 * 1024 * 3 / 2).to_string(), "1.5 MB");
+        assert_eq!(Bytes(2048).to_string(), "2.0 KiB");
+        assert_eq!(Bytes(1024 * 1024 * 3 / 2).to_string(), "1.5 MiB");
+        assert_eq!(Bytes(1024 * 1024 * 1024 * 5 / 2).to_string(), "2.5 GiB");
     }
 }

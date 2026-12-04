@@ -11,7 +11,7 @@
 //! read, and ENOSYS sends glibc to `clone`, whose flags it can.
 //!
 //! Inherited across `execve` and by every child. The build box gets it
-//! too: it runs package scripts and is on the host's network.
+//! too: it runs package scripts and reaches the network.
 
 use nix::libc;
 use seccompiler::{

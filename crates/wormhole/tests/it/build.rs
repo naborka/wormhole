@@ -42,6 +42,13 @@ fn build_fetches_verifies_and_extracts_the_rootfs() {
         one_image(sandbox.data()).join("bin/hello").exists(),
         "image has no rootfs"
     );
+    let left: Vec<_> = std::fs::read_dir(paths::locks_dir(sandbox.data()))
+        .map(|dir| dir.flatten().map(|entry| entry.file_name()).collect())
+        .unwrap_or_default();
+    assert!(
+        left.is_empty(),
+        "a finished build left its claims: {left:?}"
+    );
 }
 
 /// Arch's bootstrap tarball keeps its root one folder down.

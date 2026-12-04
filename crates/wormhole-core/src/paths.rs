@@ -180,11 +180,12 @@ pub fn build_lock(data_home: &Path, digest: &str) -> PathBuf {
 const BUILD_LOCK_PREFIX: &str = "build-";
 
 /// Whether a lock file's stem is a build's claim rather than a box's. A
-/// build is named by a full digest, a box key ends in a twelve-character
-/// id, so a workspace called `build` cannot be mistaken for one.
+/// build is named by a full digest, or a checkout by its commit; a box key
+/// ends in a twelve-character id, so a workspace called `build` cannot be
+/// mistaken for one.
 pub fn is_build_lock(stem: &str) -> bool {
     stem.strip_prefix(BUILD_LOCK_PREFIX)
-        .is_some_and(|digest| crate::is_lowercase_hex(digest, 64))
+        .is_some_and(|digest| crate::is_lowercase_hex(digest, 64) || crate::source::is_sha(digest))
 }
 
 /// Where a directory is assembled before it is renamed into place.
@@ -355,6 +356,10 @@ mod tests {
         assert!(
             is_build_lock(&stem(build_lock(data, DIGEST))),
             "a build's claim"
+        );
+        assert!(
+            is_build_lock(&stem(build_lock(data, &"ab".repeat(20)))),
+            "a checkout's claim, named by its commit"
         );
         assert!(
             !is_build_lock(&stem(lock_file(data, &box_key(build, &box_id(build, 0))))),

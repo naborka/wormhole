@@ -102,10 +102,10 @@ pub fn resolve(
             (
                 name.clone(),
                 Var {
+                    // Asked or kept, a value is a credential.
+                    secret: var.ask || source == Source::Store,
                     value,
                     source,
-                    // An asked value is a credential, so it is masked.
-                    secret: var.ask,
                 },
             )
         })
@@ -575,6 +575,20 @@ mod tests {
         let table = table(&env);
         assert!(!table.contains("hush"), "{table}");
         assert!(table.contains("••••"), "{table}");
+    }
+
+    /// `wormhole secret set` takes any declared name, asked or not.
+    #[test]
+    fn a_value_from_the_store_is_masked_even_when_never_asked() {
+        let env = resolve(
+            &declared(&[("TOKEN", plain())]),
+            &[],
+            &host(&[]),
+            &host(&[("TOKEN", "hush")]),
+        );
+        assert!(env["TOKEN"].secret);
+        let table = table(&env);
+        assert!(!table.contains("hush"), "{table}");
     }
 
     #[test]
