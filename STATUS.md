@@ -8,7 +8,7 @@ Update it in the same commit as the change. Why things are this way:
 
 Everything in `wormhole help`: `doctor`, `init`, `build`, `box`, `ps`,
 `attach`, `stop`, `rename`, `reset`, `remove`, `role`, `gc`, `secret`,
-`version`, and the panel (bare `wormhole`). The guide explains each one:
+`ssh`, `version`, and the panel (bare `wormhole`). The guide explains each one:
 <https://naborka.github.io/wormhole>.
 
 Five products run in a box: `claude`, `codex`, `grok`, `kilo`, `gemini`. One role

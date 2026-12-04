@@ -19,6 +19,7 @@ mod product;
 mod ps;
 mod roles;
 mod secrets;
+mod ssh;
 mod start;
 mod stop;
 mod wiki;

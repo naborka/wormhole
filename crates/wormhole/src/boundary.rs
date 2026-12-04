@@ -62,14 +62,9 @@ pub fn plan(start: &Start) -> Result<BoxSpec, String> {
         grants.push(mount_plan::Grant::bound(real, ca::CA_BUNDLE_IN_BOX, false));
     }
     if let Some(agent) = &start.ssh {
-        for (source, target) in [
-            (&agent.socket, ssh::AGENT_IN_BOX),
-            (&agent.known_hosts, ssh::KNOWN_HOSTS_IN_BOX),
-        ] {
-            let real = fs::canonicalize(source)
-                .map_err(|e| format!("cannot resolve {}: {e}", source.display()))?;
-            grants.push(mount_plan::Grant::bound(real, target, false));
-        }
+        let real = fs::canonicalize(&agent.dir)
+            .map_err(|e| format!("cannot resolve {}: {e}", agent.dir.display()))?;
+        grants.push(mount_plan::Grant::bound(real, ssh::DIR_IN_BOX, false));
     }
     for (source, relative) in &start.shared_credentials {
         let real = fs::canonicalize(source)
@@ -100,10 +95,28 @@ pub fn plan(start: &Start) -> Result<BoxSpec, String> {
     })
 }
 
-/// Returns the box's exit code.
-pub fn run(spec: &BoxSpec, limits: &limits::Limits) -> Result<i32, String> {
+/// Returns the box's exit code. While the box runs, listens on `ctl_path`
+/// (owner-only, host-side, never mounted in the box) for live SSH agent
+/// start/stop requests from the panel or CLI.
+pub(crate) fn run(
+    spec: &BoxSpec,
+    limits: &limits::Limits,
+    ctl_path: &Path,
+    ssh_agent: &mut crate::ssh_agent::Agent,
+) -> Result<i32, String> {
+    use std::io::{BufRead as _, Write as _};
+    use std::os::fd::AsFd as _;
+    use std::os::unix::fs::PermissionsExt as _;
+    use std::os::unix::net::UnixListener;
+
     let properties = limits.properties().map_err(|e| e.to_string())?;
     let (mut child, _dir) = boxed(spec, &properties)?;
+    let _ = fs::remove_file(ctl_path);
+    let listener = UnixListener::bind(ctl_path)
+        .map_err(|e| format!("cannot bind {}: {e}", ctl_path.display()))?;
+    let _ = fs::set_permissions(ctl_path, fs::Permissions::from_mode(0o600));
+    let _ = listener.set_nonblocking(true);
+
     let mut child = child.spawn().map_err(|e| match e.kind() {
         std::io::ErrorKind::NotFound if !properties.is_empty() => format!(
             "[limits] needs `{SCOPE_MAKER}`, and this host has none: a box is \
@@ -112,10 +125,37 @@ pub fn run(spec: &BoxSpec, limits: &limits::Limits) -> Result<i32, String> {
         _ => format!("cannot spawn the box: {e}"),
     })?;
     let _quiet = ignore_terminal_signals();
-    child
-        .wait()
-        .map(|status| exit_code(wait_outcome(status)))
-        .map_err(|e| format!("cannot wait for the box: {e}"))
+    loop {
+        if let Some(status) = child
+            .try_wait()
+            .map_err(|e| format!("cannot wait for the box: {e}"))?
+        {
+            let _ = fs::remove_file(ctl_path);
+            return Ok(exit_code(wait_outcome(status)));
+        }
+        let mut pfd = [nix::poll::PollFd::new(
+            listener.as_fd(),
+            nix::poll::PollFlags::POLLIN,
+        )];
+        let _ = nix::poll::poll(&mut pfd, nix::poll::PollTimeout::from(100u16));
+        while let Ok((mut stream, _)) = listener.accept() {
+            let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+            let mut line = String::new();
+            let _ = std::io::BufReader::new(&stream).read_line(&mut line);
+            let reply = match line.trim() {
+                "ssh-ensure" => match ssh_agent.ensure_running() {
+                    Ok(()) => "ok\n".to_owned(),
+                    Err(e) => format!("err: {e}\n"),
+                },
+                "ssh-stop" => {
+                    ssh_agent.stop();
+                    "ok\n".to_owned()
+                }
+                other => format!("err: unknown command {other}\n"),
+            };
+            let _ = stream.write_all(reply.as_bytes());
+        }
+    }
 }
 
 /// Runs the build script as root in a box whose root is the image being

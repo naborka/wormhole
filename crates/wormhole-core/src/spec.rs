@@ -40,14 +40,13 @@ pub struct Start {
     pub pidfile: PathBuf,
 }
 
-/// The box's own ssh-agent, running on the host.
+/// The box's own ssh-agent and sanitized SSH config, running on the host.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SshAgent {
-    /// Bound at [`crate::ssh::AGENT_IN_BOX`].
-    pub socket: PathBuf,
-    /// Bound at [`crate::ssh::KNOWN_HOSTS_IN_BOX`].
-    pub known_hosts: PathBuf,
-    /// The only servers the agent signs for.
+    /// Bound read-only at [`crate::ssh::DIR_IN_BOX`]. Holds `agent.sock`,
+    /// `known_hosts`, `config`, and `keys/`.
+    pub dir: PathBuf,
+    /// The only servers the agent signs for (empty when no hosts are granted yet).
     pub hosts: Vec<String>,
 }
 

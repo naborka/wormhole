@@ -471,6 +471,7 @@ pub fn a_record(workspace: &Path, id: &str, alias: Option<&str>) -> wormhole_cor
         alias: alias.map(str::to_owned),
         name: Some("architect".to_owned()),
         agent: Some("claude".to_owned()),
+        ssh_hosts: None,
         created_unix: 1,
         started_unix: 2,
     }

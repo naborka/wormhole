@@ -295,6 +295,7 @@ pub(crate) fn run_box(args: &[String]) -> ! {
             alias: box_alias.clone(),
             name: manifest.name.clone(),
             agent: product.map(|product| product.name.to_owned()),
+            ssh_hosts: None,
             created_unix: now,
             started_unix: now,
         },
@@ -371,10 +372,31 @@ pub(crate) fn run_box(args: &[String]) -> ! {
     )
     .unwrap_or_else(|e| fail(&e));
     // Held, like the claim, until this process exits, and the agent with it.
-    let agent = manifest.access.ssh.as_ref().map(|lent| {
-        let known = seed::expand_home("~/.ssh/known_hosts").unwrap_or_else(|e| fail(&e));
-        ssh_agent::start(lent, Path::new(&known), &box_dir).unwrap_or_else(|e| fail(&e))
-    });
+    let ssh_store = ssh_agent::try_read_store().unwrap_or_else(|e| fail(&e));
+    let box_ssh_hosts = read_record(&data_home, &box_key)
+        .ok()
+        .and_then(|record| record.ssh_hosts);
+    let (manifest_ssh_hosts, manifest_ssh_key) = match &manifest.access.ssh {
+        Some(ssh) => (ssh.hosts.as_slice(), ssh.key.as_deref()),
+        None => (&[][..], None),
+    };
+    let effective_ssh = wormhole_core::ssh::effective_hosts(
+        box_ssh_hosts.as_deref(),
+        &ssh_store.defaults,
+        manifest_ssh_hosts,
+    );
+    let mut agent = ssh_agent::start_for_box(
+        &effective_ssh,
+        manifest_ssh_key,
+        &box_dir,
+        roles::someone_is_present(),
+    )
+    .unwrap_or_else(|e| fail(&e));
+    let mut env = boxenv::to_env(&baked);
+    if !effective_ssh.is_empty() {
+        env.entry(wormhole_core::ssh::AUTH_SOCK.to_owned())
+            .or_insert_with(|| wormhole_core::ssh::AGENT_IN_BOX.to_owned());
+    }
     // A read-only root is the image itself, shared by every box using it.
     let root = match manifest.runtime.rootfs {
         run::RootMode::Readonly => image.clone(),
@@ -392,9 +414,9 @@ pub(crate) fn run_box(args: &[String]) -> ! {
         ca: seed::host_ca(&manifest)
             .unwrap_or_else(|e| fail(&e))
             .inspect(|bundle| println!("trusting host CA bundle {bundle}")),
-        ssh: agent.as_ref().map(|agent| agent.lent.clone()),
+        ssh: Some(agent.lent.clone()),
         dns: manifest.access.dns,
-        env: boxenv::to_env(&baked),
+        env,
         command,
         pidfile: box_dir.join("init.pid"),
     };
@@ -408,7 +430,13 @@ pub(crate) fn run_box(args: &[String]) -> ! {
         println!("{banner}");
     }
     write_baked_env(&box_dir, &baked);
-    let code = boundary::run(&planned, &manifest.limits).unwrap_or_else(|e| {
+    let code = boundary::run(
+        &planned,
+        &manifest.limits,
+        &paths::box_ctl(&box_dir),
+        &mut agent,
+    )
+    .unwrap_or_else(|e| {
         eprintln!("wormhole: {e}");
         TOOL_FAILED
     });

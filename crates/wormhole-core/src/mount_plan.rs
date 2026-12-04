@@ -419,11 +419,24 @@ pub fn compute(
         target: workspace.to_owned(),
         rw: true,
     });
-    for g in grants {
+    for g in &grants {
         ops.push(MountOp::Bind {
             source: g.resolved.clone(),
             target: g.target.clone(),
             rw: g.rw,
+        });
+    }
+    if grants
+        .iter()
+        .any(|g| g.target == Path::new(crate::ssh::DIR_IN_BOX))
+    {
+        ops.push(MountOp::File {
+            target: PathBuf::from(crate::ssh::CONFIG_DROPIN_IN_BOX),
+            content: crate::ssh::CONFIG_DROPIN_CONTENT.to_owned(),
+        });
+        ops.push(MountOp::Symlink {
+            link: PathBuf::from(crate::ssh::KNOWN_HOSTS_IN_BOX),
+            to: PathBuf::from(crate::ssh::KNOWN_HOSTS_LINK_TARGET),
         });
     }
     if let Root::ImageReadOnly(image) = root {

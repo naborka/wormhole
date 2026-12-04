@@ -468,6 +468,7 @@ mod tests {
             alias: None,
             name: None,
             agent: None,
+            ssh_hosts: None,
             created_unix: 1,
             started_unix: 1,
         };

@@ -210,21 +210,24 @@ mod on {
     pub const ROLES: u16 = 1 << 1;
     pub const STORE: u16 = 1 << 2;
     pub const SECRETS: u16 = 1 << 3;
-    pub const DOCTOR: u16 = 1 << 4;
+    pub const SSH: u16 = 1 << 4;
+    pub const DOCTOR: u16 = 1 << 5;
     /// A list to pick one thing from.
-    pub const PICK: u16 = 1 << 5;
+    pub const PICK: u16 = 1 << 6;
     /// A block of text with something to agree to.
-    pub const CONFIRM: u16 = 1 << 6;
+    pub const CONFIRM: u16 = 1 << 7;
     /// A block of text with nothing to agree to.
-    pub const MESSAGE: u16 = 1 << 7;
+    pub const MESSAGE: u16 = 1 << 8;
     /// What a start can be told, a line each.
-    pub const FORM: u16 = 1 << 8;
+    pub const FORM: u16 = 1 << 9;
     /// One line being typed. Every letter is text, so it is in no group.
-    pub const ASK: u16 = 1 << 9;
+    pub const ASK: u16 = 1 << 10;
+    /// A multi-select checklist (space toggles, enter applies).
+    pub const CHECK: u16 = 1 << 11;
 
-    pub const TABS: u16 = BOXES | ROLES | STORE | SECRETS | DOCTOR;
+    pub const TABS: u16 = BOXES | ROLES | STORE | SECRETS | SSH | DOCTOR;
     /// Every screen with a cursor on rows.
-    pub const LISTS: u16 = TABS | PICK | FORM;
+    pub const LISTS: u16 = TABS | PICK | FORM | CHECK;
     pub const PAGES: u16 = CONFIRM | MESSAGE;
     pub const EVERY: u16 = LISTS | PAGES;
 }
@@ -279,7 +282,8 @@ const fn quiet(cap: &'static str, press: Press, key: Key, does: &'static str, on
 }
 
 use on::{
-    ASK, BOXES, CONFIRM, DOCTOR, EVERY, FORM, LISTS, PAGES, PICK, ROLES, SECRETS, STORE, TABS,
+    ASK, BOXES, CHECK, CONFIRM, DOCTOR, EVERY, FORM, LISTS, PAGES, PICK, ROLES, SECRETS, SSH,
+    STORE, TABS,
 };
 
 /// In the order the hint line shows them, which is the order it loses
@@ -309,6 +313,7 @@ const BINDINGS: &[Binding] = &[
     ),
     bind("enter", Press::Enter, Key::Enter, "join, or start", BOXES),
     bind("n", Press::Typed('n'), Key::New, "new", BOXES),
+    bind("s", Press::Typed('s'), Key::Ssh, "ssh", BOXES),
     bind("d", Press::Typed('d'), Key::Stop, "stop", BOXES),
     bind("N", Press::Typed('N'), Key::Rename, "rename", BOXES),
     bind("r", Press::Typed('r'), Key::Reset, "reset", BOXES),
@@ -332,12 +337,21 @@ const BINDINGS: &[Binding] = &[
     ),
     bind("s", Press::Typed('s'), Key::Add, "keep one", SECRETS),
     bind("x", Press::Typed('x'), Key::Remove, "forget", SECRETS),
+    bind("t", Press::Typed('t'), Key::Trust, "trust", SSH),
+    bind("d", Press::Typed('d'), Key::Toggle, "default", SSH),
+    bind("a", Press::Typed('a'), Key::Add, "add host", SSH),
+    bind("x", Press::Typed('x'), Key::Remove, "remove", SSH),
+    bind("r", Press::Typed('r'), Key::Reset, "reload", SSH),
     bind("r", Press::Typed('r'), Key::Reset, "probe again", DOCTOR),
     bind("tab", Press::Tab, Key::NextTab, "next tab", TABS),
     bind("/", Press::Typed('/'), Key::Filter, "filter", TABS),
     bind(":", Press::Typed(':'), Key::Palette, "commands", TABS),
     bind("q", Press::Typed('q'), Key::Quit, "quit", TABS),
     quiet("esc", Press::Escape, Key::Cancel, "clear or quit", TABS),
+    bind("space", Press::Typed(' '), Key::Toggle, "toggle", CHECK),
+    bind("enter", Press::Enter, Key::Enter, "apply", CHECK),
+    bind("q", Press::Typed('q'), Key::Quit, "back", CHECK),
+    quiet("esc", Press::Escape, Key::Cancel, "back", CHECK),
     bind("enter", Press::Enter, Key::Enter, "choose", PICK),
     bind("/", Press::Typed('/'), Key::Filter, "filter", PICK),
     bind("q", Press::Typed('q'), Key::Quit, "back", PICK),
@@ -415,15 +429,17 @@ pub enum Tab {
     Roles,
     Store,
     Secrets,
+    Ssh,
     Doctor,
 }
 
 impl Tab {
-    pub const ALL: [Tab; 5] = [
+    pub const ALL: [Tab; 6] = [
         Tab::Boxes,
         Tab::Roles,
         Tab::Store,
         Tab::Secrets,
+        Tab::Ssh,
         Tab::Doctor,
     ];
 
@@ -434,6 +450,7 @@ impl Tab {
             Tab::Roles => "roles",
             Tab::Store => "store",
             Tab::Secrets => "secrets",
+            Tab::Ssh => "ssh",
             Tab::Doctor => "host",
         }
     }
@@ -445,6 +462,7 @@ impl Tab {
             Tab::Roles => on::ROLES,
             Tab::Store => on::STORE,
             Tab::Secrets => on::SECRETS,
+            Tab::Ssh => on::SSH,
             Tab::Doctor => on::DOCTOR,
         }
     }
@@ -610,6 +628,12 @@ enum Key {
     /// Reset a box, or run the probes again: what this tab starts over.
     Reset,
     Rename,
+    /// Open per-box SSH host checklist.
+    Ssh,
+    /// Verify and trust an SSH host's fingerprint.
+    Trust,
+    /// Toggle a default or checklist item.
+    Toggle,
     /// Widen what the store would give back to what nothing references.
     Widen,
     Filter,
@@ -641,6 +665,12 @@ pub enum Act {
     /// Empty this box's home, keeping the box itself.
     Reset(String),
     Rename(String, String),
+    /// Toggle whether an SSH host is granted by default to boxes.
+    ToggleSshDefault(String),
+    /// Remove a custom SSH host (and clear its default flag).
+    RemoveSsh(String),
+    /// Set a box's explicit SSH host list (live-applied if running).
+    SetBoxSsh(String, Vec<String>),
 }
 
 impl Act {
@@ -648,7 +678,12 @@ impl Act {
     /// be undone by doing it again: a stopped box starts, a name changes.
     fn question(&self) -> Option<String> {
         match self {
-            Act::Stop(_) | Act::Rename(..) | Act::Keep(..) => None,
+            Act::Stop(_)
+            | Act::Rename(..)
+            | Act::Keep(..)
+            | Act::ToggleSshDefault(_)
+            | Act::SetBoxSsh(..) => None,
+            Act::RemoveSsh(name) => Some(format!("remove custom SSH host {name}?")),
             Act::Remove(id) => Some(format!(
                 "remove box {id}? its home goes with it — history, logins, \
                  and whatever the agent installed."
@@ -688,6 +723,14 @@ impl Act {
             Act::Keep(name, _) => format!("{name} kept for every box"),
             Act::Forget(name) => format!("{name} forgotten"),
             Act::Sweep(_) => "the store gave back what it could prove".to_owned(),
+            Act::ToggleSshDefault(name) => format!("updated default SSH host {name}"),
+            Act::RemoveSsh(name) => format!("removed SSH host {name}"),
+            Act::SetBoxSsh(id, hosts) if hosts.is_empty() => {
+                format!("box {id}: SSH access cleared")
+            }
+            Act::SetBoxSsh(id, hosts) => {
+                format!("box {id}: SSH hosts set to {}", hosts.join(", "))
+            }
         }
     }
 }
@@ -721,6 +764,12 @@ pub enum Action {
     Keep,
     /// Ask for a name for this box, then set it.
     Name(String),
+    /// Open per-box SSH host checklist for this box id.
+    BoxSsh(String),
+    /// Scan and interactively trust this SSH host's fingerprint.
+    TrustSsh(String),
+    /// Ask for a custom SSH host (`[user@]host[:port]`) to add.
+    AddSsh,
     Quit,
     /// Do this, then report through [`Panel::acted`]. Made only by
     /// [`Panel::put`], once any question the act carries is answered.
@@ -821,6 +870,11 @@ fn box_detail(entry: &Listing, exists: &dyn Fn(&Path) -> bool) -> Vec<Detail> {
             Some(source) => Detail::said("role", source),
             None => Detail::said("role", "this workspace's wormhole.toml").toned(Tone::Dim),
         },
+        match record.ssh_hosts.as_deref() {
+            Some([]) => Detail::said("ssh", "none").toned(Tone::Dim),
+            Some(hosts) => Detail::said("ssh", hosts.join(", ")),
+            None => Detail::said("ssh", "defaults").toned(Tone::Dim),
+        },
         Detail::said("workspaces", ""),
     ];
     for one in home::served(record, exists) {
@@ -874,7 +928,7 @@ impl Panel {
                 .shown_boxes()
                 .map(|entry| entry.record.id.clone())
                 .collect(),
-            Tab::Roles | Tab::Store | Tab::Secrets | Tab::Doctor => {
+            Tab::Roles | Tab::Store | Tab::Secrets | Tab::Ssh | Tab::Doctor => {
                 self.sheet_rows().map(|row| row.key.clone()).collect()
             }
         }
@@ -884,7 +938,7 @@ impl Panel {
     fn all(&self) -> usize {
         match self.tab {
             Tab::Boxes => self.boxes.len(),
-            Tab::Roles | Tab::Store | Tab::Secrets | Tab::Doctor => self
+            Tab::Roles | Tab::Store | Tab::Secrets | Tab::Ssh | Tab::Doctor => self
                 .sheets
                 .get(&self.tab)
                 .map_or(0, |sheet| sheet.rows.len()),
@@ -1026,6 +1080,7 @@ impl Panel {
             )),
             (Key::Remove, None) => self.put(Act::Remove(id)),
             (Key::Reset, None) => self.put(Act::Reset(id)),
+            (Key::Ssh, _) => Action::BoxSsh(id),
             _ => Action::Redraw,
         }
     }
@@ -1046,6 +1101,11 @@ impl Panel {
             (Tab::Roles, Key::Remove, Some(name)) => self.put(Act::Uninstall(name)),
             (Tab::Secrets, Key::Add, _) => Action::Keep,
             (Tab::Secrets, Key::Remove, Some(name)) => self.put(Act::Forget(name)),
+            (Tab::Ssh, Key::Trust, Some(name)) => Action::TrustSsh(name),
+            (Tab::Ssh, Key::Toggle, Some(name)) => self.put(Act::ToggleSshDefault(name)),
+            (Tab::Ssh, Key::Add, _) => Action::AddSsh,
+            (Tab::Ssh, Key::Remove, Some(name)) => self.put(Act::RemoveSsh(name)),
+            (Tab::Ssh, Key::Reset, _) => Action::Gather(Tab::Ssh),
             _ => Action::Redraw,
         }
     }
@@ -1171,7 +1231,7 @@ impl Panel {
                     .unwrap_or_default(),
                 ..ListView::default()
             },
-            Tab::Roles | Tab::Store | Tab::Secrets | Tab::Doctor => {
+            Tab::Roles | Tab::Store | Tab::Secrets | Tab::Ssh | Tab::Doctor => {
                 let sheet = self.sheets.get(&self.tab);
                 let on = self.key();
                 ListView {
@@ -1485,6 +1545,78 @@ pub fn secrets_sheet(names: &[String]) -> Sheet {
     }
 }
 
+/// Summary of one host SSH entry for [`ssh_sheet`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SshRowInfo {
+    pub alias: String,
+    pub target: String,
+    pub key: Option<String>,
+    pub trusted: bool,
+    pub proxy: Option<String>,
+    pub is_default: bool,
+    pub is_custom: bool,
+}
+
+#[must_use]
+pub fn ssh_sheet(hosts: &[SshRowInfo]) -> Sheet {
+    Sheet {
+        columns: columns(
+            ["HOST", "TARGET", "TRUST", "DEFAULT"],
+            [
+                Fit::Flex(Keeps::Start),
+                Fit::Flex(Keeps::Start),
+                Fit::Fixed,
+                Fit::Fixed,
+            ],
+        ),
+        rows: hosts
+            .iter()
+            .map(|h| {
+                let (trust_word, tone) = if h.proxy.is_some() {
+                    ("proxy", Tone::Bad)
+                } else if h.trusted {
+                    ("trusted", Tone::Good)
+                } else {
+                    ("untrusted", Tone::Dim)
+                };
+                let def = if h.is_default { "yes" } else { "-" };
+                let source = if h.is_custom {
+                    "wormhole ssh.toml"
+                } else {
+                    "~/.ssh/config"
+                };
+                let mut detail = vec![
+                    Detail::said("host", h.alias.as_str()),
+                    Detail::said("target", h.target.as_str()),
+                    Detail::or_dash("key", h.key.as_deref()),
+                    Detail::said("trust", trust_word).toned(tone),
+                    Detail::said("default", def),
+                    Detail::said("source", source),
+                ];
+                if let Some(proxy) = &h.proxy {
+                    detail.push(
+                        Detail::said("note", format!("{proxy} is not allowed in boxes"))
+                            .toned(Tone::Bad),
+                    );
+                }
+                SheetRow {
+                    key: h.alias.clone(),
+                    cells: vec![
+                        h.alias.clone(),
+                        h.target.clone(),
+                        trust_word.to_owned(),
+                        def.to_owned(),
+                    ],
+                    tone,
+                    detail,
+                }
+            })
+            .collect(),
+        empty: "no SSH hosts found in ~/.ssh/config; press a to add one".to_owned(),
+        summary: None,
+    }
+}
+
 /// The host tab: the words and the verdict `wormhole doctor` prints.
 #[must_use]
 pub fn doctor_sheet(verdict: &crate::doctor::Verdict) -> Sheet {
@@ -1609,6 +1741,34 @@ impl Panel {
         if let (Tab::Secrets, Some(name)) = (self.tab, &row) {
             let (remove, forget) = (format!("secret remove {name}"), Act::Forget(name.clone()));
             add("forget this secret", &remove, Action::Ask(forget));
+        }
+
+        add("ssh hosts", "ssh list", Action::Goto(Tab::Ssh));
+        add("add a custom ssh host", "ssh add HOST", Action::AddSsh);
+        if let (Tab::Ssh, Some(name)) = (self.tab, &row) {
+            add(
+                "verify and trust this ssh host",
+                &format!("ssh trust {name}"),
+                Action::TrustSsh(name.clone()),
+            );
+            add(
+                "toggle default ssh host",
+                &format!("ssh default {name}"),
+                Action::Ask(Act::ToggleSshDefault(name.clone())),
+            );
+            add(
+                "remove custom ssh host",
+                &format!("ssh remove {name}"),
+                Action::Ask(Act::RemoveSsh(name.clone())),
+            );
+        }
+        if let Some(entry) = self.here() {
+            let id = entry.record.id.clone();
+            add(
+                "configure ssh hosts for this box",
+                &format!("ssh grant {id}"),
+                Action::BoxSsh(id),
+            );
         }
 
         add(
@@ -1885,6 +2045,92 @@ impl Screen for Form {
     }
 }
 
+/// One toggleable row in [`Checklist`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheckItem {
+    pub key: String,
+    pub label: String,
+    pub detail: String,
+    pub checked: bool,
+    pub tone: Tone,
+}
+
+/// A multi-select list: `space` toggles, `enter` applies, `q`/`esc` cancels.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Checklist {
+    heading: String,
+    items: Vec<CheckItem>,
+    at: usize,
+}
+
+impl Checklist {
+    #[must_use]
+    pub fn new(heading: impl Into<String>, items: Vec<CheckItem>) -> Self {
+        Self {
+            heading: heading.into(),
+            items,
+            at: 0,
+        }
+    }
+
+    fn selected_keys(&self) -> Vec<String> {
+        self.items
+            .iter()
+            .filter(|i| i.checked)
+            .map(|i| i.key.clone())
+            .collect()
+    }
+}
+
+impl Screen for Checklist {
+    type Done = Option<Vec<String>>;
+
+    fn view(&self) -> View<'_> {
+        let rows = self
+            .items
+            .iter()
+            .map(|item| {
+                let mark = if item.checked { "[x]" } else { "[ ]" };
+                Row {
+                    cells: vec![mark.to_owned(), item.label.clone(), item.detail.clone()],
+                    tone: item.tone,
+                }
+            })
+            .collect();
+        View::List(ListView {
+            heading: self.heading.clone(),
+            columns: columns(
+                ["", "HOST", "TARGET"],
+                [Fit::Fixed, Fit::Flex(Keeps::Start), Fit::Flex(Keeps::Start)],
+            ),
+            rows,
+            selected: (!self.items.is_empty()).then_some(self.at),
+            empty: "no SSH hosts found in ~/.ssh/config; add one on the ssh tab".to_owned(),
+            hints: hints_for(on::CHECK),
+            ..ListView::default()
+        })
+    }
+
+    fn update(&mut self, press: Press, seen: Seen) -> Step<Self::Done> {
+        match command(press, on::CHECK) {
+            Some(Key::Quit | Key::Cancel) => Step::Done(None),
+            Some(Key::Help) => Step::Read(keys_page(on::CHECK)),
+            Some(Key::Enter) => Step::Done(Some(self.selected_keys())),
+            Some(Key::Toggle) => {
+                if let Some(item) = self.items.get_mut(self.at) {
+                    item.checked = !item.checked;
+                }
+                Step::Stay
+            }
+            Some(key) if !self.items.is_empty() => {
+                self.at = step(self.at, self.items.len() - 1, seen.page, key);
+                Step::Stay
+            }
+            _ => Step::Stay,
+        }
+    }
+}
+
 /// One line of text being typed: a name for a box, a role to install, a
 /// secret to keep.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1918,6 +2164,12 @@ impl Ask {
     #[must_use]
     pub fn secret() -> Ask {
         Ask::new("keep a value for which variable?")
+    }
+
+    /// Custom SSH host (`[user@]host[:port]`) to add to `~/.config/wormhole/ssh.toml`.
+    #[must_use]
+    pub fn ssh_host() -> Ask {
+        Ask::new("add SSH host ([user@]host[:port]):")
     }
 
     /// The value of the secret `name`, never drawn.
@@ -2122,7 +2374,7 @@ pub fn preview(manifest: &Manifest, source: &str, image_ready: bool) -> String {
     match &manifest.access.ssh {
         Some(ssh) => text.push_str(&format!(
             "  ssh: {} signs in to {} only; the key stays on this machine\n",
-            ssh.key,
+            ssh.key.as_deref().unwrap_or("host ssh key"),
             ssh.hosts.join(", ")
         )),
         None => text.push_str("  ssh: no key\n"),
@@ -2557,6 +2809,7 @@ mod tests {
                         alias: None,
                         name: None,
                         agent: None,
+                        ssh_hosts: None,
                         created_unix: 0,
                         started_unix: *started,
                     },
@@ -3119,6 +3372,7 @@ mod tests {
             Tab::Roles,
             Tab::Store,
             Tab::Secrets,
+            Tab::Ssh,
             Tab::Doctor,
             Tab::Boxes,
         ] {
@@ -3143,7 +3397,7 @@ mod tests {
         let list = view_of(&panel);
         assert_eq!(list.rows[list.selected.expect("a cursor")].cells, ["java"]);
 
-        for _ in 0..4 {
+        for _ in 0..5 {
             panel.update(Press::Tab, ROOMY);
         }
         assert_eq!(panel.tab(), Tab::Boxes);
@@ -3216,6 +3470,7 @@ mod tests {
             Action::Do(Act::Forget("GITHUB_TOKEN".to_owned()))
         );
 
+        assert_eq!(panel.update(Press::Tab, ROOMY), Action::Gather(Tab::Ssh));
         assert_eq!(panel.update(Press::Tab, ROOMY), Action::Gather(Tab::Doctor));
         assert_eq!(
             panel.update(Press::Typed('r'), ROOMY),
@@ -3258,7 +3513,7 @@ mod tests {
         panel.update(Press::Tab, ROOMY);
         panel.show(Tab::Roles, sheet(&["alphaca", "java"]));
         assert_eq!(view_of(&panel).rows.len(), 2);
-        for _ in 0..4 {
+        for _ in 0..5 {
             panel.update(Press::Tab, ROOMY);
         }
         assert_eq!(view_of(&panel).rows.len(), 2);
@@ -3625,5 +3880,66 @@ mod tests {
         assert!(text_of(&view_of(&panel)).contains("running (pid 7)"));
         panel.update(Press::Typed('j'), ROOMY);
         assert!(text_of(&view_of(&panel)).contains("idle"));
+    }
+
+    #[test]
+    fn checklist_toggles_and_returns_selected_keys() {
+        let mut list = Checklist::new(
+            "SSH hosts",
+            vec![
+                CheckItem {
+                    key: "github.com".to_owned(),
+                    label: "github.com".to_owned(),
+                    detail: "git@github.com".to_owned(),
+                    checked: true,
+                    tone: Tone::Good,
+                },
+                CheckItem {
+                    key: "prod".to_owned(),
+                    label: "prod".to_owned(),
+                    detail: "deploy@185.114.48.232:2222".to_owned(),
+                    checked: false,
+                    tone: Tone::Dim,
+                },
+            ],
+        );
+        assert_eq!(list.update(Press::Typed('j'), ROOMY), Step::Stay);
+        assert_eq!(list.update(Press::Typed(' '), ROOMY), Step::Stay);
+        assert_eq!(
+            list.update(Press::Enter, ROOMY),
+            Step::Done(Some(vec!["github.com".to_owned(), "prod".to_owned()]))
+        );
+        assert_eq!(list.update(Press::Typed('q'), ROOMY), Step::Done(None));
+    }
+
+    #[test]
+    fn ssh_tab_bindings_and_box_ssh_key() {
+        let mut panel = boxes(&[Some(7)]);
+        assert_eq!(
+            panel.update(Press::Typed('s'), ROOMY),
+            Action::BoxSsh(panel.boxes[0].record.id.clone())
+        );
+        assert_eq!(panel.goto(Tab::Ssh), Action::Gather(Tab::Ssh));
+        panel.show(
+            Tab::Ssh,
+            ssh_sheet(&[SshRowInfo {
+                alias: "prod".to_owned(),
+                target: "deploy@185.114.48.232:2222".to_owned(),
+                key: Some("/home/n/.ssh/id_ed25519".to_owned()),
+                trusted: false,
+                proxy: None,
+                is_default: false,
+                is_custom: true,
+            }]),
+        );
+        assert_eq!(
+            panel.update(Press::Typed('t'), ROOMY),
+            Action::TrustSsh("prod".to_owned())
+        );
+        assert_eq!(
+            panel.update(Press::Typed('d'), ROOMY),
+            Action::Do(Act::ToggleSshDefault("prod".to_owned()))
+        );
+        assert_eq!(panel.update(Press::Typed('a'), ROOMY), Action::AddSsh);
     }
 }

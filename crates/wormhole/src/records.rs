@@ -75,13 +75,17 @@ pub(crate) fn report_problems(problems: &[String]) {
 /// workspace the box ran in before.
 pub(crate) fn write_record(data_home: &Path, record: home::Record) {
     let record = match read_record(data_home, &record.key) {
-        Ok(kept) => home::Record {
-            created_unix: Some(kept.created_unix)
-                .filter(|created| *created != 0)
-                .unwrap_or(record.created_unix),
-            earlier: kept.ran_in(&record.workspace).earlier,
-            ..record
-        },
+        Ok(mut kept) => {
+            let kept_ssh = kept.ssh_hosts.take();
+            home::Record {
+                created_unix: Some(kept.created_unix)
+                    .filter(|created| *created != 0)
+                    .unwrap_or(record.created_unix),
+                earlier: kept.ran_in(&record.workspace).earlier,
+                ssh_hosts: record.ssh_hosts.or(kept_ssh),
+                ..record
+            }
+        }
         Err(_) => record,
     };
     write_box_record(data_home, &record).unwrap_or_else(|e| fail(&e));

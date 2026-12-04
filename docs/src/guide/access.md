@@ -179,24 +179,32 @@ those keys open. Lend a key with `[access.ssh]` instead.
 
 ## SSH keys
 
+Manage SSH hosts dynamically from the panel (the `ssh` tab, or `s` on any box)
+or with `wormhole ssh`:
+
+- Wormhole reads your host `~/.ssh/config` (and its `Include` files) and
+  resolves each selected alias with `ssh -G` on the host. Your real
+  `~/.ssh/config` never enters the box.
+- Inside the box, `/run/wormhole-ssh` is mounted read-only with a
+  destination-constrained `ssh-agent` socket, verified `known_hosts` lines,
+  public keys only (for `IdentitiesOnly yes`), and a minimal sanitized config
+  containing only the hosts granted to that box (`ForwardAgent no`).
+- Unknown host keys are never trusted silently. Pressing `t` on the `ssh` tab
+  (or granting an untrusted host, or starting a box on a terminal) scans the
+  host key, displays its SHA-256 fingerprint, and writes it to
+  `~/.ssh/known_hosts` only after you confirm.
+- Per-box SSH grants live in the box's host-side record and apply live to
+  running boxes (new connections use the updated keys immediately; existing
+  sessions stay open until closed).
+
+You can still declare static hosts in a manifest if desired (`key` is optional
+when `~/.ssh/config` resolves it):
+
 ```toml
 [access.ssh]
-key = "~/.ssh/id_ed25519"
 hosts = ["github.com"]
 ```
 
-Each start runs an ssh-agent of the box's own on your machine and adds
-the key to it with `ssh-add -h` for each host. The box gets the agent's
-socket, as `SSH_AUTH_SOCK`, and the lines of your `~/.ssh/known_hosts`
-for those hosts. It never gets the key file, so the key cannot be
-copied out.
-
-The agent signs only on a connection to a listed host, proved by that
-host's key. Not to your machine's sshd, not to any other server, even
-on `network = "host"`. It loads no PKCS#11 or FIDO library a box asks
-for. It dies with the start.
-
-A key with a passphrase asks for it at every start: use a key of its own
-for git. A host missing from `known_hosts` stops the start; connect to it
-once from your machine. Your `~/.ssh/config` does not reach the box, so
-use the real host name in remotes, not an alias.
+Each box with granted hosts runs its own `ssh-agent` on the host with `-P none`
+(loads no PKCS#11 or FIDO library) and `ssh-add -h` destination constraints per
+key. It dies with the box. `ProxyJump` and `ProxyCommand` are refused.

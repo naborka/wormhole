@@ -114,6 +114,11 @@ pub fn secrets_file(config_home: &Path) -> PathBuf {
     config_home.join("wormhole/secrets.toml")
 }
 
+/// Host-side SSH defaults and custom host entries, never a box's.
+pub fn ssh_file(config_home: &Path) -> PathBuf {
+    config_home.join("wormhole/ssh.toml")
+}
+
 /// Named by the commit, not by the role: two roles pinned to one commit
 /// share one checkout and one approval.
 pub fn checkout_dir(data_home: &Path, sha: &str) -> PathBuf {
@@ -168,6 +173,16 @@ pub fn box_lock(box_dir: &Path) -> PathBuf {
 
 pub fn baked_env(box_dir: &Path) -> PathBuf {
     box_dir.join("env.toml")
+}
+
+/// Host-side control socket for live updates to a running box. Never mounted in the box.
+pub fn box_ctl(box_dir: &Path) -> PathBuf {
+    box_dir.join("ctl.sock")
+}
+
+/// Host-side directory bind-mounted read-only at `/run/wormhole-ssh` inside the box.
+pub fn box_ssh_dir(box_dir: &Path) -> PathBuf {
+    box_dir.join("ssh")
 }
 
 /// The file whose lock means "this process is building what `digest` names".

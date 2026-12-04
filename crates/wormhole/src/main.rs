@@ -62,6 +62,7 @@ const COMMANDS: &[(&str, Command)] = &[
     ("role", roles::role_cmd),
     ("gc", gc_cmd),
     ("secret", secret_cmd),
+    ("ssh", ssh_agent::ssh_cmd),
 ];
 
 fn main() {
@@ -266,6 +267,13 @@ impl panel::Host for Machine {
                     ..tui::Sheet::default()
                 },
             },
+            tui::Tab::Ssh => match ssh_agent::discover_hosts() {
+                Ok(hosts) => tui::ssh_sheet(&ssh_agent::to_tui_rows(&hosts)),
+                Err(why) => tui::Sheet {
+                    empty: why,
+                    ..tui::Sheet::default()
+                },
+            },
             tui::Tab::Doctor => tui::doctor_sheet(&doctor::evaluate(probes::run_all())),
         }
     }
@@ -280,6 +288,13 @@ impl panel::Host for Machine {
             tui::Act::Keep(name, value) => return keep_secret(name, value),
             tui::Act::Forget(name) => return forget_secret(name),
             tui::Act::Sweep(widened) => return sweep_store(data_home, *widened),
+            tui::Act::ToggleSshDefault(alias) => {
+                return ssh_agent::toggle_default(alias).map(|_| ());
+            }
+            tui::Act::RemoveSsh(alias) => return ssh_agent::remove_custom(alias),
+            tui::Act::SetBoxSsh(id, hosts) => {
+                return ssh_agent::set_box_ssh(data_home, id, hosts.clone());
+            }
             tui::Act::Remove(id) | tui::Act::Reset(id) | tui::Act::Rename(id, _) => id,
         };
         // The panel always hands an id, and an id names its box from
@@ -301,6 +316,26 @@ impl panel::Host for Machine {
 
     fn install(&mut self, reference: &str) -> Result<(), String> {
         roles::install(reference)
+    }
+
+    fn add_ssh(&mut self, spec: &str) -> Result<(), String> {
+        ssh_agent::add_custom(spec).map(|_| ())
+    }
+
+    fn scan_ssh(&mut self, alias: &str) -> Result<(String, String), String> {
+        ssh_agent::scan_for_panel(alias)
+    }
+
+    fn save_ssh_trust(&mut self, raw_lines: &str) -> Result<(), String> {
+        ssh_agent::append_known_hosts(raw_lines).map(|_| ())
+    }
+
+    fn box_ssh_items(&mut self, id: &str) -> Result<Vec<tui::CheckItem>, String> {
+        ssh_agent::box_ssh_checklist(&self.data_home, id)
+    }
+
+    fn untrusted_ssh(&mut self, aliases: &[String]) -> Vec<String> {
+        ssh_agent::untrusted_aliases(aliases)
     }
 }
 

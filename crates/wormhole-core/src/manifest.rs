@@ -169,9 +169,11 @@ pub struct Access {
 #[serde(deny_unknown_fields)]
 pub struct Ssh {
     /// The private key's host path. `~` is expanded by the caller.
-    pub key: String,
-    /// The only servers the agent signs for. Each must be in the host's
-    /// `~/.ssh/known_hosts`: the constraint is checked against its key.
+    /// When omitted, resolved from the host's `~/.ssh/config` via `ssh -G`.
+    #[serde(default)]
+    pub key: Option<String>,
+    /// The only servers the agent signs for. Each must be in `known_hosts`
+    /// (or trusted interactively): the constraint is checked against its key.
     pub hosts: Vec<String>,
 }
 
@@ -1013,8 +1015,17 @@ mod tests {
         assert_eq!(
             manifest.access.ssh,
             Some(Ssh {
-                key: "~/.ssh/id_ed25519".to_owned(),
+                key: Some("~/.ssh/id_ed25519".to_owned()),
                 hosts: vec!["github.com".to_owned(), "gitlab.example.com".to_owned()],
+            })
+        );
+        let without_key =
+            full("[access.ssh]\nhosts = [\"github.com\", \"[185.114.48.232]:2222\"]\n");
+        assert_eq!(
+            without_key.access.ssh,
+            Some(Ssh {
+                key: None,
+                hosts: vec!["github.com".to_owned(), "[185.114.48.232]:2222".to_owned()],
             })
         );
         assert_eq!(full("").access.ssh, None);
@@ -1028,10 +1039,7 @@ mod tests {
             ("a user rides along", "[\"git@github.com\"]"),
             ("a hop chain", "[\"jump>github.com\"]"),
             ("a space", "[\"github.com x\"]"),
-            (
-                "a port is a known_hosts form, not a host",
-                "[\"[github.com]:22\"]",
-            ),
+            ("a zero port", "[\"[github.com]:0\"]"),
             ("empty", "[\"\"]"),
         ] {
             let text = text(&format!(

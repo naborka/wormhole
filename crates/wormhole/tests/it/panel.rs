@@ -656,6 +656,8 @@ fn hints_too_wide_for_the_terminal_lose_their_words_and_keep_every_key() {
         .collect();
     assert_eq!(
         hints,
-        ["enter", "n", "d", "N", "r", "x", "tab", "/", ":", "q", "?"]
+        [
+            "enter", "n", "s", "d", "N", "r", "x", "tab", "/", ":", "q", "?"
+        ]
     );
 }

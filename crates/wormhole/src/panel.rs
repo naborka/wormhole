@@ -54,6 +54,16 @@ pub trait Host {
     fn recipe(&mut self, name: &str) -> Result<String, String>;
     /// Installs a role by the reference typed, or says why not.
     fn install(&mut self, reference: &str) -> Result<(), String>;
+    /// Adds a custom SSH host (`[user@]host[:port]`) to host-side `ssh.toml`.
+    fn add_ssh(&mut self, spec: &str) -> Result<(), String>;
+    /// Scans `alias` and returns `(confirmation_text, raw_known_hosts_lines)`.
+    fn scan_ssh(&mut self, alias: &str) -> Result<(String, String), String>;
+    /// Writes previously scanned `known_hosts` lines after user confirmation.
+    fn save_ssh_trust(&mut self, raw_lines: &str) -> Result<(), String>;
+    /// Builds the per-box SSH checklist items for `id`.
+    fn box_ssh_items(&mut self, id: &str) -> Result<Vec<tui::CheckItem>, String>;
+    /// Returns which of `aliases` are not yet in `known_hosts`.
+    fn untrusted_ssh(&mut self, aliases: &[String]) -> Vec<String>;
 }
 
 pub fn run(panel: &mut Panel, host: &mut dyn Host) -> Result<Pick, String> {
@@ -103,7 +113,7 @@ impl Screen for Live<'_> {
 fn gather(panel: &mut Panel, host: &mut dyn Host, tab: Tab) {
     match tab {
         Tab::Boxes => panel.refresh(host.boxes()),
-        Tab::Roles | Tab::Store | Tab::Secrets | Tab::Doctor => {
+        Tab::Roles | Tab::Store | Tab::Secrets | Tab::Ssh | Tab::Doctor => {
             panel.show(tab, host.gather(tab, panel.widened()));
         }
     }
@@ -180,6 +190,53 @@ fn perform(
                 }
             }
         }
+        Action::AddSsh => {
+            let mut asking = Ask::ssh_host();
+            while let Some(spec) = drive(raw, &mut asking)? {
+                match host.add_ssh(&spec) {
+                    Err(why) => asking.refuse(why),
+                    Ok(()) => {
+                        gather(panel, host, Tab::Ssh);
+                        break;
+                    }
+                }
+            }
+        }
+        Action::TrustSsh(alias) => match trust_in_panel(raw, host, &alias)? {
+            Ok(true) => gather(panel, host, Tab::Ssh),
+            Ok(false) => {}
+            Err(why) => read(raw, format!("cannot trust {alias}:\n\n{why}\n"))?,
+        },
+        Action::BoxSsh(id) => {
+            let items = match host.box_ssh_items(&id) {
+                Ok(items) => items,
+                Err(why) => {
+                    read(raw, format!("cannot load SSH hosts:\n\n{why}\n"))?;
+                    return Ok(None);
+                }
+            };
+            let heading = format!("SSH hosts for box {id}:");
+            let Some(selected) = drive(raw, &mut tui::Checklist::new(heading, items))? else {
+                return Ok(None);
+            };
+            for alias in host.untrusted_ssh(&selected) {
+                match trust_in_panel(raw, host, &alias)? {
+                    Ok(true) => {}
+                    Ok(false) => return Ok(None),
+                    Err(why) => {
+                        read(raw, format!("cannot trust {alias}:\n\n{why}\n"))?;
+                        return Ok(None);
+                    }
+                }
+            }
+            let what = Act::SetBoxSsh(id, selected);
+            let outcome = host.act(&what);
+            panel.refresh(host.boxes());
+            if panel.tab() == Tab::Ssh {
+                gather(panel, host, Tab::Ssh);
+            }
+            panel.acted(&what, outcome);
+        }
         Action::Commands(entries) => {
             if let Some(at) = drive(raw, &mut Picker::commands(&entries))? {
                 return perform(raw, panel, host, entries[at].action.clone());
@@ -243,6 +300,24 @@ fn drive<S: Screen>(raw: &mut Raw, screen: &mut S) -> Result<S::Done, String> {
             Step::Read(text) => read(raw, text)?,
             Step::Done(done) => return Ok(done),
         }
+    }
+}
+
+fn trust_in_panel(
+    raw: &mut Raw,
+    host: &mut dyn Host,
+    alias: &str,
+) -> Result<Result<bool, String>, String> {
+    let (prompt, raw_lines) = match host.scan_ssh(alias) {
+        Ok(scanned) => scanned,
+        Err(why) => return Ok(Err(why)),
+    };
+    if !drive(raw, &mut Reader::confirm(&prompt))? {
+        return Ok(Ok(false));
+    }
+    match host.save_ssh_trust(&raw_lines) {
+        Ok(()) => Ok(Ok(true)),
+        Err(why) => Ok(Err(why)),
     }
 }
 

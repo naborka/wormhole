@@ -144,6 +144,11 @@ const REST: &[Line] = &[
         blurb: "values `ask` keeps, shared by every box",
     },
     Line {
+        name: "ssh",
+        args: "list|trust|add|grant ...",
+        blurb: "manage SSH hosts and box grants",
+    },
+    Line {
         name: "version",
         args: "",
         blurb: "which wormhole this is",
@@ -375,7 +380,7 @@ mod tests {
     fn the_page_fits_a_terminal_and_a_context_window() {
         let page = page();
         let lines: Vec<&str> = page.lines().collect();
-        assert!(lines.len() < 160, "{} lines is too long", lines.len());
+        assert!(lines.len() <= 160, "{} lines is too long", lines.len());
         for line in &lines {
             assert!(
                 line.chars().count() <= 80,

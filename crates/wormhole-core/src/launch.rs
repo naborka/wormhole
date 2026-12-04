@@ -169,7 +169,9 @@ pub fn banner(start: &crate::spec::Start) -> Option<String> {
     if grants > 0 {
         parts.push(format!("grants: {grants}"));
     }
-    if let Some(ssh) = &start.ssh {
+    if let Some(ssh) = &start.ssh
+        && !ssh.hosts.is_empty()
+    {
         parts.push(format!("ssh: {}", ssh.hosts.join(", ")));
     }
     (!parts.is_empty()).then(|| parts.join(" · "))
@@ -323,8 +325,7 @@ mod tests {
             Some("dns: 1.1.1.1 · root: readonly · grants: 2")
         );
         args.ssh = Some(crate::spec::SshAgent {
-            socket: PathBuf::from("/data/boxes/1/ssh-agent.sock"),
-            known_hosts: PathBuf::from("/data/boxes/1/ssh_known_hosts"),
+            dir: PathBuf::from("/data/boxes/1/ssh"),
             hosts: vec!["github.com".to_owned(), "gitlab.example.com".to_owned()],
         });
         assert_eq!(

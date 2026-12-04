@@ -48,6 +48,10 @@ pub struct Record {
     pub name: Option<String>,
     #[serde(default)]
     pub agent: Option<String>,
+    /// Host-side SSH aliases granted to this box. `None` inherits defaults from
+    /// `~/.config/wormhole/ssh.toml`; `Some(vec)` overrides defaults.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ssh_hosts: Option<Vec<String>>,
     pub created_unix: u64,
     pub started_unix: u64,
 }
@@ -127,6 +131,7 @@ pub fn from_legacy(home: &Path, stamped: &str) -> Option<Record> {
         alias: None,
         name: None,
         agent: None,
+        ssh_hosts: None,
         created_unix: 0,
         started_unix: 0,
     })
@@ -419,6 +424,7 @@ impl Record {
             alias: entry.alias.clone(),
             name: entry.name.clone(),
             agent: entry.agent.clone(),
+            ssh_hosts: None,
             created_unix: entry.started_unix,
             started_unix: entry.started_unix,
         }
@@ -641,6 +647,7 @@ mod tests {
             alias: None,
             name: None,
             agent: Some("claude".to_owned()),
+            ssh_hosts: None,
             created_unix: 1,
             started_unix: started,
         }
