@@ -4,8 +4,6 @@
 
 use std::path::{Path, PathBuf};
 
-use nix::fcntl::Flock;
-
 use crate::MANIFEST;
 use crate::STARTER;
 use crate::TOOL_FAILED;
@@ -142,9 +140,9 @@ fn fetch_artifacts(manifest: &manifest::Manifest, data_home: &Path) -> Vec<(Stri
 
 /// Waits for whoever is building what `digest` names. Held until the
 /// returned lock is dropped.
-pub(crate) fn claim_build(data_home: &Path, digest: &str, what: &str) -> Flock<std::fs::File> {
+pub(crate) fn claim_build(data_home: &Path, digest: &str, what: &str) -> lock::BuildClaim {
     let file = paths::build_lock(data_home, digest);
-    lock::wait_for_lock(&file, &format!("another wormhole is building {what}"))
+    lock::wait_for_build(&file, &format!("another wormhole is building {what}"))
         .unwrap_or_else(|e| fail(&e))
 }
 

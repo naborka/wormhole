@@ -318,10 +318,11 @@ When a box is dead:
 | of a role that cannot be read | never | live while one of its workspaces exists, then unproven |
 
 A running box is always live, and an idle box is never dead just for
-being old. A lock or record whose box is gone is dead too. `gc` holds a
-box's lock while it removes the home, and a build's lock while it
-removes a half-built image, so a start that arrives meanwhile is
-refused, not raced.
+being old. A lock or record whose box is gone or dead goes with it, and
+so does a build's lock nobody holds. `gc` holds a box's lock while it
+removes the home, record or lock, and a build's lock while it removes a
+half-built image, so a start that arrives meanwhile is refused, not
+raced.
 
 Images, bases and artifacts are named by digest, and each box's recipe
 names the digests it needs. So `gc` can prove what nothing uses:
@@ -331,6 +332,11 @@ names the digests it needs. So `gc` can prove what nothing uses:
 | `dead` | proven finished with | `--delete` |
 | `unreferenced` | no box on this machine starts from it | `--delete --unreferenced` |
 | `unproven` | a recipe could not be read | nothing |
+
+Each size is what removing that thing alone gives back. A running
+box's root is a copy of its image, and on Btrfs and XFS the two share
+their blocks: neither row counts them, since removing one frees none.
+The total counts such shared data once. Sizes are before compression.
 
 `unreferenced` is weaker than dead: an image you built but never started
 a box from looks the same. That is why it needs its own flag. The report

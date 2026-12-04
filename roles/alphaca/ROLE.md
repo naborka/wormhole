@@ -132,7 +132,7 @@ No shell aliases for these: non-interactive shell never reads them. Call real na
 
 ## Command output
 
-rtk condenses command output. Treat it as complete. Run commands normally, batch related ones in one call. Truncated result names its recovery path. `rtk proxy <cmd>` only when result unusable: empty where output expected, contradicts exit code, garbled.
+rtk condenses command output. Treat it as complete. Run commands normally, batch related ones in one call. Truncated result names its recovery path. `rtk bypass <cmd>` only when result unusable: empty where output expected, contradicts exit code, garbled.
 
 ## Gates
 

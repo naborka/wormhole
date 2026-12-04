@@ -38,6 +38,18 @@ fetch_release() {
     web -fsSL "$url" | tar -xz -C "$dir" "$@"
 }
 
+# Claude's updater keeps older versions, about 400 MB each, for sessions
+# still running them. None runs before this box's agent starts.
+keep_claude_in_use() {
+    versions="$HOME/.local/share/claude/versions"
+    in_use=$(readlink "$bin/claude") || return 0
+    in_use=${in_use##*/}
+    [ -n "$in_use" ] && [ -e "$versions/$in_use" ] || return 0
+    for old in "$versions"/*; do
+        [ "${old##*/}" = "$in_use" ] || rm -rf -- "$old"
+    done
+}
+
 # A claude that does not run is no claude: a musl build an Alpine image
 # left in the home cannot even update itself on Arch. It goes before the
 # install, which keeps a version it already has and only links it.
@@ -49,6 +61,7 @@ install_claude() {
         else
             echo "[preflight] WARN: claude update failed; keeping $(version)" >&2
         fi
+        keep_claude_in_use
         return
     fi
     rm -rf "$HOME/.local/share/claude/versions" "$HOME/.local/bin/claude"

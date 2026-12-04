@@ -1422,8 +1422,8 @@ pub fn roles_sheet(roles: &[RoleRow], at: &str) -> Sheet {
 
 /// The store tab: the rows and the total `wormhole gc` reports.
 #[must_use]
-pub fn store_sheet(items: &[crate::gc::Item], sweep: crate::gc::Sweep) -> Sheet {
-    let plan = crate::gc::plan(items, sweep);
+pub fn store_sheet(store: &crate::gc::Store, sweep: crate::gc::Sweep) -> Sheet {
+    let plan = crate::gc::plan(store, sweep);
     let mut summary = crate::gc::totals(&plan);
     if plan.offered > 0 {
         summary.push_str(&format!(
@@ -1437,7 +1437,8 @@ pub fn store_sheet(items: &[crate::gc::Item], sweep: crate::gc::Sweep) -> Sheet 
             crate::gc::COLUMNS,
             [Fit::Fixed, Fit::Fixed, Fit::Flex(Keeps::End)],
         ),
-        rows: items
+        rows: store
+            .items
             .iter()
             .map(|item| SheetRow {
                 key: item.path.display().to_string(),
@@ -2139,6 +2140,9 @@ pub fn preview(manifest: &Manifest, source: &str, image_ready: bool) -> String {
         for (name, declared) in &manifest.env {
             match &declared.fixed {
                 Some(fixed) => text.push_str(&format!("  {name} = {fixed}\n")),
+                None if declared.ask => text.push_str(&format!(
+                    "  {name} (host value, else asked once and kept for every box)\n"
+                )),
                 None if declared.default.is_empty() => {
                     text.push_str(&format!("  {name} (host value, empty default)\n"));
                 }
@@ -2380,6 +2384,7 @@ mod tests {
                         "hosts = [\"github.com\", \"gitlab.example.com\"]\n",
                         "[env.SHELL]\nfixed = \"/bin/bash\"\n",
                         "[env.ANTHROPIC_API_KEY]\ndefault = \"\"\n",
+                        "[env.TOKEN]\nask = true\n",
                     ),
                     "",
                 ),
@@ -2401,6 +2406,7 @@ mod tests {
                      the key stays on this machine",
                     "SHELL = /bin/bash",
                     "ANTHROPIC_API_KEY (host value, empty default)",
+                    "TOKEN (host value, else asked once and kept for every box)",
                     "preflight: hooks/preflight.sh",
                     "instructions: ROLE.md",
                     "rules: rules",
@@ -2408,6 +2414,7 @@ mod tests {
                     "home: kept per box; each workspace starts its own",
                 ],
                 vec![
+                    "TOKEN (host value, empty default)",
                     "grants: none",
                     "env: none",
                     "preflight: none",
@@ -3259,17 +3266,20 @@ mod tests {
 
     #[test]
     fn the_store_and_host_tabs_show_what_their_commands_report() {
-        let items = [crate::gc::Item {
-            path: PathBuf::from("/data/images/abc"),
-            bytes: 2_000_000,
-            verdict: crate::gc::Verdict::Unreferenced("no box names it".to_owned()),
-            guard: None,
-        }];
+        let scanned = crate::gc::Store {
+            items: vec![crate::gc::Item {
+                path: PathBuf::from("/data/images/abc"),
+                bytes: 2_000_000,
+                verdict: crate::gc::Verdict::Unreferenced("no box names it".to_owned()),
+                guard: None,
+            }],
+            shared: 3_000_000,
+        };
         let sweep = crate::gc::Sweep::default();
-        let store = store_sheet(&items, sweep);
+        let store = store_sheet(&scanned, sweep);
         assert_eq!(store.rows[0].key, "/data/images/abc");
-        assert_eq!(store.rows[0].cells, items[0].cells());
-        let report = crate::gc::report(&items, sweep, &crate::gc::plan(&items, sweep));
+        assert_eq!(store.rows[0].cells, scanned.items[0].cells());
+        let report = crate::gc::report(&scanned, sweep, &crate::gc::plan(&scanned, sweep));
         let summary = store.summary.expect("a total");
         let total = summary.split("   ").next().expect("the total");
         assert!(report.contains(total), "{report}\nmisses {total}");

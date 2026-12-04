@@ -1,6 +1,7 @@
 mod attach;
 mod boundary;
 mod confined;
+mod disk;
 mod image;
 mod lifecycle;
 mod lock;

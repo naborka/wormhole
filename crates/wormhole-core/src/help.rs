@@ -216,7 +216,7 @@ const AFTER_BOXES: &str = r#"
   A variable reaches a box only when declared: [env], or --env N[=V].
   Attach refreshes declared ones — your export wins, fixed never moves.
   ask = true prompts once, masked, and keeps the answer for every box.
-  The box is on the host's network and reaches what the host reaches.
+  Its network is its own, the internet only; network = "host" gives it yours.
   Its login is yours to pick: none (a clean home, /login in the box),
   copy (yours, copied in once), share (your file, bound read-write).
 
@@ -322,7 +322,7 @@ const TAIL: &str = r#"
 DISK
   wormhole gc removes only what it can prove. dead: --delete takes it.
   unreferenced — no box here starts from it — needs --unreferenced too.
-  unproven (a recipe could not be read) and live are never taken.
+  unproven (a recipe is unreadable) and live stay. A size is what it frees.
 
 WHERE THINGS ARE
   ./wormhole.toml                   this folder's recipe
@@ -428,6 +428,7 @@ mod tests {
             "claude-code",
             "-g",
             "mcp add",
+            "network = \"host\"",
         ] {
             assert!(page.contains(topic), "the page never mentions {topic:?}");
         }

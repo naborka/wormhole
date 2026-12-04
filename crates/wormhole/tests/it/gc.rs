@@ -42,14 +42,41 @@ fn a_shared_box_nowhere(sandbox: &Sandbox, name: &str) -> (PathBuf, PathBuf) {
 }
 
 #[test]
-fn gc_takes_a_home_nothing_can_start_again() {
+fn gc_takes_a_home_nothing_can_start_again_with_its_record_and_claim() {
     let sandbox = Sandbox::new();
-    let (home, _) = a_home_gc_would_take(&sandbox);
+    let (home, key) = a_home_gc_would_take(&sandbox);
+    let lock = paths::lock_file(sandbox.data(), &key);
+    drop(hold(&lock));
 
     let output = sandbox.wormhole(&["gc", "--delete"]);
 
     assert!(output.status.success(), "{}", said(&output));
     assert!(!home.exists());
+    assert!(
+        !paths::record_file(sandbox.data(), &key).exists(),
+        "the record waited for another sweep"
+    );
+    assert!(!lock.exists(), "the claim waited for another sweep");
+}
+
+/// A size is what removing the thing gives back: a gigabyte of hole is
+/// nothing on disk.
+#[test]
+fn gc_sizes_a_home_by_what_it_holds_on_disk() {
+    let sandbox = Sandbox::new();
+    let (home, _) = a_home_gc_would_take(&sandbox);
+    let file = std::fs::File::create(home.join("sparse")).expect("file");
+    file.set_len(1 << 30).expect("a gigabyte of hole");
+
+    let output = sandbox.wormhole(&["gc"]);
+
+    assert!(output.status.success(), "{}", said(&output));
+    let row = said(&output)
+        .lines()
+        .find(|line| line.ends_with(&home.display().to_string()))
+        .map(str::to_owned)
+        .expect("a row for the home");
+    assert!(!row.contains("GiB") && !row.contains("MiB"), "{row}");
 }
 
 #[test]
@@ -113,16 +140,46 @@ fn gc_reclaims_the_record_and_the_lock_of_a_box_whose_home_is_gone() {
     assert!(!lock.exists(), "the orphaned lock survived");
 }
 
-/// A build's claim sits beside the box claims and has no home.
+/// A build's claim sits beside the box claims and has no home. A role's
+/// checkout is claimed by its commit, an image by its digest.
 #[test]
-fn gc_never_takes_a_build_claim() {
+fn gc_never_takes_a_build_claim_while_it_is_held() {
+    let sandbox = Sandbox::new();
+    for named in ["c".repeat(64), "c".repeat(40)] {
+        let lock = paths::build_lock(sandbox.data(), &named);
+        let _held = hold(&lock);
+
+        let output = sandbox.wormhole(&["gc", "--delete"]);
+
+        assert!(output.status.success(), "{}", said(&output));
+        assert!(lock.exists(), "a held build claim was removed");
+    }
+}
+
+/// A build removes its claim when it ends; one left is a build that died.
+#[test]
+fn gc_takes_a_build_claim_nobody_holds() {
     let sandbox = Sandbox::new();
     let lock = paths::build_lock(sandbox.data(), &"c".repeat(64));
+    drop(hold(&lock));
+
+    let output = sandbox.wormhole(&["gc", "--delete"]);
+
+    assert!(output.status.success(), "{}", said(&output));
+    assert!(!lock.exists(), "a claim nobody holds was kept");
+}
+
+/// The box is gone, but a start may be claiming it again right now.
+#[test]
+fn gc_leaves_the_claim_of_a_gone_box_while_it_is_held() {
+    let sandbox = Sandbox::new();
+    let lock = paths::lock_file(sandbox.data(), "gone-0123456789ab");
     let _held = hold(&lock);
 
     let output = sandbox.wormhole(&["gc", "--delete"]);
-    assert!(output.status.success(), "{}", said(&output));
-    assert!(lock.exists(), "a held build claim was removed");
+
+    assert!(!output.status.success(), "{}", said(&output));
+    assert!(lock.exists(), "gc removed a claim somebody holds");
 }
 
 #[test]

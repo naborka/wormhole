@@ -4,9 +4,14 @@
 //! Whether a box is free is asked by taking its lock, never by reading a
 //! list: a list can go stale between the reading and the start. The pid
 //! in the lock file is a courtesy for refusals; the lock is the claim.
+//!
+//! The claim is the lock on the file at the path now. Its holder may
+//! unlink the file, so a lock taken on a file opened before that is
+//! dropped and taken again.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
+use nix::errno::Errno;
 use nix::fcntl::{Flock, FlockArg};
 use wormhole_core::manifest::Resume;
 use wormhole_core::{home, paths};
@@ -114,11 +119,7 @@ pub(crate) fn holder(data_home: &Path, key: &str) -> String {
 
 /// `Ok(None)` means someone else holds it.
 pub(crate) fn try_lock(file: &Path) -> Result<Option<Flock<std::fs::File>>, String> {
-    match Flock::lock(open_lock(file)?, FlockArg::LockExclusiveNonblock) {
-        Ok(lock) => Ok(Some(stamp(lock, file))),
-        Err((_, nix::errno::Errno::EWOULDBLOCK)) => Ok(None),
-        Err((_, e)) => Err(format!("cannot claim {}: {e}", file.display())),
-    }
+    claim(file, None)
 }
 
 /// For a report only: the answer can be stale once read, so a decision
@@ -129,25 +130,79 @@ pub(crate) fn held(file: &Path) -> bool {
     };
     matches!(
         Flock::lock(file, FlockArg::LockSharedNonblock),
-        Err((_, nix::errno::Errno::EWOULDBLOCK))
+        Err((_, Errno::EWOULDBLOCK))
     )
+}
+
+/// A build's claim. Its file goes when the build ends, while still held,
+/// so none is left behind for nobody.
+pub(crate) struct BuildClaim {
+    file: PathBuf,
+    held: Flock<std::fs::File>,
+}
+
+impl Drop for BuildClaim {
+    fn drop(&mut self) {
+        let _ = unlink_held(&self.held, &self.file);
+    }
 }
 
 /// For a build: one already running makes what this process wants, so
 /// its claim is a queue, where a running box's is a refusal.
-pub(crate) fn wait_for_lock(
-    file: &Path,
-    waiting_for: &str,
-) -> Result<Flock<std::fs::File>, String> {
-    let held = match Flock::lock(open_lock(file)?, FlockArg::LockExclusiveNonblock) {
-        Ok(lock) => return Ok(stamp(lock, file)),
-        Err((handle, nix::errno::Errno::EWOULDBLOCK)) => handle,
-        Err((_, e)) => return Err(format!("cannot claim {}: {e}", file.display())),
-    };
-    println!("{waiting_for}; waiting for it to finish");
-    match Flock::lock(held, FlockArg::LockExclusive) {
-        Ok(lock) => Ok(stamp(lock, file)),
-        Err((_, e)) => Err(format!("cannot claim {}: {e}", file.display())),
+pub(crate) fn wait_for_build(file: &Path, waiting_for: &str) -> Result<BuildClaim, String> {
+    let held = claim(file, Some(waiting_for))?.expect("a claim that waits is always taken");
+    Ok(BuildClaim {
+        file: file.to_owned(),
+        held,
+    })
+}
+
+/// Ends a claim with no file left. Only by its holder: another process
+/// could otherwise claim a new file while this one still works.
+pub(crate) fn unlink_held(_held: &Flock<std::fs::File>, file: &Path) -> Result<(), String> {
+    match std::fs::remove_file(file) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            Err(format!("cannot remove {}: {e}", file.display()))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// `waiting_for` names what this waits for; `None` refuses instead.
+fn claim(file: &Path, waiting_for: Option<&str>) -> Result<Option<Flock<std::fs::File>>, String> {
+    let refused = |e: Errno| format!("cannot claim {}: {e}", file.display());
+    let mut said = false;
+    loop {
+        let lock = match Flock::lock(open_lock(file)?, FlockArg::LockExclusiveNonblock) {
+            Ok(lock) => lock,
+            Err((open, Errno::EWOULDBLOCK)) => {
+                let Some(what) = waiting_for else {
+                    return Ok(None);
+                };
+                if !std::mem::replace(&mut said, true) {
+                    println!("{what}; waiting for it to finish");
+                }
+                Flock::lock(open, FlockArg::LockExclusive).map_err(|(_, e)| refused(e))?
+            }
+            Err((_, e)) => return Err(refused(e)),
+        };
+        if still_there(&lock, file)? {
+            return Ok(Some(stamp(lock, file)));
+        }
+    }
+}
+
+/// Whether the file locked is the one at `file` now, not one its holder
+/// unlinked after this process opened it.
+fn still_there(lock: &std::fs::File, file: &Path) -> Result<bool, String> {
+    use std::os::unix::fs::MetadataExt as _;
+    let held = lock
+        .metadata()
+        .map_err(|e| format!("cannot read {}: {e}", file.display()))?;
+    match std::fs::metadata(file) {
+        Ok(there) => Ok((there.dev(), there.ino()) == (held.dev(), held.ino())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(format!("cannot read {}: {e}", file.display())),
     }
 }
 
@@ -181,4 +236,53 @@ fn stamp(mut lock: Flock<std::fs::File>, file: &Path) -> Flock<std::fs::File> {
         );
     }
     lock
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::fs::MetadataExt as _;
+    use std::time::{Duration, Instant};
+
+    use super::*;
+
+    /// Whether a process waits for a lock on the file numbered `ino`.
+    fn waited_on(ino: u64) -> bool {
+        let ino = ino.to_string();
+        std::fs::read_to_string("/proc/locks")
+            .expect("/proc/locks")
+            .lines()
+            .filter(|line| line.contains("->"))
+            .any(|line| {
+                line.split_whitespace()
+                    .any(|field| field.rsplit(':').next() == Some(ino.as_str()))
+            })
+    }
+
+    #[test]
+    fn a_builder_whose_file_its_holder_unlinked_claims_the_file_there_now() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let file = dir.path().join("build.lock");
+        let first = try_lock(&file).expect("asked").expect("free");
+        let old = first.metadata().expect("its inode").ino();
+        let waiter = std::thread::spawn({
+            let file = file.clone();
+            move || wait_for_build(&file, "a build")
+        });
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !waited_on(old) {
+            assert!(Instant::now() < deadline, "the builder never waited");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+
+        unlink_held(&first, &file).expect("unlinked");
+        drop(first);
+        let second = waiter.join().expect("the builder").expect("claimed");
+
+        assert!(
+            try_lock(&file).expect("asked").is_none(),
+            "two processes hold one claim"
+        );
+        drop(second);
+        assert!(!file.exists(), "a build's claim outlived the build");
+    }
 }

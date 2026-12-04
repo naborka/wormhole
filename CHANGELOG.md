@@ -28,6 +28,11 @@ Newest first, in plain words. Details are in the git history.
   same text copied to another folder. A `wormhole.toml` that links out
   of its folder is refused. Approvals made before this are asked once
   more.
+- **A kept secret is hidden wherever it is shown.** Only a variable
+  marked `ask` was hidden. One filled with `wormhole secret set` but
+  declared without `ask`, such as an API token with an empty default,
+  showed in full in `wormhole ps`. Now every value from the secret store
+  is hidden.
 - **Grants are read-only.** `writable` asks for write. The alphaca
   role's `~/.ssh` was writable, so an agent could add a key and log in
   to your machine over ssh.
@@ -74,6 +79,30 @@ Newest first, in plain words. Details are in the git history.
 
 ### Fixes
 
+- **`gc` sizes what is really on disk.** It added up file lengths, so a
+  running box's copy of its image read as 4 GB when Btrfs and XFS share
+  those blocks, and a sparse or hard-linked file counted in full. Now
+  each row is what removing that thing alone gives back, and the total
+  counts shared data once. Units say GiB, since they always were.
+- **No claim file is left behind.** A finished build, `remove` and `gc`
+  now take away the lock file they hold. Build claims piled up and `gc`
+  called them live forever. `gc` also took a gone box's lock and record
+  without holding its claim, so a start in that moment could run twice.
+- **A role's checkout claim is not mistaken for a box's.** `gc` judged
+  it a lock left by a gone box and could take it mid-fetch.
+- **`gc` takes a dead box whole.** Its record and claim went only on
+  the next run.
+- **Alphaca keeps one Claude in each box.** Claude's updater kept two
+  older versions, about 400 MB each, in every box home.
+
+- **The approval screen says which variables will be asked.** A
+  variable with `ask = true` read as "empty default", so the screen
+  hid that the start would ask for it and keep the answer for every box.
+- **`wormhole help` says what network a box gets.** It said a box is on
+  your machine's network. A box has its own unless the manifest says
+  `network = "host"`.
+- **Alphaca names `rtk bypass`.** rtk renamed `rtk proxy`, which is now
+  only a deprecated alias.
 - **A key pressed at a secret's question is not kept.** The answer is
   typed unseen, so Esc pressed there became the value, reached every
   box, and broke Gemini's settings file. Now such an answer is asked

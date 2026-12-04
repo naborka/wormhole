@@ -105,7 +105,7 @@ _Avoid_: delete, destroy, prune
 `gc` deletes only what it can prove, and each verdict says what was proven.
 
 **Dead**:
-Proven finished with: a box folder whose process is gone, a home nothing can start again, a lock or record whose box is gone. `--delete` takes it.
+Proven finished with: a box folder whose process is gone, a home nothing can start again, a lock or record whose box is gone or dead, a build's lock nobody holds. `--delete` takes it.
 
 **Live**:
 In use. Never taken.

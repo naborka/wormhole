@@ -5,16 +5,17 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use crate::records::{self, box_dir_pid, read_record, running_entry};
-use crate::{data_home, image, lock, roles, usage};
+use crate::{data_home, disk, image, lock, roles, usage};
+use wormhole_core::footprint::Footprint;
 use wormhole_core::{gc, home, manifest, paths, recipe, registry, run};
 
 pub(crate) fn gc_cmd(args: &[String]) -> ! {
     let sweep = run::parse_gc_args(args).unwrap_or_else(|e| usage(&e.to_string()));
     let data_home = data_home();
-    let items = store_items(&data_home);
+    let store = store_items(&data_home);
     // One plan for both: what the report describes is what gets removed.
-    let plan = gc::plan(&items, sweep);
-    print!("{}", gc::report(&items, sweep, &plan));
+    let plan = gc::plan(&store, sweep);
+    print!("{}", gc::report(&store, sweep, &plan));
     let refused = if sweep.delete {
         give_back(&plan, true)
     } else {
@@ -23,8 +24,9 @@ pub(crate) fn gc_cmd(args: &[String]) -> ! {
     std::process::exit(i32::from(refused > 0));
 }
 
-pub(crate) fn store_items(data_home: &Path) -> Vec<gc::Item> {
+pub(crate) fn store_items(data_home: &Path) -> gc::Store {
     let mut items = Vec::new();
+    let mut footprint = Footprint::default();
     // Digests something still needs: the images running boxes use, and
     // what the recipes of kept boxes name.
     let mut referenced = BTreeSet::new();
@@ -48,7 +50,7 @@ pub(crate) fn store_items(data_home: &Path) -> Vec<gc::Item> {
             None => gc::Verdict::Dead("a reap that never finished".to_owned()),
         };
         items.push(gc::Item {
-            bytes: tree_bytes(&path),
+            bytes: disk::own(&mut footprint, &path),
             path,
             verdict,
             guard: None,
@@ -59,6 +61,8 @@ pub(crate) fn store_items(data_home: &Path) -> Vec<gc::Item> {
     // its recipe say together. A recipe names every digest the store keeps
     // for it, so the same reads decide what is unreferenced below.
     let mut keys = BTreeSet::new();
+    // Homes this sweep cannot take: their records and claims stay with them.
+    let mut kept = BTreeSet::new();
     let mut recipes = BTreeMap::new();
     let mut complete = true;
     for entry in read_dir(&paths::homes_dir(data_home)) {
@@ -73,13 +77,14 @@ pub(crate) fn store_items(data_home: &Path) -> Vec<gc::Item> {
         let record = read_record(data_home, &key).ok();
         let guard = Some(paths::lock_file(data_home, &key));
         let process = running.get(&key).copied();
-        keys.insert(key);
+        keys.insert(key.clone());
         // An unreadable record is a recipe nobody could ask: the evidence
         // is incomplete.
         let Some(record) = record else {
             complete = false;
+            kept.insert(key.clone());
             items.push(gc::Item {
-                bytes: tree_bytes(&path),
+                bytes: disk::own(&mut footprint, &path),
                 verdict: gc::home_verdict(None),
                 path,
                 guard,
@@ -101,8 +106,11 @@ pub(crate) fn store_items(data_home: &Path) -> Vec<gc::Item> {
             Some(manifest) => referenced.extend(recipe::referenced_digests(&manifest.image)),
             None => complete = false,
         }
+        if !matches!(verdict, gc::Verdict::Dead(_)) {
+            kept.insert(key.clone());
+        }
         items.push(gc::Item {
-            bytes: tree_bytes(&path),
+            bytes: disk::own(&mut footprint, &path),
             verdict,
             path,
             guard,
@@ -110,25 +118,30 @@ pub(crate) fn store_items(data_home: &Path) -> Vec<gc::Item> {
     }
 
     // A lock's or a record's file stem is the key of the home it belongs
-    // to.
-    type Judge = fn(&str, &BTreeSet<String>) -> gc::Verdict;
-    let beside_homes: [(PathBuf, Judge); 2] = [
-        (paths::locks_dir(data_home), gc::lock_verdict),
-        (paths::records_dir(data_home), gc::kept_verdict),
-    ];
-    for (dir, verdict) in beside_homes {
-        for entry in read_dir(&dir) {
-            let path = entry.path();
-            let Some(key) = path.file_stem().and_then(|name| name.to_str()) else {
-                continue;
-            };
-            items.push(gc::Item {
-                bytes: tree_bytes(&path),
-                verdict: verdict(key, &keys),
-                path,
-                guard: None,
-            });
-        }
+    // to. Each goes only under the claim it names, so never under a start.
+    for entry in read_dir(&paths::locks_dir(data_home)) {
+        let path = entry.path();
+        let Some(key) = path.file_stem().and_then(|name| name.to_str()) else {
+            continue;
+        };
+        items.push(gc::Item {
+            bytes: disk::own(&mut footprint, &path),
+            verdict: gc::lock_verdict(key, &kept, lock::held(&path)),
+            guard: Some(path.clone()),
+            path,
+        });
+    }
+    for entry in read_dir(&paths::records_dir(data_home)) {
+        let path = entry.path();
+        let Some(key) = path.file_stem().and_then(|name| name.to_str()) else {
+            continue;
+        };
+        items.push(gc::Item {
+            bytes: disk::own(&mut footprint, &path),
+            verdict: gc::kept_verdict(key, &kept),
+            guard: Some(paths::lock_file(data_home, key)),
+            path,
+        });
     }
 
     for (dir, what) in [
@@ -152,7 +165,7 @@ pub(crate) fn store_items(data_home: &Path) -> Vec<gc::Item> {
                 None => (gc::built_verdict(name, &referenced, complete, what), None),
             };
             items.push(gc::Item {
-                bytes: tree_bytes(&path),
+                bytes: disk::own(&mut footprint, &path),
                 verdict,
                 path,
                 guard,
@@ -184,7 +197,7 @@ pub(crate) fn store_items(data_home: &Path) -> Vec<gc::Item> {
             ),
         };
         items.push(gc::Item {
-            bytes: tree_bytes(&path),
+            bytes: disk::own(&mut footprint, &path),
             verdict,
             path,
             guard,
@@ -192,7 +205,10 @@ pub(crate) fn store_items(data_home: &Path) -> Vec<gc::Item> {
     }
 
     items.sort_by_key(|item| std::cmp::Reverse(item.bytes));
-    items
+    gc::Store {
+        items,
+        shared: footprint.shared(),
+    }
 }
 
 /// Returns how many items would not go. Quiet for the panel, which owns
@@ -201,11 +217,14 @@ fn give_back(plan: &gc::Plan<'_>, loud: bool) -> usize {
     let mut refused = 0usize;
     for item in &plan.take {
         // Removed only under the claim that guards it: the scan read the
-        // store a moment ago, and a box may have started since.
+        // store a moment ago, and a box may have started since. What the
+        // claim guarded is gone, so its file goes too.
         let removed = match &item.guard {
             None => image::remove(&item.path),
             Some(guard) => lock::try_lock(guard).and_then(|claim| match claim {
-                Some(_held) => image::remove(&item.path),
+                Some(held) => {
+                    image::remove(&item.path).and_then(|()| lock::unlink_held(&held, guard))
+                }
                 None => Err(format!("{} is in use; left alone", item.path.display())),
             }),
         };
@@ -228,8 +247,8 @@ pub(crate) fn sweep_store(data_home: &Path, unreferenced: bool) -> Result<(), St
         delete: true,
         unreferenced,
     };
-    let items = store_items(data_home);
-    let plan = gc::plan(&items, sweep);
+    let store = store_items(data_home);
+    let plan = gc::plan(&store, sweep);
     match give_back(&plan, false) {
         0 => Ok(()),
         refused => Err(format!(
@@ -280,19 +299,4 @@ fn read_recipe<'a>(
 /// An absent or unreadable directory reads as empty.
 fn read_dir(dir: &Path) -> Vec<std::fs::DirEntry> {
     std::fs::read_dir(dir).map_or_else(|_| Vec::new(), |read| read.flatten().collect())
-}
-
-/// Apparent size, not blocks: a reflinked copy shares its blocks with the
-/// image, so counting blocks would report a box as free.
-fn tree_bytes(path: &Path) -> u64 {
-    let Ok(meta) = std::fs::symlink_metadata(path) else {
-        return 0;
-    };
-    if !meta.is_dir() {
-        return meta.len();
-    }
-    read_dir(path)
-        .iter()
-        .map(|entry| tree_bytes(&entry.path()))
-        .sum()
 }

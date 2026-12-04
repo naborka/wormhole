@@ -512,3 +512,43 @@ fn gemini_is_the_npm_package_at_the_latest_release() {
         .expect("gemini runs");
     assert_eq!(String::from_utf8_lossy(&now.stdout), "9.9.9\n");
 }
+
+/// Claude's updater keeps older versions, about 400 MB each, in every box.
+#[test]
+fn an_update_keeps_only_the_claude_in_use() {
+    let home = TempDir::new().expect("temp dir");
+    let bin = home.path().join(".local/bin");
+    let versions = home.path().join(".local/share/claude/versions");
+    fs::create_dir_all(&bin).expect("bin");
+    fs::create_dir_all(&versions).expect("versions");
+    for version in ["1.0.0", "1.0.1", "1.0.2"] {
+        let claude = versions.join(version);
+        fs::write(
+            &claude,
+            format!("#!/bin/sh\necho {version} \\(Claude Code\\)\n"),
+        )
+        .expect("a claude");
+        make_executable(&claude);
+    }
+    std::os::unix::fs::symlink(versions.join("1.0.2"), bin.join("claude")).expect("link");
+    let script = format!(
+        "set -eu\nbin=\"$HOME/.local/bin\"\n{}install_claude\n",
+        hook_functions(&["web", "keep_claude_in_use", "install_claude"])
+    );
+
+    let output = Command::new("sh")
+        .args(["-c", &script])
+        .env("HOME", home.path())
+        .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+        .output()
+        .expect("sh runs");
+
+    assert!(output.status.success(), "{}", stderr(&output));
+    let mut kept: Vec<String> = fs::read_dir(&versions)
+        .expect("versions")
+        .flatten()
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .collect();
+    kept.sort();
+    assert_eq!(kept, ["1.0.2"]);
+}

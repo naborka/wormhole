@@ -87,7 +87,7 @@ fn one_target(data_home: &Path, wanted: &str) -> (home::Target, Vec<home::Record
 /// on it, so none can touch a home an agent is writing to.
 pub(crate) struct Claimed<'a> {
     target: &'a home::Target,
-    _claim: Flock<std::fs::File>,
+    claim: Flock<std::fs::File>,
 }
 
 impl<'a> Claimed<'a> {
@@ -100,18 +100,15 @@ impl<'a> Claimed<'a> {
                     held = lock::holder(data_home, &target.key)
                 )
             })?;
-        Ok(Claimed {
-            target,
-            _claim: claim,
-        })
+        Ok(Claimed { target, claim })
     }
 
-    /// The lock file stays: it is the claim held right now, and unlinking
-    /// it would let another start claim the same box on a new file while
-    /// this one is still deleting. `gc` reclaims it.
+    /// The claim's file goes last, while still held: a start that waited
+    /// on it then claims a new one, never this box half removed.
     pub(crate) fn remove(&self, data_home: &Path) -> Result<(), String> {
         image::remove(&paths::home_dir(data_home, &self.target.key))?;
-        image::remove(&paths::record_file(data_home, &self.target.key))
+        image::remove(&paths::record_file(data_home, &self.target.key))?;
+        lock::unlink_held(&self.claim, &paths::lock_file(data_home, &self.target.key))
     }
 
     pub(crate) fn reset(&self, data_home: &Path) -> Result<(), String> {
