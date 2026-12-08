@@ -1,0 +1,54 @@
+version = 1
+name = "Go Triad"
+
+[image]
+base = "https://archive.archlinux.org/iso/2026.11.01/archlinux-bootstrap-2026.11.01-x86_64.tar.zst"
+base_sha256 = "655bc99849b80859173fa39338a6c910185e952173f6a1a61526cfa34ab8339c"
+package_sources = [
+  "https://archive.archlinux.org/repos/2026/11/25/$repo/os/$arch",
+  "https://umea.archive.pkgbuild.com/repos/2026/11/25/$repo/os/$arch",
+]
+package_caches = [
+  "https://geo.mirror.pkgbuild.com/$repo/os/$arch",
+  "https://mirror.rackspace.com/archlinux/$repo/os/$arch",
+]
+packages = [
+  "base", "base-devel", "diffutils", "git", "jq", "nodejs", "npm",
+  "ripgrep", "rustup", "cargo-nextest", "shellcheck", "typos",
+]
+build = [
+  "install -d /usr/local/bin && tar -xzf /tmp/claude-code-linux-x64.tgz -C /usr/local/bin --no-same-owner --strip-components=1 package/claude && /usr/local/bin/claude --version",
+  "RUSTUP_HOME=/usr/local/rustup rustup toolchain install 1.97.1 --profile minimal -c rustfmt -c clippy",
+  "RUSTUP_HOME=/usr/local/rustup rustup default 1.97.1",
+]
+
+[[image.artifact]]
+url = "https://registry.npmjs.org/@anthropic-ai/claude-code-linux-x64/-/claude-code-linux-x64-2.1.332.tgz"
+sha256 = "1c89f2f1e0bee93742cff8de9181fc07c702ce0651f1492bb3b97487d3a84af1"
+into = "/tmp/claude-code-linux-x64.tgz"
+
+[agent]
+run = "claude"
+instructions = "ROLE.md"
+preflight = "hooks/preflight.sh"
+
+[access]
+dns = "1.1.1.1"
+credentials = "none"
+host_ca = true
+writable = [".git"]
+
+[env.ANTHROPIC_BASE_URL]
+fixed = "https://opencode.ai/inference/go/anthropic"
+
+[env.ANTHROPIC_AUTH_TOKEN]
+ask = true
+
+[env.RUSTUP_HOME]
+fixed = "/usr/local/rustup"
+
+[env.SHELL]
+fixed = "/bin/bash"
+
+[env.LANG]
+fixed = "C.UTF-8"

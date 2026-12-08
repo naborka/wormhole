@@ -587,3 +587,118 @@ fn an_update_keeps_only_the_claude_in_use() {
     kept.sort();
     assert_eq!(kept, ["1.0.2"]);
 }
+
+fn go_hook(home: &Path, key: Option<&str>) -> std::process::Output {
+    let mut command = Command::new("sh");
+    command
+        .arg(repo_root().join("roles/go-triad/hooks/preflight.sh"))
+        .env("HOME", home)
+        .env("WORMHOLE_RUN", "claude")
+        .env_remove("ANTHROPIC_AUTH_TOKEN");
+    if let Some(key) = key {
+        command.env("ANTHROPIC_AUTH_TOKEN", key);
+    }
+    command.output().expect("sh runs")
+}
+
+#[test]
+fn go_triad_image_installs_a_runnable_claude_binary() {
+    let scratch = TempDir::new().expect("temp dir");
+    let root = scratch.path();
+    for dir in ["package", "stubs", "bin"] {
+        fs::create_dir(root.join(dir)).expect("fixture directory");
+    }
+    fs::write(
+        root.join("package/claude"),
+        "#!/bin/sh\necho native-claude\n",
+    )
+    .expect("native artifact member");
+    make_executable(&root.join("package/claude"));
+    let archive = Command::new("tar")
+        .args(["-czf", "claude-code-linux-x64.tgz", "package/claude"])
+        .current_dir(root)
+        .output()
+        .expect("tar runs");
+    assert!(archive.status.success(), "{}", stderr(&archive));
+    fs::write(root.join("stubs/rustup"), "#!/bin/sh\nexit 0\n").expect("rustup fixture");
+    make_executable(&root.join("stubs/rustup"));
+
+    let manifest =
+        fs::read_to_string(repo_root().join("roles/go-triad/wormhole.toml")).expect("manifest");
+    let manifest = wormhole_core::manifest::parse(&manifest).expect("valid manifest");
+    let recipe = manifest
+        .image
+        .build
+        .join("\n")
+        .replace("/usr/local/bin", "./bin")
+        .replace("/tmp/", "./");
+    let launched = Command::new("sh")
+        .args(["-ec", &format!("{recipe}\n./bin/claude --version")])
+        .current_dir(root)
+        .env("PATH", format!("{}/stubs:/usr/bin:/bin", root.display()))
+        .output()
+        .expect("build commands run");
+    assert!(launched.status.success(), "{}", stderr(&launched));
+    assert_eq!(
+        String::from_utf8_lossy(&launched.stdout).lines().last(),
+        Some("native-claude")
+    );
+}
+
+#[test]
+fn go_triad_requires_a_key_before_writing_settings() {
+    let home = TempDir::new().expect("temp dir");
+
+    let output = go_hook(home.path(), None);
+
+    assert!(!output.status.success());
+    assert!(
+        stderr(&output).contains("ANTHROPIC_AUTH_TOKEN"),
+        "{}",
+        stderr(&output)
+    );
+    assert!(!home.path().join(".claude/settings.json").exists());
+}
+
+#[test]
+fn go_triad_uses_one_model_for_everything() {
+    let home = TempDir::new().expect("temp dir");
+    let claude = home.path().join(".claude");
+    fs::create_dir_all(claude.join("agents")).expect("Claude home");
+    let settings_file = claude.join("settings.json");
+    fs::write(
+        &settings_file,
+        r#"{"preferredNotifChannel":"terminal_bell","fallbackModel":["hy4"],"modelPicker":{"replaceBuiltInOptions":true,"options":[]}}"#,
+    )
+    .expect("existing settings");
+    fs::write(claude.join("agents/implement.md"), "old worker").expect("stale worker");
+    fs::write(claude.join("agents/scout.md"), "old scout").expect("stale scout");
+
+    let key = "oc_sk_test_only";
+    let output = go_hook(home.path(), Some(key));
+
+    assert!(output.status.success(), "{}", stderr(&output));
+    let settings = fs::read_to_string(settings_file).expect("Claude settings");
+    assert!(!settings.contains(key));
+    assert!(!stderr(&output).contains(key));
+    assert!(!String::from_utf8_lossy(&output.stdout).contains(key));
+    let settings: Value = serde_json::from_str(&settings).expect("settings JSON");
+    let model = "deepseek-v4.1-flash";
+    assert_eq!(settings["model"], model);
+    assert_eq!(settings["availableModels"], json!([model]));
+    assert_eq!(settings["enforceAvailableModels"], true);
+    assert!(settings.get("modelPicker").is_none());
+    assert!(settings.get("fallbackModel").is_none());
+    assert_eq!(settings["preferredNotifChannel"], "terminal_bell");
+    for alias in [
+        "ANTHROPIC_DEFAULT_OPUS_MODEL",
+        "ANTHROPIC_DEFAULT_FABLE_MODEL",
+        "ANTHROPIC_DEFAULT_SONNET_MODEL",
+        "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+        "CLAUDE_CODE_SUBAGENT_MODEL",
+    ] {
+        assert_eq!(settings["env"][alias], model, "{alias}");
+    }
+    assert!(!claude.join("agents/implement.md").exists());
+    assert!(!claude.join("agents/scout.md").exists());
+}

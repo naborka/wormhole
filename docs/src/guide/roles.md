@@ -15,6 +15,19 @@ my-role/
 This repository ships `alphaca`. It runs as claude, codex, grok, kilo or
 Antigravity CLI (`agy`).
 
+## Go Triad
+
+Run `wormhole box --role ./roles/go-triad` from this repository. Enter a
+personal OpenCode Go key at the masked `ANTHROPIC_AUTH_TOKEN` prompt. For
+DeepSeek, a workspace owner or admin selects **Global** once under **Settings
+› Privacy › Regions** in OpenCode Console. Wormhole configures Claude Code on
+every start. It points Claude Code at DeepSeek V4.1 Flash 1017 for every
+task, including subagents and background calls, and offers no other model.
+The provider retains requests and says it does not train on them.
+[OpenCode Go setup](https://opencode.ai/docs/console/harnesses/claude-code/#go)
+· [Region settings](https://opencode.ai/docs/console/go/#enable-restricted-models)
+· [Go privacy](https://opencode.ai/docs/console/go/#privacy)
+
 ## Role and product
 
 The role is who the agent is. The product is which CLI runs it:
