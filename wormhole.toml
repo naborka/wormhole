@@ -63,6 +63,7 @@ dns = "1.1.1.1"
 credentials = "none"
 # The archive serves only https; this keeps a TLS-intercepting network working.
 host_ca = true
+writable = [".git"]
 
 # Claude Code dies without one, and it must exist in the box.
 [env.SHELL]

@@ -18,13 +18,17 @@ fn init_never_writes_over_a_manifest_already_here() {
 }
 
 #[test]
-fn the_starter_grants_nothing_and_hands_over_no_login() {
+fn the_starter_grants_only_git_writes_and_hands_over_no_login() {
     let sandbox = Sandbox::new();
     sandbox.wormhole(&["init"]);
     let text =
         std::fs::read_to_string(sandbox.workspace().join("wormhole.toml")).expect("manifest");
     let manifest = wormhole_core::manifest::parse(&text).expect("parses");
     assert_eq!(manifest.access.grants, Vec::<String>::new());
+    assert_eq!(
+        manifest.access.writable,
+        vec![wormhole_core::mount_plan::GIT.to_owned()]
+    );
     assert_eq!(
         manifest.access.credentials,
         wormhole_core::manifest::Credentials::None

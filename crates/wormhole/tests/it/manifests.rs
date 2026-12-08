@@ -116,3 +116,18 @@ fn no_shipped_manifest_carries_a_placeholder_digest() {
         );
     }
 }
+
+#[test]
+fn every_recipe_this_repo_ships_lets_the_box_commit() {
+    for (path, recipe) in every_recipe() {
+        assert!(
+            recipe
+                .access
+                .writable
+                .iter()
+                .any(|p| p == wormhole_core::mount_plan::GIT),
+            "{} does not list `.git` in `[access] writable`",
+            path.display()
+        );
+    }
+}

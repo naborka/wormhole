@@ -54,7 +54,7 @@ run = "claude"
 # grants = ["~/some/path"]
 # And may write. ".git" lets it commit, and a hook it writes there runs
 # in your own git.
-# writable = [".git"]
+writable = [".git"]
 # Leave out to use the host's own resolver.
 dns = "1.1.1.1"
 # "none": /login in the box. "copy": your login, copied in once.
