@@ -13,7 +13,7 @@ package_caches = [
   "https://mirror.rackspace.com/archlinux/$repo/os/$arch",
 ]
 packages = [
-  "base", "base-devel", "diffutils", "git", "jq", "nodejs", "npm",
+  "base", "base-devel", "diffutils", "git", "github-cli", "jq", "nodejs", "npm",
   "openssh", "ripgrep", "rustup", "cargo-nextest", "shellcheck", "typos",
 ]
 build = [
@@ -42,6 +42,12 @@ writable = [".git"]
 fixed = "https://opencode.ai/inference/go/anthropic"
 
 [env.ANTHROPIC_AUTH_TOKEN]
+ask = true
+
+# A fine-grained token, read-only unless you mean it: the agent can read
+# it, and its scope is the blast radius. Empty skips; gh then reads
+# public GitHub only.
+[env.GITHUB_TOKEN]
 ask = true
 
 [env.RUSTUP_HOME]

@@ -141,6 +141,8 @@ Newest first, in plain words. Details are in the git history.
 
 ### Features
 
+- **`go-triad` can open pull requests.** It installs `gh` and asks for
+  `GITHUB_TOKEN`, as `alphaca` does; use a fine-grained token.
 - **Boxes run Arch Linux, as it stood on one day.** A recipe names a day
   of the Arch Linux Archive, and every package is that day's version on
   every machine and every rebuild. Updating is moving the date. Tools
