@@ -196,6 +196,8 @@ or with `wormhole ssh`:
 - Per-box SSH grants live in the box's host-side record and apply live to
   running boxes (new connections use the updated keys immediately; existing
   sessions stay open until closed).
+- Every image that installs packages carries `openssh`, so a grant works
+  whatever the role's `packages` says.
 
 You can still declare static hosts in a manifest if desired (`key` is optional
 when `~/.ssh/config` resolves it):

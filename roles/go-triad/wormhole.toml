@@ -14,7 +14,7 @@ package_caches = [
 ]
 packages = [
   "base", "base-devel", "diffutils", "git", "jq", "nodejs", "npm",
-  "ripgrep", "rustup", "cargo-nextest", "shellcheck", "typos",
+  "openssh", "ripgrep", "rustup", "cargo-nextest", "shellcheck", "typos",
 ]
 build = [
   "install -d /usr/local/bin && tar -xzf /tmp/claude-code-linux-x64.tgz -C /usr/local/bin --no-same-owner --strip-components=1 package/claude && /usr/local/bin/claude --version",

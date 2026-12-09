@@ -63,6 +63,11 @@ into = "/tmp/claude-code.tgz"
 | `build` | Shell lines run as root after the packages, in order. Each is printed before it runs, so the last one shown is the one that failed |
 | `[[image.artifact]]` | Files fetched on your machine and checked by digest |
 
+An image that installs anything with pacman also gets `base` and
+`openssh`, whether or not `packages` names them: `base` turns the
+bootstrap into a working system, and `openssh` is the client a box's
+SSH grants need. Naming either is harmless; it is installed once.
+
 For a real base and digest, run `wormhole init`.
 
 A build whose packages leave the CA store empty is refused. A package

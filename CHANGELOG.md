@@ -79,6 +79,9 @@ Newest first, in plain words. Details are in the git history.
 
 ### Fixes
 
+- **A role cannot ship a box without `ssh`.** An image that installs
+  packages now always gets `base` and `openssh`, so an SSH grant works
+  whatever the role's `packages` says. Every image rebuilds once.
 - **`gc` sizes what is really on disk.** It added up file lengths, so a
   running box's copy of its image read as 4 GB when Btrfs and XFS share
   those blocks, and a sparse or hard-linked file counted in full. Now

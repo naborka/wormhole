@@ -2434,13 +2434,11 @@ pub fn preview(manifest: &Manifest, source: &str, image_ready: bool) -> String {
         "\nbuilt from:\n  {}\n  sha256 {}\n",
         manifest.image.base, manifest.image.base_sha256
     ));
-    if manifest.image.packages.is_empty() {
+    let packages = crate::recipe::packages(&manifest.image);
+    if packages.is_empty() {
         text.push_str("  packages: none\n");
     } else {
-        text.push_str(&format!(
-            "  packages: {}\n",
-            manifest.image.packages.join(" ")
-        ));
+        text.push_str(&format!("  packages: {}\n", packages.join(" ")));
     }
     // A build line that reads `tar -xzf /tmp/rtk.tar.gz` says nothing
     // about where those bytes came from, so the URL and the digest are

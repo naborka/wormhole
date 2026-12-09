@@ -3,9 +3,32 @@
 
 use crate::manifest::Image;
 
-/// The digest's input: all of `[image]` and nothing outside it. The labels
-/// are this function's own, not the manifest's key names: renaming one
-/// would orphan every cached image.
+/// Packages every image gets as soon as it installs anything with pacman.
+/// `base` turns Arch's bootstrap into a working system; `openssh` is the
+/// client the box's SSH grants need. A role cannot lose either by
+/// forgetting it, and a manifest that lists one still installs it once.
+pub const BASELINE: &[&str] = &["base", "openssh"];
+
+/// What pacman installs: the baseline, then the manifest's packages, once
+/// each. Empty when the recipe installs nothing, so a rootfs that names no
+/// source and no package is left as it is.
+#[must_use]
+pub fn packages(image: &Image) -> Vec<&str> {
+    if image.packages.is_empty() && image.package_sources.is_empty() {
+        return Vec::new();
+    }
+    let mut names = BASELINE.to_vec();
+    for package in &image.packages {
+        if !names.contains(&package.as_str()) {
+            names.push(package);
+        }
+    }
+    names
+}
+
+/// The digest's input: all of `[image]`, plus the baseline every image
+/// that installs packages gets. The labels are this function's own, not
+/// the manifest's key names: renaming one would orphan every cached image.
 #[must_use]
 pub fn text(image: &Image) -> String {
     let mut text = format!("rootfs {}\nsha256 {}\n", image.base, image.base_sha256);
@@ -15,7 +38,7 @@ pub fn text(image: &Image) -> String {
     for cache in &image.package_caches {
         text.push_str(&format!("cache {cache}\n"));
     }
-    for package in &image.packages {
+    for package in packages(image) {
         text.push_str(&format!("package {package}\n"));
     }
     for artifact in &image.artifacts {
@@ -64,11 +87,12 @@ pub fn build_script(image: &Image) -> Option<String> {
             steps.push_str(&format!("echo {line} >> {MIRRORLIST}\n"));
         }
     }
-    if !image.packages.is_empty() {
+    let packages = packages(image);
+    if !packages.is_empty() {
         // Arch's bootstrap carries the keys but no keyring to check with.
         steps.push_str(&step("pacman-key --init"));
         steps.push_str(&step("pacman-key --populate"));
-        steps.push_str(&install(&image.packages));
+        steps.push_str(&install(&packages));
         steps.push_str(&assert_trust_store());
     }
     for line in &image.build {
@@ -84,7 +108,7 @@ pub fn build_script(image: &Image) -> Option<String> {
 /// none, and a run after a stall keeps what the last one fetched.
 /// `--disable-sandbox`: the build box maps one uid, so pacman's downloader
 /// cannot switch to a user of its own, and the build box is the sandbox.
-fn install(packages: &[String]) -> String {
+fn install(packages: &[&str]) -> String {
     let cache = format!("{}/pacman", crate::mount_plan::BUILD_SCRATCH);
     let flags =
         format!("--noconfirm --needed --noprogressbar --disable-sandbox --cachedir {cache}");
@@ -193,7 +217,8 @@ mod tests {
         assert_eq!(
             text(&image),
             format!(
-                "rootfs u\nsha256 {BASE}\nrepository s\ncache c\npackage p\n\
+                "rootfs u\nsha256 {BASE}\nrepository s\ncache c\n\
+                 package base\npackage openssh\npackage p\n\
                  artifact u {PINNED} /tmp/f\nsetup b\n"
             )
         );
@@ -242,7 +267,7 @@ mod tests {
     }
 
     #[test]
-    fn package_sources_alone_are_written_because_the_digest_names_them() {
+    fn package_sources_alone_install_the_baseline() {
         let sourced = Image {
             package_sources: list(&[SOURCE]),
             ..bare()
@@ -256,7 +281,27 @@ mod tests {
             )),
             "{script}"
         );
-        assert!(!script.contains("pacman -S"), "{script}");
+        assert!(script.contains(" 'base' 'openssh';"), "{script}");
+    }
+
+    /// SSH grants need a client whether or not the role names one, and a
+    /// manifest that does name it installs it once.
+    #[test]
+    fn every_image_that_installs_gets_the_baseline_once() {
+        let image = Image {
+            package_sources: list(&[SOURCE]),
+            packages: list(&["git", "base"]),
+            ..bare()
+        };
+        assert_eq!(packages(&image), ["base", "openssh", "git"]);
+        let script = build_script(&image).expect("script");
+        assert!(script.contains(" 'base' 'openssh' 'git';"), "{script}");
+    }
+
+    #[test]
+    fn an_image_that_installs_nothing_gets_no_baseline() {
+        assert!(packages(&bare()).is_empty());
+        assert_eq!(build_script(&bare()), None);
     }
 
     #[test]
