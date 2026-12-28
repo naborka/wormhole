@@ -59,3 +59,20 @@ fn what_was_asked_for_exits_zero() {
         assert_eq!(code(asked), Some(0), "{asked:?}");
     }
 }
+
+#[test]
+fn a_command_explains_itself_with_help() {
+    let sandbox = Sandbox::new();
+    let out = sandbox.wormhole(&["box", "--help"]);
+    assert!(out.status.success(), "{out:?}");
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(text.contains("wormhole box --role"), "{text}");
+
+    let ssh = sandbox.wormhole(&["help", "ssh"]);
+    assert!(ssh.status.success(), "{ssh:?}");
+    let text = String::from_utf8_lossy(&ssh.stdout);
+    assert!(text.contains("wormhole ssh default ALIAS"), "{text}");
+
+    let unknown = sandbox.wormhole(&["help", "frobnicate"]);
+    assert_eq!(unknown.status.code(), Some(2), "{unknown:?}");
+}

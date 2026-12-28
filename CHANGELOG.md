@@ -6,6 +6,19 @@ Newest first, in plain words. Details are in the git history.
 
 ### Safety
 
+- **The approval screen shows the files a recipe runs.** A role's
+  `preflight`, `instructions` and `rules` were shown only by path, yet
+  the hook executes inside the box before the agent with the box's
+  access. The screen now shows their contents, and the approval covers
+  their exact bytes for local recipes: changing a hook or rule asks
+  again, so a box cannot quietly change what another workspace runs.
+- **SSH grants from the panel and host defaults are part of the
+  preview.** The approval screen showed only `[access.ssh]` from the
+  manifest, so a box could receive hosts from `ssh.toml` defaults or a
+  per-box grant unseen. The preview now reads the effective host list,
+  and the panel's new-box form rebuilds its preview from the arguments
+  it will actually run (`--role`, `--run`, `--credentials`, `--env`,
+  `-- CMD`).
 - **A grant mounts what was checked.** A path was checked, then mounted
   by name, so another box could swap a folder for a link in between and
   get, say, your home mounted writable. Now the path is opened once, a
@@ -16,8 +29,8 @@ Newest first, in plain words. Details are in the git history.
   names a key and the hosts it is for. Each box gets its own ssh-agent
   on your machine, and the agent signs only for those hosts. The key
   never enters the box, and the box cannot use it to log in to your
-  machine. Both alphaca roles use it in place of reading `~/.ssh`,
-  which let an agent copy every key and log in to this machine.
+  machine. Hosts are configured from the panel or `wormhole ssh`; the
+  alphaca role no longer pins a personal key or host list.
 - **A role line cannot run a command on your machine.** A manifest
   could name `--upload-pack=<command>@<sha>` as its role, and `git
   fetch` ran it before any approval. Now only a repository address
@@ -79,6 +92,18 @@ Newest first, in plain words. Details are in the git history.
 
 ### Fixes
 
+- **A box granted SSH through the panel has `SSH_AUTH_SOCK` in every
+  new session.** The variable went only into the first process, not the
+  baked environment `attach` reads; it is now recorded at start and
+  when a running box is granted hosts live.
+- **`wormhole help <command>` and `<command> --help` work.** They print
+  that command's own usage and exit 0 instead of rejecting `--help` as
+  a bad flag or printing the whole page. The page's tab list comes from
+  the panel's tab table, and the docs list all six tabs and products.
+- **The panel does not freeze while the store, ssh or host tab
+  gathers.** Those tabs read the disk, spawn `ssh` or probe the host in
+  the background; the panel shows `loading…`, stays responsive and
+  keeps its previous rows until the new sheet arrives.
 - **A role cannot ship a box without `ssh`.** An image that installs
   packages now always gets `base` and `openssh`, so an SSH grant works
   whatever the role's `packages` says. Every image rebuilds once.

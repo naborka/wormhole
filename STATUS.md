@@ -11,7 +11,7 @@ Everything in `wormhole help`: `doctor`, `init`, `build`, `box`, `ps`,
 `ssh`, `version`, and the panel (bare `wormhole`). The guide explains each one:
 <https://naborka.github.io/wormhole>.
 
-Five products run in a box: `claude`, `codex`, `grok`, `kilo`, `gemini`. Two roles
+Six products run in a box: `claude`, `codex`, `grok`, `kilo`, `gemini`, `agy`. Two roles
 ship here: `roles/alphaca` and `roles/go-triad`.
 
 ## Next

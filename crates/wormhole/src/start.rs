@@ -30,11 +30,35 @@ pub(crate) fn build(args: &[String]) -> ! {
     };
     let resolved = roles::resolve_manifest(role);
     let data_home = data_home();
+    let manifest = &resolved.manifest;
+    let image_path = paths::image_dir(&data_home, &recipe::digest(&manifest.image));
+    let ssh_hosts = manifest
+        .access
+        .ssh
+        .as_ref()
+        .map_or(&[][..], |ssh| ssh.hosts.as_slice());
     resolved
         .approval
-        .ask(&data_home)
+        .ask(
+            &data_home,
+            &roles::PreviewInput {
+                manifest,
+                files: &resolved.files,
+                label: resolved.approval.label(),
+                image_ready: image_path.is_dir(),
+                credentials: manifest.access.credentials,
+                ssh_hosts,
+                ssh_key: manifest
+                    .access
+                    .ssh
+                    .as_ref()
+                    .and_then(|ssh| ssh.key.as_deref()),
+                env_extra: &[],
+                command: None,
+            },
+        )
         .unwrap_or_else(|e| fail(&e));
-    let image = ensure_image(&resolved.manifest, &data_home);
+    let image = ensure_image(manifest, &data_home);
     println!("image ready: {}", image.display());
     std::process::exit(0);
 }
@@ -190,11 +214,10 @@ pub(crate) fn run_box(args: &[String]) -> ! {
     // `--role ./roles/alphaca` name one role, and only resolving says so.
     let roles::Resolved {
         manifest,
-        dir: manifest_dir,
         role,
         approval,
+        files,
     } = roles::resolve_manifest(role.as_deref());
-    approval.ask(&data_home).unwrap_or_else(|e| fail(&e));
     let (role_source, role_typed) = match role {
         Some(role) => (Some(role.source), Some(role.typed)),
         None => (None, None),
@@ -243,7 +266,7 @@ pub(crate) fn run_box(args: &[String]) -> ! {
             home::Target {
                 id: box_id,
                 key: box_key,
-                ..
+                record: existing_record,
             },
         lock: _claim,
     } = named.unwrap_or_else(|| {
@@ -277,6 +300,39 @@ pub(crate) fn run_box(args: &[String]) -> ! {
     let credentials = parsed.credentials.unwrap_or(manifest.access.credentials);
     if let Some(refusal) = product.and_then(|product| product.credentials_refusal(credentials)) {
         fail(&refusal);
+    }
+
+    let ssh_store = ssh_agent::try_read_store().unwrap_or_else(|e| fail(&e));
+    let box_ssh_hosts = existing_record
+        .as_ref()
+        .and_then(|record| record.ssh_hosts.clone());
+    let (manifest_ssh_hosts, manifest_ssh_key) = match &manifest.access.ssh {
+        Some(ssh) => (ssh.hosts.as_slice(), ssh.key.as_deref()),
+        None => (&[][..], None),
+    };
+    let effective_ssh = wormhole_core::ssh::effective_hosts(
+        box_ssh_hosts.as_deref(),
+        &ssh_store.defaults,
+        manifest_ssh_hosts,
+    );
+    let env_extra: Vec<String> = parsed.env.iter().map(|arg| arg.name.clone()).collect();
+    let image_ready = paths::image_dir(&data_home, &recipe::digest(&manifest.image)).is_dir();
+    if let Err(why) = approval.ask(
+        &data_home,
+        &roles::PreviewInput {
+            manifest: &manifest,
+            files: &files,
+            label: approval.label(),
+            image_ready,
+            credentials,
+            ssh_hosts: &effective_ssh,
+            ssh_key: manifest_ssh_key,
+            env_extra: &env_extra,
+            command: parsed.command.as_deref(),
+        },
+    ) {
+        let _ = lock::unlink_held(&_claim, &paths::lock_file(&data_home, &box_key));
+        fail(&why);
     }
 
     // The record before the home: a start that fails further down must
@@ -359,32 +415,18 @@ pub(crate) fn run_box(args: &[String]) -> ! {
         },
     );
 
-    let source = Confined::beneath(&manifest_dir).unwrap_or_else(|e| fail(&e));
     let shared_credentials = seed::home(
         &kept,
         &seed::Seeds {
             manifest: &manifest,
             product,
-            source: &source,
+            files: &files,
             workspace: &workspace,
             credentials,
         },
     )
     .unwrap_or_else(|e| fail(&e));
     // Held, like the claim, until this process exits, and the agent with it.
-    let ssh_store = ssh_agent::try_read_store().unwrap_or_else(|e| fail(&e));
-    let box_ssh_hosts = read_record(&data_home, &box_key)
-        .ok()
-        .and_then(|record| record.ssh_hosts);
-    let (manifest_ssh_hosts, manifest_ssh_key) = match &manifest.access.ssh {
-        Some(ssh) => (ssh.hosts.as_slice(), ssh.key.as_deref()),
-        None => (&[][..], None),
-    };
-    let effective_ssh = wormhole_core::ssh::effective_hosts(
-        box_ssh_hosts.as_deref(),
-        &ssh_store.defaults,
-        manifest_ssh_hosts,
-    );
     let mut agent = ssh_agent::start_for_box(
         &effective_ssh,
         manifest_ssh_key,
@@ -392,11 +434,17 @@ pub(crate) fn run_box(args: &[String]) -> ! {
         roles::someone_is_present(),
     )
     .unwrap_or_else(|e| fail(&e));
-    let mut env = boxenv::to_env(&baked);
-    if !effective_ssh.is_empty() {
-        env.entry(wormhole_core::ssh::AUTH_SOCK.to_owned())
-            .or_insert_with(|| wormhole_core::ssh::AGENT_IN_BOX.to_owned());
+    if !effective_ssh.is_empty() && !baked.contains_key(wormhole_core::ssh::AUTH_SOCK) {
+        baked.insert(
+            wormhole_core::ssh::AUTH_SOCK.to_owned(),
+            boxenv::Var {
+                value: wormhole_core::ssh::AGENT_IN_BOX.to_owned(),
+                source: boxenv::Source::Fixed,
+                secret: false,
+            },
+        );
     }
+    let env = boxenv::to_env(&baked);
     // A read-only root is the image itself, shared by every box using it.
     let root = match manifest.runtime.rootfs {
         run::RootMode::Readonly => image.clone(),

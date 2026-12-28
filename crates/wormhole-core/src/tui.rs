@@ -2,7 +2,7 @@
 //! which rows and notes a screen shows, and the words on them. Where each
 //! part lands on a terminal is the binary's to lay out.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use crate::home::{self, Listing, Scan};
@@ -126,6 +126,7 @@ pub enum Level {
     Info,
     Refusal,
     Question,
+    Busy,
 }
 
 /// What the last key came to, or what the next one has to answer.
@@ -197,6 +198,11 @@ pub trait Screen {
 
     /// A second went by with no key.
     fn idle(&mut self) {}
+
+    /// How long to wait with no key before calling [`Screen::idle`] again.
+    fn idle_after(&self) -> std::time::Duration {
+        std::time::Duration::from_secs(1)
+    }
 }
 
 /// How many unreadable things the panel names before it counts the rest.
@@ -827,6 +833,8 @@ pub struct Panel {
     mode: Mode,
     /// Whether the store tab counts what no box on this host references.
     widened: bool,
+    /// Tabs whose rows are being gathered in the background.
+    loading: BTreeSet<Tab>,
 }
 
 /// Everything a box can be found by. Read off the record, not the drawn
@@ -984,11 +992,22 @@ impl Panel {
 
     /// Hands a tab the rows the binary gathered for it.
     pub fn show(&mut self, tab: Tab, sheet: Sheet) {
+        self.loading.remove(&tab);
         let was = self.row();
         self.sheets.insert(tab, sheet);
         if tab == self.tab {
             self.anchor(was.unwrap_or(0));
         }
+    }
+
+    /// Marks a tab as gathering in the background, so its screen says so.
+    pub fn loading(&mut self, tab: Tab) {
+        self.loading.insert(tab);
+    }
+
+    /// Stops waiting for a tab whose gather ended without a sheet.
+    pub fn stop_loading(&mut self, tab: Tab) {
+        self.loading.remove(&tab);
     }
 
     /// Whether the store tab should count what nothing references, for
@@ -1234,7 +1253,8 @@ impl Panel {
             Tab::Roles | Tab::Store | Tab::Secrets | Tab::Ssh | Tab::Doctor => {
                 let sheet = self.sheets.get(&self.tab);
                 let on = self.key();
-                ListView {
+                let loading = self.loading.contains(&self.tab);
+                let mut list = ListView {
                     columns: sheet.map(|sheet| sheet.columns.clone()).unwrap_or_default(),
                     rows: self
                         .sheet_rows()
@@ -1257,14 +1277,26 @@ impl Panel {
                         .map(|row| row.detail.clone())
                         .unwrap_or_default(),
                     ..ListView::default()
+                };
+                if loading {
+                    if list.rows.is_empty() {
+                        list.empty = "loading…".to_owned();
+                    }
+                    if list.note.is_none() {
+                        list.note = Some(Note {
+                            text: "loading…".to_owned(),
+                            level: Level::Busy,
+                        });
+                    }
                 }
+                list
             }
         };
         ListView {
             heading: self.heading(),
             selected: self.row(),
             notices: self.notices(),
-            note: self.note(),
+            note: self.note().or(table.note.clone()),
             hints: hints_for(self.tab.keys()),
             ..table
         }
@@ -2303,10 +2335,63 @@ impl Screen for Reader {
     }
 }
 
+/// One file a recipe supplies to the box, as the approval screen shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PreviewFile {
+    /// The path as the manifest writes it, or `rules/<name>` for a rule.
+    pub path: String,
+    pub content: String,
+}
+
+/// The effective facts of a start that the approval screen shows. They can
+/// differ from the manifest: a login chosen for this start, hosts granted
+/// through the host store, a command in place of the agent, and the files
+/// the recipe supplies.
+#[derive(Debug, Clone)]
+pub struct Preview<'a> {
+    pub manifest: &'a Manifest,
+    pub source: &'a str,
+    pub image_ready: bool,
+    pub credentials: crate::manifest::Credentials,
+    /// Every host the box will be able to sign in to, manifest and host grants.
+    pub ssh_hosts: &'a [String],
+    /// The explicit key path the manifest names, when it names one.
+    pub ssh_key: Option<&'a str>,
+    /// Names added with `--env` for this start.
+    pub env_extra: &'a [String],
+    /// A command run instead of the agent, when the start gave one.
+    pub command: Option<&'a [String]>,
+    /// The files the recipe supplies, which run or are read inside the box.
+    pub files: &'a [PreviewFile],
+}
+
+impl<'a> Preview<'a> {
+    /// The facts a manifest alone settles: no overrides, no host-side grants.
+    #[must_use]
+    pub fn new(manifest: &'a Manifest, source: &'a str, image_ready: bool) -> Self {
+        let ssh = manifest.access.ssh.as_ref();
+        Self {
+            manifest,
+            source,
+            image_ready,
+            credentials: manifest.access.credentials,
+            ssh_hosts: ssh.map_or(&[][..], |ssh| ssh.hosts.as_slice()),
+            ssh_key: ssh.and_then(|ssh| ssh.key.as_deref()),
+            env_extra: &[],
+            command: None,
+            files: &[],
+        }
+    }
+}
+
 /// Everything the box will see, on one screen, before anything starts.
 /// What is absent reads as absent: a skipped line would hide exactly
 /// what the user came to check.
-pub fn preview(manifest: &Manifest, source: &str, image_ready: bool) -> String {
+#[must_use]
+pub fn preview(view: &Preview<'_>) -> String {
+    let manifest = view.manifest;
+    let source = view.source;
+    let image_ready = view.image_ready;
     let mut text = format!("manifest: {source}\n");
     if let Some(name) = &manifest.name {
         text.push_str(&format!("name: {name}\n"));
@@ -2322,6 +2407,9 @@ pub fn preview(manifest: &Manifest, source: &str, image_ready: bool) -> String {
             }
             text.push('\n');
         }
+    }
+    if let Some(command) = view.command {
+        text.push_str(&format!("instead of the agent: {}\n", command.join(" ")));
     }
     text.push_str("\nthe box will see:\n");
     text.push_str("  workspace (read-write)\n");
@@ -2362,7 +2450,7 @@ pub fn preview(manifest: &Manifest, source: &str, image_ready: bool) -> String {
     // What the agent logs in with is the one host secret a box can be
     // handed; a preview that hid it would understate exactly the thing
     // this screen exists to show.
-    text.push_str(match manifest.access.credentials {
+    text.push_str(match view.credentials {
         crate::manifest::Credentials::None => "  credentials: none — /login in the box\n",
         crate::manifest::Credentials::Copy => {
             "  credentials: copy — the host's login, copied once\n"
@@ -2371,13 +2459,14 @@ pub fn preview(manifest: &Manifest, source: &str, image_ready: bool) -> String {
             "  credentials: share — the host's login file, bound read-write\n"
         }
     });
-    match &manifest.access.ssh {
-        Some(ssh) => text.push_str(&format!(
+    if view.ssh_hosts.is_empty() {
+        text.push_str("  ssh: no key\n");
+    } else {
+        text.push_str(&format!(
             "  ssh: {} signs in to {} only; the key stays on this machine\n",
-            ssh.key.as_deref().unwrap_or("host ssh key"),
-            ssh.hosts.join(", ")
-        )),
-        None => text.push_str("  ssh: no key\n"),
+            view.ssh_key.unwrap_or("host ssh key"),
+            view.ssh_hosts.join(", ")
+        ));
     }
     text.push_str(match manifest.agent.resume {
         crate::manifest::Resume::Here => "  home: kept per box; each workspace starts its own\n",
@@ -2385,7 +2474,7 @@ pub fn preview(manifest: &Manifest, source: &str, image_ready: bool) -> String {
             "  home: one for every workspace; each sees what the others left\n"
         }
     });
-    if manifest.env.is_empty() {
+    if manifest.env.is_empty() && view.env_extra.is_empty() {
         text.push_str("\nenv: none\n");
     } else {
         text.push_str("\nenv:\n");
@@ -2404,6 +2493,9 @@ pub fn preview(manifest: &Manifest, source: &str, image_ready: bool) -> String {
                 )),
             }
         }
+        for name in view.env_extra {
+            text.push_str(&format!("  {name} (from --env for this start)\n"));
+        }
     }
     text.push('\n');
     match &manifest.agent.preflight {
@@ -2417,6 +2509,17 @@ pub fn preview(manifest: &Manifest, source: &str, image_ready: bool) -> String {
     match &manifest.agent.rules {
         Some(dir) => text.push_str(&format!("rules: {dir}\n")),
         None => text.push_str("rules: none\n"),
+    }
+    if !view.files.is_empty() {
+        text.push_str("\nfiles the recipe supplies (read inside the box):\n");
+        for file in view.files {
+            text.push_str(&format!("--- {} ---\n", file.path));
+            text.push_str(&file.content);
+            if !file.content.ends_with('\n') {
+                text.push('\n');
+            }
+            text.push_str(&format!("--- end {} ---\n", file.path));
+        }
     }
     text.push_str(&format!(
         "image: {}\n",
@@ -2610,6 +2713,63 @@ mod tests {
     }
 
     #[test]
+    fn the_preview_shows_effective_choices_and_the_files_a_recipe_supplies() {
+        let recipe = manifest(
+            "[agent]\nrun = \"claude\"\npreflight = \"hooks/preflight.sh\"\n",
+            "",
+        );
+        let files = vec![PreviewFile {
+            path: "hooks/preflight.sh".to_owned(),
+            content: "echo ran-before-agent\n".to_owned(),
+        }];
+        let ssh_hosts = vec!["github.com".to_owned()];
+        let env_extra = vec!["TOKEN".to_owned()];
+        let command = vec!["/bin/sh".to_owned(), "-c".to_owned(), "id".to_owned()];
+        let view = Preview {
+            manifest: &recipe,
+            source: "role demo",
+            image_ready: false,
+            credentials: crate::manifest::Credentials::Share,
+            ssh_hosts: &ssh_hosts,
+            ssh_key: None,
+            env_extra: &env_extra,
+            command: Some(&command),
+            files: &files,
+        };
+        let text = preview(&view);
+        for expected in [
+            "credentials: share — the host's login file, bound read-write",
+            "ssh: host ssh key signs in to github.com only",
+            "instead of the agent: /bin/sh -c id",
+            "  TOKEN (from --env for this start)",
+            "--- hooks/preflight.sh ---",
+            "echo ran-before-agent",
+            "--- end hooks/preflight.sh ---",
+        ] {
+            assert!(text.contains(expected), "missing {expected:?} in:\n{text}");
+        }
+    }
+
+    #[test]
+    fn a_loading_tab_says_so_until_its_sheet_arrives() {
+        let mut panel = Panel::default();
+        panel.loading(Tab::Roles);
+        panel.goto(Tab::Roles);
+        assert_eq!(level_of(&panel), Some(Level::Busy));
+        let loading = view_of(&panel);
+        assert_eq!(loading.empty, "loading…");
+        panel.show(
+            Tab::Roles,
+            Sheet {
+                empty: "no roles installed".to_owned(),
+                ..Sheet::default()
+            },
+        );
+        assert_eq!(level_of(&panel), None);
+        assert_eq!(view_of(&panel).empty, "no roles installed");
+    }
+
+    #[test]
     fn the_preview_says_what_each_recipe_gives_the_box() {
         let artifact_sha = "b".repeat(64);
         let cases = [
@@ -2744,7 +2904,7 @@ mod tests {
             ),
         ];
         for (case, recipe, image_ready, present, absent) in cases {
-            let view = preview(&recipe, "role alphaca", image_ready);
+            let view = preview(&Preview::new(&recipe, "role alphaca", image_ready));
             for expected in present {
                 assert!(
                     view.contains(expected),

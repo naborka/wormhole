@@ -131,21 +131,21 @@ const REST: &[Line] = &[
     Line {
         name: "build",
         args: "[--role NAME|DIR|REF]",
-        blurb: "build the image now, not at the next start",
+        blurb: "build the image now, not on start",
     },
     Line {
         name: "gc",
         args: "[--delete [--unreferenced]]",
-        blurb: "what the store holds, and what of it can go",
+        blurb: "the store, and what of it can go",
     },
     Line {
         name: "secret",
         args: "list|set NAME|remove NAME",
-        blurb: "values `ask` keeps, shared by every box",
+        blurb: "values `ask` keeps, shared by boxes",
     },
     Line {
         name: "ssh",
-        args: "list|trust|add|grant ...",
+        args: "list|trust|default|add|remove|grant",
         blurb: "manage SSH hosts and box grants",
     },
     Line {
@@ -160,8 +160,89 @@ const REST: &[Line] = &[
     },
 ];
 
+/// Every `wormhole ssh` form, in the order the CLI reads them.
+const SSH_ACTIONS: &[Line] = &[
+    Line {
+        name: "ssh",
+        args: "list",
+        blurb: "hosts in ~/.ssh/config and ssh.toml, with trust and default",
+    },
+    Line {
+        name: "ssh",
+        args: "trust ALIAS",
+        blurb: "scan a host key, show its fingerprint, then trust it",
+    },
+    Line {
+        name: "ssh",
+        args: "default ALIAS",
+        blurb: "toggle whether every box may sign in to it",
+    },
+    Line {
+        name: "ssh",
+        args: "add [USER@]HOST[:PORT]",
+        blurb: "add a host that is not in ~/.ssh/config",
+    },
+    Line {
+        name: "ssh",
+        args: "remove ALIAS",
+        blurb: "remove a custom host and its default",
+    },
+    Line {
+        name: "ssh",
+        args: "grant BOX [ALIAS...]",
+        blurb: "set the hosts one box may sign in to; none clears it",
+    },
+];
+
 fn lines() -> impl Iterator<Item = &'static Line> {
     [START, BOXES, ROLES, REST].into_iter().flatten()
+}
+
+/// Every line of one command, with its detailed forms where a command
+/// has subcommands.
+fn lines_for(command: &str) -> Vec<&'static Line> {
+    if command == "ssh" {
+        return SSH_ACTIONS.iter().collect();
+    }
+    lines()
+        .filter(|line| {
+            line.name == command
+                || line
+                    .name
+                    .strip_prefix(command)
+                    .is_some_and(|rest| rest.starts_with(' '))
+        })
+        .collect()
+}
+
+/// One command's own help, or `None` for a name the tool does not know.
+pub fn command_page(command: &str) -> Option<String> {
+    let found = lines_for(command);
+    if found.is_empty() {
+        return None;
+    }
+    let left = |line: &Line| {
+        if line.args.is_empty() {
+            format!("wormhole {}", line.name)
+        } else {
+            format!("wormhole {} {}", line.name, line.args)
+        }
+    };
+    let width = found
+        .iter()
+        .map(|line| left(line).chars().count())
+        .max()
+        .unwrap_or(0);
+    let mut out = format!("wormhole {command}\n\n");
+    for line in found {
+        let spelled = left(line);
+        let pad = width - spelled.chars().count();
+        out.push_str(&format!("  {spelled}{:pad$}  {}\n", "", line.blurb));
+    }
+    out.push('\n');
+    out.push_str(MORE);
+    out.push('\n');
+    Some(out)
 }
 
 /// The first word of every command: what the binary's dispatch must answer to.
@@ -172,14 +253,8 @@ pub fn verbs() -> std::collections::BTreeSet<&'static str> {
 }
 
 pub fn usage(command: &str) -> String {
-    let spelled: Vec<String> = lines()
-        .filter(|line| {
-            line.name == command
-                || line
-                    .name
-                    .strip_prefix(command)
-                    .is_some_and(|rest| rest.starts_with(' '))
-        })
+    let spelled: Vec<String> = lines_for(command)
+        .into_iter()
         .map(|line| {
             format!("wormhole {} {}", line.name, line.args)
                 .trim_end()
@@ -224,11 +299,6 @@ const AFTER_BOXES: &str = r#"
   Its network is its own, the internet only; network = "host" gives it yours.
   Its login is yours to pick: none (a clean home, /login in the box),
   copy (yours, copied in once), share (your file, bound read-write).
-
-PANEL   (bare `wormhole`)
-  Five tabs (`tab`): boxes, roles, store, secrets, host. `?` lists that
-  tab's keys, `/` filters, `:` runs any command here. x and r ask, y is yes.
-  Enter joins a running box, or asks an idle one which folder to start in.
 
 MANIFEST
   ./wormhole.toml is the whole recipe: the box gets only what it names.
@@ -341,12 +411,24 @@ EXIT  0 did it  ·  1 refused, and said why  ·  2 the command was wrong
 Full guide: https://naborka.github.io/wormhole
 "#;
 
+/// The panel's tabs come from the same list the panel renders, so the page
+/// cannot say five when there are six.
+fn panel_section() -> String {
+    let tabs: Vec<&str> = crate::tui::Tab::ALL.iter().map(|tab| tab.title()).collect();
+    format!(
+        "PANEL   (bare `wormhole`)\n  {} tabs (`tab`): {}. `?` lists that\n  tab's keys, `/` filters, `:` runs any command here. x and r ask, y is yes.\n  Enter joins a running box, or asks an idle one which folder to start in.\n\n",
+        tabs.len(),
+        tabs.join(", ")
+    )
+}
+
 pub fn page() -> String {
     let mut out = String::from(HEAD);
     section(&mut out, START);
     out.push_str(WHAT_A_BOX_IS);
     section(&mut out, BOXES);
     out.push_str(AFTER_BOXES);
+    out.push_str(&panel_section());
     section(&mut out, ROLES);
     out.push_str(HOOK);
     out.push_str(UPDATE);
@@ -413,6 +495,46 @@ mod tests {
             USAGE,
             "a command nobody listed gets the general shape"
         );
+    }
+
+    #[test]
+    fn the_page_lists_every_tab_the_panel_has() {
+        let page = page();
+        for tab in crate::tui::Tab::ALL {
+            assert!(
+                page.contains(tab.title()),
+                "the page never names the {} tab",
+                tab.title()
+            );
+        }
+        assert!(
+            page.contains(&format!("{} tabs", crate::tui::Tab::ALL.len())),
+            "the page does not say how many tabs there are"
+        );
+    }
+
+    #[test]
+    fn each_command_prints_its_own_help() {
+        let boxed = command_page("box").expect("box help");
+        for line in [
+            "wormhole box --role NAME|DIR|REF",
+            "wormhole box --credentials MODE",
+            "wormhole box --env N[=V]",
+        ] {
+            assert!(boxed.contains(line), "{line:?} missing from:\n{boxed}");
+        }
+        let ssh = command_page("ssh").expect("ssh help");
+        for line in [
+            "wormhole ssh list",
+            "wormhole ssh trust ALIAS",
+            "wormhole ssh default ALIAS",
+            "wormhole ssh add [USER@]HOST[:PORT]",
+            "wormhole ssh remove ALIAS",
+            "wormhole ssh grant BOX [ALIAS...]",
+        ] {
+            assert!(ssh.contains(line), "{line:?} missing from:\n{ssh}");
+        }
+        assert_eq!(command_page("frobnicate"), None);
     }
 
     #[test]

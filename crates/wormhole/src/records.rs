@@ -191,20 +191,12 @@ pub(crate) fn write_box_record(data_home: &Path, record: &home::Record) -> Resul
         .try_for_each(|legacy| kept.remove(legacy))
 }
 
-/// Secrets live in this file, so it is born owner-only.
+/// Secrets live in this file, so it is born owner-only. Rewritten whole
+/// and renamed, so an attach reading it never sees half a file.
 pub(crate) fn write_baked_env(box_dir: &Path, baked: &boxenv::BakedEnv) {
-    use std::io::Write as _;
-    use std::os::unix::fs::OpenOptionsExt;
     let text = boxenv::to_toml(baked).unwrap_or_else(|e| fail(&e));
     let file = paths::baked_env(box_dir);
-    std::fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(&file)
-        .and_then(|mut f| f.write_all(text.as_bytes()))
-        .unwrap_or_else(|e| fail(&format!("cannot write {}: {e}", file.display())));
+    crate::replace_file_private(&file, text.as_bytes()).unwrap_or_else(|e| fail(&e));
 }
 
 /// A box whose environment cannot be read gets no session: the

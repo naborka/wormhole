@@ -155,8 +155,14 @@ fn a_file_the_manifest_names_must_be_there_before_the_box_starts() {
 
 #[test]
 fn a_directory_link_in_the_home_does_not_lead_a_start_onto_the_host() {
-    let sandbox = built("run = \"claude\"\npreflight = \"hook.sh\"\n");
+    let sandbox = Sandbox::new();
+    write_manifest(
+        sandbox.workspace(),
+        &sandbox.rootfs(),
+        "[agent]\nrun = \"claude\"\npreflight = \"hook.sh\"\n",
+    );
     std::fs::write(sandbox.workspace().join("hook.sh"), "echo planted\n").expect("hook");
+    assert!(sandbox.build().status.success());
     sandbox.start(&[]);
     let outside = sandbox.dir("outside");
     std::fs::create_dir(outside.join("workspace")).expect("a host directory");
@@ -235,7 +241,12 @@ fn a_manifest_cannot_name_a_host_file_as_its_instructions() {
             stderr(&refused)
         );
     }
-    let seeded = std::fs::read_to_string(sandbox.kept_home().join("AGENTS.md")).unwrap_or_default();
+    let seeded = std::fs::read_dir(sandbox.data().join("wormhole/homes"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .find_map(|home| std::fs::read_to_string(home.path().join("AGENTS.md")).ok())
+        .unwrap_or_default();
     assert!(!seeded.contains("host-only"), "{seeded}");
 }
 

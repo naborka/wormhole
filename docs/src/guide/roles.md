@@ -280,7 +280,9 @@ private repository, use a form your git can already log in with, usually
 **What you approve.** A role's `build` lines are any shell at all. They
 run when the image builds, in a throwaway box with nothing of yours. Its
 grants decide what the running box sees. The approval screen shows all
-of it. Approval is per commit, for the whole machine, and a new commit
+of it, including the contents of the instructions, preflight hook and
+rules: the hook runs inside the box before the agent and has the box's
+access. Approval is per commit, for the whole machine, and a new commit
 needs a new yes. Nothing limits what a role may ask for: a role that
 asks for `~` gets your home if you approve. Read the screen. See
 [what the box can reach](access.md).
@@ -310,7 +312,9 @@ wormhole box --role alphaca
 `role add` links the folder rather than copying it, so your edits take
 effect on the next start. The name defaults to the folder's, and `--as`
 changes it. The first start on a terminal shows the recipe and asks. It
-asks again only when the manifest changes.
+asks again when the manifest or any file it names changes: editing a
+local role's hook is editing what runs in the box, so it cannot happen
+behind the approval.
 
 The first start builds the image; `wormhole build --role alphaca` does
 it ahead of time. Installed roles show up in the panel's `n` list. A

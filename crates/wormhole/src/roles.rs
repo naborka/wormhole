@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use wormhole_core::{manifest, paths, recipe, source};
 
 use crate::confined::Confined;
+use crate::seed::SeededFiles;
 use crate::{MANIFEST, config_home, data_home, fail, image, panel, replace_file, usage};
 
 pub(crate) fn role_cmd(args: &[String]) -> ! {
@@ -185,7 +186,30 @@ pub(crate) fn listed(data_home: &Path) -> Vec<wormhole_core::tui::RoleRow> {
 /// One body, so `add`, `show` and the approval screen cannot show
 /// different recipes.
 pub(crate) fn preview_of(dir: &Path, source_line: &str) -> Result<String, String> {
-    preview(&read_recipe(dir)?, source_line)
+    let text = read_recipe(dir)?;
+    let manifest = manifest::parse(&text).map_err(|e| e.to_string())?;
+    let files = SeededFiles::read(dir, &manifest)?;
+    let image = paths::image_dir(&data_home(), &recipe::digest(&manifest.image));
+    let ssh_hosts = manifest
+        .access
+        .ssh
+        .as_ref()
+        .map_or(&[][..], |ssh| ssh.hosts.as_slice());
+    Ok(preview_text(&PreviewInput {
+        manifest: &manifest,
+        files: &files,
+        label: source_line,
+        image_ready: image.is_dir(),
+        credentials: manifest.access.credentials,
+        ssh_hosts,
+        ssh_key: manifest
+            .access
+            .ssh
+            .as_ref()
+            .and_then(|ssh| ssh.key.as_deref()),
+        env_extra: &[],
+        command: None,
+    }))
 }
 
 /// The one read of a recipe. A link out of its folder is refused: a box
@@ -206,11 +230,56 @@ fn placed(dir: &Path) -> Result<PathBuf, String> {
 pub(crate) fn preview(text: &str, source_line: &str) -> Result<String, String> {
     let manifest = manifest::parse(text).map_err(|e| e.to_string())?;
     let image = paths::image_dir(&data_home(), &recipe::digest(&manifest.image));
-    Ok(wormhole_core::tui::preview(
-        &manifest,
-        source_line,
-        image.is_dir(),
-    ))
+    let files = SeededFiles::default();
+    let ssh_hosts = manifest
+        .access
+        .ssh
+        .as_ref()
+        .map_or(&[][..], |ssh| ssh.hosts.as_slice());
+    Ok(preview_text(&PreviewInput {
+        manifest: &manifest,
+        files: &files,
+        label: source_line,
+        image_ready: image.is_dir(),
+        credentials: manifest.access.credentials,
+        ssh_hosts,
+        ssh_key: manifest
+            .access
+            .ssh
+            .as_ref()
+            .and_then(|ssh| ssh.key.as_deref()),
+        env_extra: &[],
+        command: None,
+    }))
+}
+
+/// The facts a start will run with, which the approval screen shows.
+pub(crate) struct PreviewInput<'a> {
+    pub(crate) manifest: &'a manifest::Manifest,
+    pub(crate) files: &'a SeededFiles,
+    pub(crate) label: &'a str,
+    pub(crate) image_ready: bool,
+    pub(crate) credentials: manifest::Credentials,
+    pub(crate) ssh_hosts: &'a [String],
+    pub(crate) ssh_key: Option<&'a str>,
+    pub(crate) env_extra: &'a [String],
+    pub(crate) command: Option<&'a [String]>,
+}
+
+/// Renders the one preview every screen uses.
+pub(crate) fn preview_text(input: &PreviewInput<'_>) -> String {
+    let files = input.files.preview_files();
+    wormhole_core::tui::preview(&wormhole_core::tui::Preview {
+        manifest: input.manifest,
+        source: input.label,
+        image_ready: input.image_ready,
+        credentials: input.credentials,
+        ssh_hosts: input.ssh_hosts,
+        ssh_key: input.ssh_key,
+        env_extra: input.env_extra,
+        command: input.command,
+        files: &files,
+    })
 }
 
 pub(crate) fn recipe_of(name: &str) -> Result<String, String> {
@@ -405,30 +474,32 @@ pub(crate) fn installed_roles() -> Vec<Installed> {
 
 pub(crate) struct Resolved {
     pub(crate) manifest: manifest::Manifest,
-    /// What the manifest's relative paths resolve against.
-    pub(crate) dir: PathBuf,
     /// `None` for the workspace's own manifest.
     pub(crate) role: Option<Role>,
     pub(crate) approval: Approval,
+    /// The files the manifest names, read once and approved with it.
+    pub(crate) files: SeededFiles,
 }
 
 /// What a person must have agreed to before this recipe runs: every
-/// manifest on this machine the start read, by place and text. A box can
-/// write its workspace, and a role kept in a directory can change at any
-/// time. A pinned role was approved by its commit and adds nothing here.
+/// manifest and every file it names on this machine, by place and bytes.
+/// A box can write its workspace, and a role kept in a directory can
+/// change at any time. A pinned role was approved by its commit.
 pub(crate) struct Approval {
-    read: Vec<(PathBuf, String)>,
-    /// The recipe as read once: hashed, parsed, and shown from this.
-    text: String,
-    recipe: PathBuf,
+    read: Vec<(PathBuf, Vec<u8>)>,
     label: String,
+    recipe: PathBuf,
 }
 
 impl Approval {
+    pub(crate) fn label(&self) -> &str {
+        &self.label
+    }
+
     fn missing(&self, data_home: &Path) -> Vec<PathBuf> {
         self.read
             .iter()
-            .map(|(manifest, text)| paths::recipe_approval(data_home, manifest, text))
+            .map(|(file, bytes)| paths::file_approval(data_home, file, bytes))
             .filter(|approval| !approval.is_file())
             .collect()
     }
@@ -444,7 +515,7 @@ impl Approval {
     /// Asks where somebody can be asked, refuses where nobody can: a
     /// start that prompted off a terminal would hang on a question nobody
     /// sees.
-    pub(crate) fn ask(&self, data_home: &Path) -> Result<(), String> {
+    pub(crate) fn ask(&self, data_home: &Path, shown: &PreviewInput<'_>) -> Result<(), String> {
         if self.missing(data_home).is_empty() {
             return Ok(());
         }
@@ -455,7 +526,18 @@ impl Approval {
                 self.recipe.display()
             ));
         }
-        if !panel::confirm(&preview(&self.text, &self.label)?)? {
+        let input = PreviewInput {
+            manifest: shown.manifest,
+            files: shown.files,
+            label: &self.label,
+            image_ready: shown.image_ready,
+            credentials: shown.credentials,
+            ssh_hosts: shown.ssh_hosts,
+            ssh_key: shown.ssh_key,
+            env_extra: shown.env_extra,
+            command: shown.command,
+        };
+        if !panel::confirm(&preview_text(&input))? {
             return Err("not approved; nothing was started".to_owned());
         }
         self.record(data_home)
@@ -515,23 +597,23 @@ pub(crate) fn try_resolve_manifest_in(
     };
     let mut read = Vec::new();
     if let Some(text) = &own {
-        read.push((placed(workspace)?, text.clone()));
+        read.push((placed(workspace)?, text.as_bytes().to_vec()));
     }
-    let (dir, role, text) = match (named, own) {
+    let (dir, role, text, pinned) = match (named, own) {
         (Some(typed), _) => {
             let at = role_at(&typed, fetch)?;
             let text = read_recipe(&at.dir)?;
             if !at.pinned {
-                read.push((placed(&at.dir)?, text.clone()));
+                read.push((placed(&at.dir)?, text.as_bytes().to_vec()));
             }
             let role = Role {
                 source: at.source,
                 typed,
                 label: at.label,
             };
-            (at.dir, Some(role), text)
+            (at.dir, Some(role), text, at.pinned)
         }
-        (None, Some(text)) => (workspace.to_path_buf(), None, text),
+        (None, Some(text)) => (workspace.to_path_buf(), None, text, false),
         (None, None) => {
             return Err(format!(
                 "no {MANIFEST} in this workspace; write one or pick a role with --role"
@@ -539,9 +621,17 @@ pub(crate) fn try_resolve_manifest_in(
         }
     };
     let manifest = manifest::parse(&text).map_err(|e| e.to_string())?;
+    let files = if fetch == Fetch::IfAsked {
+        let files = SeededFiles::read(&dir, &manifest)?;
+        if !pinned {
+            read.extend(files.approval_files());
+        }
+        files
+    } else {
+        SeededFiles::default()
+    };
     let approval = Approval {
         read,
-        text,
         recipe: dir.join(MANIFEST),
         label: role.as_ref().map_or_else(
             || crate::WORKSPACE_LABEL.to_owned(),
@@ -550,9 +640,9 @@ pub(crate) fn try_resolve_manifest_in(
     };
     Ok(Resolved {
         manifest,
-        dir,
         role,
         approval,
+        files,
     })
 }
 

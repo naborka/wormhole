@@ -8,7 +8,7 @@ use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 
-use wormhole_core::{paths, spec, ssh};
+use wormhole_core::{boxenv, paths, spec, ssh};
 
 use crate::{config_home, panel, replace_file, replace_file_private, seed};
 
@@ -914,6 +914,34 @@ pub(crate) fn set_box_ssh(data_home: &Path, id: &str, hosts: Vec<String>) -> Res
     if let Some(entry) = live.iter().find(|e| e.box_id == record.id) {
         let box_dir = paths::box_dir(data_home, entry.pid);
         apply_live(&box_dir, &hosts, None)?;
+        if !hosts.is_empty() {
+            ensure_ssh_env(&box_dir)?;
+        }
+    }
+    Ok(())
+}
+
+/// A live grant makes a new session need the agent socket even when the
+/// box started without one. The running agent keeps its own environment;
+/// later attaches read this file.
+fn ensure_ssh_env(box_dir: &Path) -> Result<(), String> {
+    let file = paths::baked_env(box_dir);
+    if !file.is_file() {
+        return Ok(());
+    }
+    let text = std::fs::read_to_string(&file)
+        .map_err(|e| format!("cannot read {}: {e}", file.display()))?;
+    let mut baked = boxenv::parse(&text)?;
+    if !baked.contains_key(ssh::AUTH_SOCK) {
+        baked.insert(
+            ssh::AUTH_SOCK.to_owned(),
+            boxenv::Var {
+                value: ssh::AGENT_IN_BOX.to_owned(),
+                source: boxenv::Source::Fixed,
+                secret: false,
+            },
+        );
+        crate::records::write_baked_env(box_dir, &baked);
     }
     Ok(())
 }

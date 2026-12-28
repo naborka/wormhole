@@ -101,11 +101,8 @@ network = "host"
 # The agent commits, so a hook it writes in .git runs in your own git.
 writable = [".git"]
 
-# git over ssh. Box signs through own agent, for these hosts only; key
-# stays on host.
-[access.ssh]
-key = "~/.ssh/id_ed25519"
-hosts = ["github.com", "192.168.1.1"]
+# SSH hosts are granted per box in the panel (`s` on a box) or with
+# `wormhole ssh`; keep personal hosts and key paths out of a shared role.
 
 # CARGO_HOME stays unset: ~/.cargo is in the kept home, so the registry
 # survives between boxes.

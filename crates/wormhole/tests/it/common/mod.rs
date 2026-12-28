@@ -57,6 +57,15 @@ pub fn on_a_terminal_in_steps(command: Command, steps: &[(&str, &[u8])]) -> Stri
     in_steps(command, TERMINAL_SIZE, steps)
 }
 
+/// The same, on a terminal of `size` from the start.
+pub fn on_a_terminal_of_in_steps(
+    command: Command,
+    size: (u16, u16),
+    steps: &[(&str, &[u8])],
+) -> String {
+    in_steps(command, size, steps)
+}
+
 fn in_steps(command: Command, size: (u16, u16), steps: &[(&str, &[u8])]) -> String {
     let driven = drive(command, size, steps, None);
     let seen = driven.before + &driven.after;

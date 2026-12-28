@@ -4,10 +4,12 @@
 //! terminal, cutting a cell with a mark, packing the hints into lines.
 
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 use std::io::{Stdout, stdout};
 use std::path::Path;
 use std::sync::OnceLock;
-use std::time::Duration;
+use std::sync::mpsc::Receiver;
+use std::time::{Duration, Instant};
 
 use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
 use crossterm::terminal::{self, EnterAlternateScreen, LeaveAlternateScreen};
@@ -64,18 +66,72 @@ pub trait Host {
     fn box_ssh_items(&mut self, id: &str) -> Result<Vec<tui::CheckItem>, String>;
     /// Returns which of `aliases` are not yet in `known_hosts`.
     fn untrusted_ssh(&mut self, aliases: &[String]) -> Vec<String>;
+    /// Starts gathering a tab in the background, if this host can. `None`
+    /// gathers it at once on the panel's thread.
+    fn gather_async(&mut self, _tab: Tab, _widened: bool) -> Option<Receiver<tui::Sheet>> {
+        None
+    }
+}
+
+/// Gathers running in the background, one at a time per tab.
+#[derive(Default)]
+struct Jobs {
+    pending: BTreeMap<Tab, Receiver<tui::Sheet>>,
+}
+
+impl Jobs {
+    fn any(&self) -> bool {
+        !self.pending.is_empty()
+    }
+
+    fn start(&mut self, panel: &mut Panel, host: &mut dyn Host, tab: Tab, widened: bool) {
+        if tab == Tab::Boxes {
+            panel.refresh(host.boxes());
+            return;
+        }
+        if let Some(receiver) = host.gather_async(tab, widened) {
+            panel.loading(tab);
+            self.pending.insert(tab, receiver);
+        } else {
+            panel.show(tab, host.gather(tab, widened));
+        }
+    }
+
+    fn collect(&mut self, panel: &mut Panel) {
+        let mut done = Vec::new();
+        for (tab, receiver) in &self.pending {
+            match receiver.try_recv() {
+                Ok(sheet) => done.push((*tab, Some(sheet))),
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => done.push((*tab, None)),
+            }
+        }
+        for (tab, sheet) in done {
+            self.pending.remove(&tab);
+            match sheet {
+                Some(sheet) => panel.show(tab, sheet),
+                None => panel.stop_loading(tab),
+            }
+        }
+    }
 }
 
 pub fn run(panel: &mut Panel, host: &mut dyn Host) -> Result<Pick, String> {
     let mut raw = Raw::enter()?;
+    let mut jobs = Jobs::default();
     panel.refresh(host.boxes());
+    let mut last_scan = Instant::now();
     loop {
+        jobs.collect(panel);
         let mut live = Live {
             panel: &mut *panel,
             host: &mut *host,
+            jobs: &mut jobs,
+            last_scan: &mut last_scan,
         };
         let action = drive(&mut raw, &mut live)?;
-        if let Some(pick) = perform(&mut raw, panel, host, action)? {
+        jobs.collect(panel);
+        if let Some(pick) = perform(&mut raw, panel, host, &mut jobs, action)? {
             return Ok(pick);
         }
     }
@@ -87,6 +143,8 @@ pub fn run(panel: &mut Panel, host: &mut dyn Host) -> Result<Pick, String> {
 struct Live<'a> {
     panel: &'a mut Panel,
     host: &'a mut dyn Host,
+    jobs: &'a mut Jobs,
+    last_scan: &'a mut Instant,
 }
 
 impl Screen for Live<'_> {
@@ -105,18 +163,26 @@ impl Screen for Live<'_> {
     }
 
     fn idle(&mut self) {
-        self.panel.refresh(self.host.boxes());
+        self.jobs.collect(self.panel);
+        if self.last_scan.elapsed() >= Duration::from_secs(1) {
+            self.panel.refresh(self.host.boxes());
+            *self.last_scan = Instant::now();
+        }
+    }
+
+    fn idle_after(&self) -> Duration {
+        if self.jobs.any() {
+            Duration::from_millis(25)
+        } else {
+            Duration::from_secs(1)
+        }
     }
 }
 
-/// A tab's rows, read again: the box list by a scan, the rest by the host.
-fn gather(panel: &mut Panel, host: &mut dyn Host, tab: Tab) {
-    match tab {
-        Tab::Boxes => panel.refresh(host.boxes()),
-        Tab::Roles | Tab::Store | Tab::Secrets | Tab::Ssh | Tab::Doctor => {
-            panel.show(tab, host.gather(tab, panel.widened()));
-        }
-    }
+/// A tab's rows, read again: boxes at once, the rest in the background
+/// where the host can.
+fn gather(panel: &mut Panel, host: &mut dyn Host, jobs: &mut Jobs, tab: Tab) {
+    jobs.start(panel, host, tab, panel.widened());
 }
 
 /// Does one thing the panel asked for, or says which way to leave. One
@@ -125,6 +191,7 @@ fn perform(
     raw: &mut Raw,
     panel: &mut Panel,
     host: &mut dyn Host,
+    jobs: &mut Jobs,
     action: Action,
 ) -> Result<Option<Pick>, String> {
     match action {
@@ -136,21 +203,21 @@ fn perform(
         Action::Quit => return Ok(Some(Pick::Quit)),
         Action::Ask(what) => {
             let next = panel.put(what);
-            return perform(raw, panel, host, next);
+            return perform(raw, panel, host, jobs, next);
         }
         Action::Goto(tab) => {
             let next = panel.goto(tab);
-            return perform(raw, panel, host, next);
+            return perform(raw, panel, host, jobs, next);
         }
         Action::Do(what) => {
             let outcome = host.act(&what);
             panel.refresh(host.boxes());
             if panel.tab() != Tab::Boxes {
-                gather(panel, host, panel.tab());
+                gather(panel, host, jobs, panel.tab());
             }
             panel.acted(&what, outcome);
         }
-        Action::Gather(tab) => gather(panel, host, tab),
+        Action::Gather(tab) => gather(panel, host, jobs, tab),
         Action::Read(text) => read(raw, text)?,
         Action::Show(name) => read(raw, host.recipe(&name).unwrap_or_else(|why| why))?,
         Action::Install => {
@@ -159,7 +226,7 @@ fn perform(
                 match host.install(&reference) {
                     Err(why) => asking.refuse(why),
                     Ok(()) => {
-                        gather(panel, host, Tab::Roles);
+                        gather(panel, host, jobs, Tab::Roles);
                         break;
                     }
                 }
@@ -172,7 +239,7 @@ fn perform(
             if let Some(value) = drive(raw, &mut Ask::secret_value(&name))? {
                 let what = Act::Keep(name, value);
                 let outcome = host.act(&what);
-                gather(panel, host, Tab::Secrets);
+                gather(panel, host, jobs, Tab::Secrets);
                 panel.acted(&what, outcome);
             }
         }
@@ -196,14 +263,14 @@ fn perform(
                 match host.add_ssh(&spec) {
                     Err(why) => asking.refuse(why),
                     Ok(()) => {
-                        gather(panel, host, Tab::Ssh);
+                        gather(panel, host, jobs, Tab::Ssh);
                         break;
                     }
                 }
             }
         }
         Action::TrustSsh(alias) => match trust_in_panel(raw, host, &alias)? {
-            Ok(true) => gather(panel, host, Tab::Ssh),
+            Ok(true) => gather(panel, host, jobs, Tab::Ssh),
             Ok(false) => {}
             Err(why) => read(raw, format!("cannot trust {alias}:\n\n{why}\n"))?,
         },
@@ -233,13 +300,13 @@ fn perform(
             let outcome = host.act(&what);
             panel.refresh(host.boxes());
             if panel.tab() == Tab::Ssh {
-                gather(panel, host, Tab::Ssh);
+                gather(panel, host, jobs, Tab::Ssh);
             }
             panel.acted(&what, outcome);
         }
         Action::Commands(entries) => {
             if let Some(at) = drive(raw, &mut Picker::commands(&entries))? {
-                return perform(raw, panel, host, entries[at].action.clone());
+                return perform(raw, panel, host, jobs, entries[at].action.clone());
             }
         }
     }
@@ -286,7 +353,7 @@ pub fn pause(text: &str) {
 fn drive<S: Screen>(raw: &mut Raw, screen: &mut S) -> Result<S::Done, String> {
     loop {
         let seen = raw.draw(&screen.view())?;
-        if !event::poll(Duration::from_secs(1)).map_err(|e| format!("cannot poll keys: {e}"))? {
+        if !event::poll(screen.idle_after()).map_err(|e| format!("cannot poll keys: {e}"))? {
             screen.idle();
             continue;
         }
@@ -447,6 +514,7 @@ fn level(level: Level) -> Style {
         Level::Info => tone(Tone::Good),
         Level::Refusal => tone(Tone::Bad),
         Level::Question => bold(),
+        Level::Busy => tone(Tone::Dim),
     }
 }
 

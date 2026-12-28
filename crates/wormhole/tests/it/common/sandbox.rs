@@ -209,8 +209,8 @@ impl Sandbox {
     }
 }
 
-/// Approves every `wormhole.toml` under `root` as it now reads, into the
-/// data home at `data`, which is not walked.
+/// Approves every `wormhole.toml` under `root`, and the files it names,
+/// as they now read, into the data home at `data`, which is not walked.
 pub fn approve_under(root: &Path, data: &Path) {
     let Ok(entries) = std::fs::read_dir(root) else {
         return;
@@ -231,6 +231,56 @@ pub fn approve_under(root: &Path, data: &Path) {
             let approval = paths::recipe_approval(data, &place, &text);
             std::fs::create_dir_all(approval.parent().expect("approvals dir")).expect("dir");
             std::fs::write(approval, path.display().to_string()).expect("approval");
+            let Ok(manifest) = manifest::parse(&text) else {
+                continue;
+            };
+            let dir = path.parent().expect("manifest directory");
+            let mut named: Vec<PathBuf> = Vec::new();
+            for relative in [
+                manifest.agent.instructions.as_deref(),
+                manifest.agent.preflight.as_deref(),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                named.push(dir.join(relative));
+            }
+            let mut rules_dir_approval = None;
+            if let Some(rules) = manifest.agent.rules.as_deref() {
+                let dir = dir.join(rules);
+                let mut entries: Vec<_> = std::fs::read_dir(&dir)
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                    .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
+                    .collect();
+                entries.sort_by_key(|entry| entry.file_name());
+                let mut listing = Vec::new();
+                for rule in &entries {
+                    listing.extend_from_slice(rule.file_name().as_encoded_bytes());
+                    listing.push(0);
+                    named.push(rule.path());
+                }
+                if let Ok(place) = dir.canonicalize() {
+                    rules_dir_approval = Some((place, listing));
+                }
+            }
+            let mut all = named
+                .into_iter()
+                .filter_map(|file| {
+                    let bytes = std::fs::read(&file).ok()?;
+                    let place = file.canonicalize().ok()?;
+                    Some((place, bytes))
+                })
+                .collect::<Vec<_>>();
+            if let Some(entry) = rules_dir_approval {
+                all.push(entry);
+            }
+            for (place, bytes) in all {
+                let approval = paths::file_approval(data, &place, &bytes);
+                std::fs::create_dir_all(approval.parent().expect("approvals dir")).expect("dir");
+                std::fs::write(approval, place.display().to_string()).expect("approval");
+            }
         }
     }
 }
