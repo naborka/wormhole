@@ -108,10 +108,14 @@ pub fn build_script(image: &Image) -> Option<String> {
 /// none, and a run after a stall keeps what the last one fetched.
 /// `--disable-sandbox`: the build box maps one uid, so pacman's downloader
 /// cannot switch to a user of its own, and the build box is the sandbox.
+/// `--disable-download-timeout`: a TLS gateway that scans files sends one
+/// byte, then holds the rest past pacman's 10 s stall limit. Connect timeout stays.
 fn install(packages: &[&str]) -> String {
     let cache = format!("{}/pacman", crate::mount_plan::BUILD_SCRATCH);
-    let flags =
-        format!("--noconfirm --needed --noprogressbar --disable-sandbox --cachedir {cache}");
+    let flags = format!(
+        "--noconfirm --needed --noprogressbar --disable-sandbox --disable-download-timeout \
+         --cachedir {cache}"
+    );
     let names: Vec<String> = packages
         .iter()
         .map(|name| crate::shell_quote(name))
@@ -121,14 +125,36 @@ fn install(packages: &[&str]) -> String {
         names.join(" ")
     );
     format!(
-        "mkdir -p {cache}\n{}tries=1\nuntil {pacman}; do\n\
+        "mkdir -p {cache}\n{}{}tries=1\nuntil {pacman}; do\n\
          \x20 [ \"$tries\" -lt 3 ] || exit 1\n\
          \x20 sleep $((tries * 5))\n\
          \x20 tries=$((tries + 1))\n\
-         \x20 {}done\n",
+         \x20 {}done\n{}",
+        trust_host_bundle(),
         say(&pacman),
         say("pacman failed; again, as the archive stalls now and then"),
+        forget_host_bundle(),
     )
+}
+
+/// pacman reads only the store its libcurl was built with, so a host bundle
+/// the build was given joins that store while pacman downloads.
+fn trust_host_bundle() -> String {
+    let (bundle, anchor) = (
+        crate::ca::CA_BUNDLE_IN_BUILD,
+        crate::ca::HOST_ANCHOR_IN_BUILD,
+    );
+    format!(
+        "if [ -e {bundle} ]; then\n  {}  cp {bundle} {anchor}\n  update-ca-trust extract\nfi\n",
+        say("pacman trusts the host CA bundle while it downloads")
+    )
+}
+
+/// The image keeps none of the host's roots: a run box gets them again
+/// from `host_ca` on every start.
+fn forget_host_bundle() -> String {
+    let anchor = crate::ca::HOST_ANCHOR_IN_BUILD;
+    format!("if [ -e {anchor} ]; then\n  rm {anchor}\n  update-ca-trust extract\nfi\n")
 }
 
 /// Said before it runs: a shell under `set -eu` dies without naming the command.
@@ -358,6 +384,10 @@ mod tests {
                 "the build box maps one uid: pacman downloads without a user of its own",
                 " --disable-sandbox ",
             ),
+            (
+                "a scanning TLS gateway holds a file past pacman's 10 s stall limit",
+                " --disable-download-timeout ",
+            ),
         ] {
             assert!(script.contains(shown_by), "{case}: {script}");
         }
@@ -416,5 +446,47 @@ mod tests {
         };
         let script = build_script(&image).expect("script");
         assert!(!script.contains("BEGIN CERTIFICATE"), "{script}");
+        assert!(
+            !script.contains(crate::ca::HOST_ANCHOR_IN_BUILD),
+            "{script}"
+        );
+    }
+
+    /// pacman's libcurl reads only the store it was built with, never the
+    /// variables that point the build's other clients at the host bundle.
+    #[test]
+    fn pacman_trusts_the_host_bundle_only_while_it_downloads() {
+        let image = Image {
+            packages: list(&["git"]),
+            build: list(&["true"]),
+            ..bare()
+        };
+        let script = build_script(&image).expect("script");
+        let (bundle, anchor) = (
+            crate::ca::CA_BUNDLE_IN_BUILD,
+            crate::ca::HOST_ANCHOR_IN_BUILD,
+        );
+        let given = script
+            .find(&format!("if [ -e {bundle} ]; then\n"))
+            .expect("only a bundle the build was given");
+        let joined = script
+            .find(&format!(
+                "  cp {bundle} {anchor}\n  update-ca-trust extract\n"
+            ))
+            .expect("joins the store");
+        let fetched = script.find("until pacman -Sy ").expect("fetch");
+        let left = script
+            .find(&format!("rm {anchor}\n  update-ca-trust extract\n"))
+            .expect("and leaves it");
+        let checked = script.find("BEGIN CERTIFICATE").expect("checked");
+        let built = script.find("\ntrue\n").expect("build");
+        assert!(
+            given < joined
+                && joined < fetched
+                && fetched < left
+                && left < checked
+                && checked < built,
+            "{script}"
+        );
     }
 }

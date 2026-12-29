@@ -92,6 +92,13 @@ Newest first, in plain words. Details are in the git history.
 
 ### Fixes
 
+- **An image builds behind a TLS gateway such as Cloudflare.** pacman
+  did not trust your machine's CA bundle, so every download failed with
+  "self-signed certificate". With `host_ca = true` it now does, only
+  while it downloads, and the image keeps none of it. pacman also no
+  longer gives up on a file the gateway holds back to scan.
+- **Every box has `/dev/fd`, `/dev/stdin`, `/dev/stdout` and
+  `/dev/stderr`.** Without them bash's `<(...)` failed.
 - **A box granted SSH through the panel has `SSH_AUTH_SOCK` in every
   new session.** The variable went only into the first process, not the
   baked environment `attach` reads; it is now recorded at start and

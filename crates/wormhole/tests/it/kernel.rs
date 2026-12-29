@@ -382,15 +382,29 @@ fn dev_holds_only_the_planned_nodes_and_they_work() {
 
     let listing = real.out(
         "echo x > /dev/null && head -c 4 /dev/urandom > /dev/null && \
-         ls /dev/pts > /dev/null && test -c /dev/ptmx && ls -a /dev",
+         ls /dev/pts > /dev/null && test -c /dev/ptmx && \
+         echo x | cat /dev/stdin > /dev/null && : > /dev/stdout && ls /dev/fd/ > /dev/null && \
+         ls -a /dev",
     );
 
     let seen: BTreeSet<&str> = listing.split_whitespace().collect();
     let expected: BTreeSet<&str> = [
-        ".", "..", "full", "null", "pts", "ptmx", "random", "shm", "tty", "urandom", "zero",
+        ".", "..", "fd", "full", "null", "pts", "ptmx", "random", "shm", "stderr", "stdin",
+        "stdout", "tty", "urandom", "zero",
     ]
     .into();
     assert_eq!(seen, expected);
+}
+
+#[test]
+fn a_build_box_reads_its_own_stdin_through_dev() {
+    let said = built_from(
+        &Sandbox::new(),
+        "build = [\"echo through-dev | cat /dev/stdin; ls /dev/fd/ > /dev/null && echo fd\"]\n",
+    );
+
+    assert!(said.contains("through-dev\n"), "{said}");
+    assert!(said.contains("fd\n"), "{said}");
 }
 
 #[test]

@@ -213,6 +213,15 @@ fn image_root(image: &Path, rw: bool) -> MountOp {
 /// `/var`: the package manager keeps its state, locks and caches there.
 const WRITABLE_OVER_READONLY: [&str; 2] = ["/etc", "/var"];
 
+/// What every init makes in `/dev`, and a tmpfs starts without. bash's
+/// `<(...)` opens `/dev/fd/N`.
+const DEVICE_LINKS: [(&str, &str); 4] = [
+    ("/dev/fd", "/proc/self/fd"),
+    ("/dev/stdin", "/proc/self/fd/0"),
+    ("/dev/stdout", "/proc/self/fd/1"),
+    ("/dev/stderr", "/proc/self/fd/2"),
+];
+
 fn device_ops() -> Vec<MountOp> {
     let mut ops = vec![MountOp::Tmpfs {
         target: PathBuf::from("/dev"),
@@ -221,6 +230,12 @@ fn device_ops() -> Vec<MountOp> {
     for device in DEVICES {
         ops.push(MountOp::Device {
             path: PathBuf::from(device),
+        });
+    }
+    for (link, to) in DEVICE_LINKS {
+        ops.push(MountOp::Symlink {
+            link: PathBuf::from(link),
+            to: PathBuf::from(to),
         });
     }
     ops
@@ -1088,7 +1103,9 @@ mod tests {
             .unwrap();
         for (index, op) in ops.iter().enumerate() {
             let inside = match op {
-                MountOp::Device { path } => Some(path.as_path()),
+                MountOp::Device { path } | MountOp::Symlink { link: path, .. } => {
+                    Some(path.as_path())
+                }
                 MountOp::Tmpfs { target, .. } | MountOp::DevPts { target } => {
                     Some(target.as_path())
                 }
@@ -1099,6 +1116,32 @@ mod tests {
                 && path.starts_with("/dev")
             {
                 assert!(dev < index, "{} planned before /dev", path.display());
+            }
+        }
+    }
+
+    /// bash's `<(...)` opens `/dev/fd/N`, and many tools read `/dev/stdin`.
+    #[test]
+    fn both_boxes_get_the_links_every_init_makes_in_dev() {
+        let boxes = [
+            ("run", plan(&[]).unwrap()),
+            ("build", build_ops(Path::new("/i"), &host_resolver(), &[])),
+        ];
+        for (name, ops) in boxes {
+            for (link, to) in [
+                ("/dev/fd", "/proc/self/fd"),
+                ("/dev/stdin", "/proc/self/fd/0"),
+                ("/dev/stdout", "/proc/self/fd/1"),
+                ("/dev/stderr", "/proc/self/fd/2"),
+            ] {
+                assert!(
+                    ops.iter().any(|op| matches!(
+                        op,
+                        MountOp::Symlink { link: l, to: t }
+                            if l == Path::new(link) && t == Path::new(to)
+                    )),
+                    "{name} box lacks {link}"
+                );
             }
         }
     }

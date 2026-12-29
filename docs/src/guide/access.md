@@ -131,6 +131,9 @@ In the build box the bundle sits at `/run/wormhole-ca.crt` instead.
 Installing `ca-certificates` writes the usual path during the build, and
 `/tmp` is where artifacts go. `/run` is wormhole's own memory folder, so
 the image does not keep your bundle.
+pacman reads neither that file nor the variables below, so the bundle
+joins the build's own trust store while pacman downloads, and leaves it
+before the recipe's `build` lines run.
 
 Most TLS clients ignore that file unless told about it:
 
