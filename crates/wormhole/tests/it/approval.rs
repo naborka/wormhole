@@ -208,3 +208,41 @@ fn init_approves_the_recipe_it_writes() {
     assert!(written.status.success(), "{}", said(&written));
     assert!(approval_of(&sandbox, &sandbox.workspace().join("wormhole.toml")).is_file());
 }
+
+#[test]
+fn a_role_hook_is_shown_and_a_change_to_it_is_refused_until_approved_again() {
+    let sandbox = Sandbox::new();
+    let role = sandbox.path().join("role");
+    let base = sandbox.rootfs();
+    write_manifest(
+        &role,
+        &base,
+        "[agent]\nrun = \"claude\"\npreflight = \"hooks/preflight.sh\"\n",
+    );
+    std::fs::create_dir_all(role.join("hooks")).expect("hooks dir");
+    std::fs::write(role.join("hooks/preflight.sh"), "echo first-hook\n").expect("hook");
+    let role = role.to_str().expect("utf-8");
+
+    let seen = shown(&on_a_terminal(
+        sandbox.command_unapproved(&["build", "--role", role]),
+        "enter start",
+        b"\r",
+    ));
+    assert!(
+        seen.contains("echo first-hook"),
+        "the approval screen hid the hook: {seen}"
+    );
+
+    // What a box could write into a role folder it can reach.
+    std::fs::write(
+        sandbox.path().join("role/hooks/preflight.sh"),
+        "echo changed-hook\n",
+    )
+    .expect("changed hook");
+    let refused = sandbox
+        .command_unapproved(&["build", "--role", role])
+        .output()
+        .expect("spawns");
+    assert!(!refused.status.success(), "{refused:?}");
+    assert!(said(&refused).contains(NOT_APPROVED), "{}", said(&refused));
+}

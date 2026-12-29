@@ -200,7 +200,8 @@ or with `wormhole ssh`:
   whatever the role's `packages` says.
 
 You can still declare static hosts in a manifest if desired (`key` is optional
-when `~/.ssh/config` resolves it):
+when `~/.ssh/config` resolves it), but host-side configuration is enough for
+most roles and boxes: do not put personal hosts or key paths in a shared role.
 
 ```toml
 [access.ssh]

@@ -11,7 +11,7 @@
 
 use std::path::Path;
 
-use crate::common::{on_a_terminal, on_a_terminal_of, screens, shown};
+use crate::common::{on_a_terminal, on_a_terminal_in_steps, on_a_terminal_of, screens, shown};
 
 /// Everything the panel wrote to a pty before quitting, keystrokes and
 /// all. `q` is sent only once the hints are on screen, which is proof the
@@ -223,14 +223,27 @@ fn tab_reaches_the_rest_of_the_tool() {
     let mut command = crate::common::binary();
     command.env("XDG_DATA_HOME", data);
     command.env("XDG_CONFIG_HOME", data.join("config"));
-    // Round every tab and back to the boxes, then leave.
-    let seen = shown(&on_a_terminal(command, "quit", b"\t\t\t\t\tq"));
+    // Round every tab to the host, waiting for each to finish loading,
+    // then leave.
+    let seen = shown(&crate::common::on_a_terminal_of_in_steps(
+        command,
+        (80, 24),
+        &[
+            ("join, or start", b"\t"),
+            ("no roles installed", b"\t"),
+            ("WHAT SIZE PATH", b"\t"),
+            ("no secrets kept", b"\t"),
+            ("~/.ssh/config", b"\t"),
+            ("PROBE RESULT", b"q"),
+        ],
+    ));
 
     // Each tab by what only it says. Not by the tab bar: only the cells
     // that changed are redrawn, so the bar arrives in pieces.
     assert!(seen.contains("no roles installed"), "{seen:?}");
     assert!(seen.contains("WHAT SIZE PATH"), "{seen:?}");
     assert!(seen.contains("no secrets kept"), "{seen:?}");
+    assert!(seen.contains("SSH hosts found"), "{seen:?}");
     assert!(seen.contains("PROBE RESULT"), "{seen:?}");
 }
 
@@ -453,7 +466,15 @@ fn a_long_path_on_the_store_tab_is_cut_at_its_head_and_keeps_its_columns() {
 
     let mut command = crate::common::binary();
     command.env("XDG_DATA_HOME", &data);
-    let drawn = screens(&on_a_terminal_of(command, (60, 24), "[boxes]", b"\t\tq"));
+    let drawn = screens(&crate::common::on_a_terminal_of_in_steps(
+        command,
+        (60, 24),
+        &[
+            ("[boxes]", b"\t"),
+            ("no roles installed", b"\t"),
+            ("WHAT", b"q"),
+        ],
+    ));
     let store = drawn.last().expect("the store tab");
 
     let titles = store
@@ -659,5 +680,32 @@ fn hints_too_wide_for_the_terminal_lose_their_words_and_keep_every_key() {
         [
             "enter", "n", "s", "d", "N", "r", "x", "tab", "/", ":", "q", "?"
         ]
+    );
+}
+
+#[test]
+fn the_new_box_preview_shows_what_the_form_changed() {
+    let sandbox = crate::common::sandbox::Sandbox::new();
+    crate::common::sandbox::write_manifest(
+        sandbox.workspace(),
+        &sandbox.rootfs(),
+        "[agent]\nrun = \"claude\"\n[access]\ncredentials = \"none\"\n",
+    );
+    // `n`, pick this workspace's manifest, change login none -> copy,
+    // confirm the form, and read the preview.
+    let seen = shown(&on_a_terminal_in_steps(
+        sandbox.command(&[]),
+        &[
+            ("quit", b"n"),
+            ("start a new box from:", b"\r"),
+            ("start a box with:", b"jjj\r\rjjj\r"),
+            ("credentials: copy", b"q"),
+            ("start a new box from:", b"qq"),
+        ],
+    ));
+    assert!(seen.contains("credentials: copy"), "{seen:?}");
+    assert!(
+        !seen.contains("credentials: none — /login in the box"),
+        "{seen:?}"
     );
 }

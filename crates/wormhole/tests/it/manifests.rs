@@ -131,3 +131,16 @@ fn every_recipe_this_repo_ships_lets_the_box_commit() {
         );
     }
 }
+
+#[test]
+fn shipped_roles_do_not_hardcode_host_ssh_grants() {
+    for path in shipped_manifests() {
+        let text = std::fs::read_to_string(&path).expect("manifest");
+        let parsed = manifest::parse(&text).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        assert!(
+            parsed.access.ssh.is_none(),
+            "{} names an SSH grant; configure hosts through the panel or wormhole ssh",
+            path.display()
+        );
+    }
+}

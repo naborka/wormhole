@@ -218,13 +218,18 @@ to restart the box. It never falls back to your whole environment.
 wormhole
 ```
 
-Five tabs, and `tab` moves between them:
+Six tabs, and `tab` moves between them:
 
 - **boxes:** every box, most recently used first
 - **roles:** what is installed, and whether each can start
 - **store:** what `wormhole gc` sees, and what can go
 - **secrets:** the names `ask` has kept, never the values
+- **ssh:** hosts from `~/.ssh/config` and `ssh.toml`, trust and defaults
 - **host:** the checks `wormhole doctor` runs
+
+The store, ssh and host tabs read the disk, spawn helper processes or
+probe the host in the background: the panel stays responsive, says
+`loading…` while it gathers, and `r` reloads ssh and host.
 
 On every tab, `?` lists the keys, `/` filters, and `:` lists every
 command for the row you are on, removal included (it still asks). `q`
@@ -282,7 +287,9 @@ split the way a shell splits it.
 folder, and `x` uninstalls it (the folder stays). A role pinned to a
 commit is installed only with `wormhole role add`, on purpose. On store,
 `u` adds what no box uses, and `x` removes what is proven, after asking.
-On secrets, `s` keeps one, masked, and `x` forgets one. On host, `r` runs
+On secrets, `s` keeps one, masked, and `x` forgets one. On ssh, `t`
+trusts a host key, `d` toggles whether every box may use it, `a` adds
+a custom host, `x` removes one, and `r` reloads. On host, `r` runs
 the checks again.
 
 Homes the panel cannot read are listed under `could not read:`. Reach

@@ -6,10 +6,12 @@
 //! manifest directory is the workspace, so neither may lead a read or a
 //! write anywhere else on the host.
 
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use wormhole_core::manifest;
 use wormhole_core::product::{self, Product};
+use wormhole_core::tui::PreviewFile;
 
 use crate::DEFAULT_INSTRUCTIONS;
 use crate::confined::Confined;
@@ -17,12 +19,138 @@ use crate::confined::Confined;
 const PUBLIC: u32 = 0o644;
 const PRIVATE: u32 = 0o600;
 
+/// The files a recipe supplies, read once. The approval screen shows
+/// these bytes and the box receives these bytes, never a second read.
+#[derive(Debug, Default)]
+pub(crate) struct SeededFiles {
+    pub(crate) instructions: Option<TextFile>,
+    pub(crate) preflight: Option<TextFile>,
+    pub(crate) rules: Vec<RuleFile>,
+    /// The rules folder and the names it held, so deleting a rule is a
+    /// change the approval still sees.
+    rules_dir: Option<(PathBuf, Vec<u8>)>,
+}
+
+#[derive(Debug)]
+pub(crate) struct TextFile {
+    /// Canonical path the bytes came from: what an approval names.
+    pub(crate) path: PathBuf,
+    /// The path as the manifest spells it.
+    pub(crate) shown: String,
+    pub(crate) text: String,
+}
+
+#[derive(Debug)]
+pub(crate) struct RuleFile {
+    pub(crate) path: PathBuf,
+    pub(crate) shown: String,
+    pub(crate) name: OsString,
+    pub(crate) bytes: Vec<u8>,
+}
+
+impl SeededFiles {
+    /// Reads every file the manifest names, confined beneath `dir`.
+    pub(crate) fn read(dir: &Path, manifest: &manifest::Manifest) -> Result<Self, String> {
+        let source = Confined::beneath(dir)?;
+        let instructions = manifest
+            .agent
+            .instructions
+            .as_deref()
+            .map(|path| text_file(dir, &source, "instructions", path))
+            .transpose()?;
+        let preflight = manifest
+            .agent
+            .preflight
+            .as_deref()
+            .map(|path| text_file(dir, &source, "preflight hook", path))
+            .transpose()?;
+        let mut rules = Vec::new();
+        let mut rules_dir_approval = None;
+        if let Some(rules_dir) = &manifest.agent.rules {
+            let entries = source.entries(rules_dir)?;
+            let mut listing = Vec::new();
+            for (name, is_file) in entries {
+                let file = Path::new(rules_dir).join(&name);
+                if !is_file {
+                    return Err(format!(
+                        "rules directory {rules_dir} holds {}, which is not a file",
+                        file.display()
+                    ));
+                }
+                listing.extend_from_slice(name.as_encoded_bytes());
+                listing.push(0);
+                let bytes = source.read(&file)?.unwrap_or_default();
+                rules.push(RuleFile {
+                    path: actual(dir, &file),
+                    shown: file.display().to_string(),
+                    name,
+                    bytes,
+                });
+            }
+            rules_dir_approval = Some((actual(dir, Path::new(rules_dir)), listing));
+        }
+        Ok(Self {
+            instructions,
+            preflight,
+            rules,
+            rules_dir: rules_dir_approval,
+        })
+    }
+
+    /// What the approval screen shows, in the order the manifest lists them.
+    pub(crate) fn preview_files(&self) -> Vec<PreviewFile> {
+        let mut files = Vec::new();
+        for file in [&self.preflight, &self.instructions].into_iter().flatten() {
+            files.push(PreviewFile {
+                path: file.shown.clone(),
+                content: file.text.clone(),
+            });
+        }
+        for rule in &self.rules {
+            files.push(PreviewFile {
+                path: rule.shown.clone(),
+                content: String::from_utf8_lossy(&rule.bytes).into_owned(),
+            });
+        }
+        files
+    }
+
+    /// `(file path, bytes)` every one of which the approval must cover.
+    pub(crate) fn approval_files(&self) -> Vec<(PathBuf, Vec<u8>)> {
+        let mut files = Vec::new();
+        for file in [&self.preflight, &self.instructions].into_iter().flatten() {
+            files.push((file.path.clone(), file.text.as_bytes().to_vec()));
+        }
+        for rule in &self.rules {
+            files.push((rule.path.clone(), rule.bytes.clone()));
+        }
+        if let Some((path, listing)) = &self.rules_dir {
+            files.push((path.clone(), listing.clone()));
+        }
+        files
+    }
+}
+
+fn text_file(dir: &Path, source: &Confined, what: &str, path: &str) -> Result<TextFile, String> {
+    let text = named(source, what, path)?;
+    Ok(TextFile {
+        path: actual(dir, Path::new(path)),
+        shown: path.to_owned(),
+        text,
+    })
+}
+
+/// The real file behind a relative path inside `dir`, never a link out.
+fn actual(dir: &Path, rel: &Path) -> PathBuf {
+    std::fs::canonicalize(dir.join(rel)).unwrap_or_else(|_| dir.join(rel))
+}
+
 pub(crate) struct Seeds<'a> {
     pub(crate) manifest: &'a manifest::Manifest,
     /// `None` for a box that runs none.
     pub(crate) product: Option<&'static Product>,
-    /// The manifest's own directory: what its relative paths name.
-    pub(crate) source: &'a Confined,
+    /// What the manifest names, read once before approval.
+    pub(crate) files: &'a SeededFiles,
     pub(crate) workspace: &'a Path,
     pub(crate) credentials: manifest::Credentials,
 }
@@ -49,11 +177,12 @@ fn instructions(home: &Confined, seeds: &Seeds<'_>) -> Result<(), String> {
         return Ok(());
     };
     let target = product.instructions;
-    let extra = match &seeds.manifest.agent.instructions {
-        Some(path) => Some(named(seeds.source, "instructions", path)?),
-        None => None,
-    };
-    let text = product::compose_instructions(DEFAULT_INSTRUCTIONS, extra.as_deref());
+    let extra = seeds
+        .files
+        .instructions
+        .as_ref()
+        .map(|file| file.text.as_str());
+    let text = product::compose_instructions(DEFAULT_INSTRUCTIONS, extra);
     home.write(product::INSTRUCTIONS_SEED, text.as_bytes(), PUBLIC)?;
     match product.pointer {
         product::Pointer::Import(line) => home.write(target, line.as_bytes(), PUBLIC),
@@ -62,11 +191,8 @@ fn instructions(home: &Confined, seeds: &Seeds<'_>) -> Result<(), String> {
 }
 
 fn preflight(home: &Confined, seeds: &Seeds<'_>) -> Result<(), String> {
-    match &seeds.manifest.agent.preflight {
-        Some(path) => {
-            let script = named(seeds.source, "preflight hook", path)?;
-            home.write(manifest::PREFLIGHT_SEED, script.as_bytes(), PUBLIC)
-        }
+    match &seeds.files.preflight {
+        Some(file) => home.write(manifest::PREFLIGHT_SEED, file.text.as_bytes(), PUBLIC),
         None => home.remove(manifest::PREFLIGHT_SEED),
     }
 }
@@ -74,19 +200,12 @@ fn preflight(home: &Confined, seeds: &Seeds<'_>) -> Result<(), String> {
 /// Flat on purpose: a rule is a file the instructions name by one path.
 fn rules(home: &Confined, seeds: &Seeds<'_>) -> Result<(), String> {
     home.remove(manifest::RULES_SEED)?;
-    let Some(path) = &seeds.manifest.agent.rules else {
-        return Ok(());
-    };
-    for (name, is_file) in seeds.source.entries(path)? {
-        let file = Path::new(path).join(&name);
-        if !is_file {
-            return Err(format!(
-                "rules directory {path} holds {}, which is not a file",
-                file.display()
-            ));
-        }
-        let rule = seeds.source.read(&file)?.unwrap_or_default();
-        home.write(Path::new(manifest::RULES_SEED).join(&name), &rule, PUBLIC)?;
+    for rule in &seeds.files.rules {
+        home.write(
+            Path::new(manifest::RULES_SEED).join(&rule.name),
+            &rule.bytes,
+            PUBLIC,
+        )?;
     }
     Ok(())
 }

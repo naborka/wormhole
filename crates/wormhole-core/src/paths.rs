@@ -125,14 +125,21 @@ pub fn checkout_dir(data_home: &Path, sha: &str) -> PathBuf {
     checkouts_dir(data_home).join(sha)
 }
 
-/// That a person read what a recipe on this machine grants and agreed
-/// to it: this text, in this file. A changed byte has no approval, and
-/// neither has the same text copied into a box's workspace.
-pub fn recipe_approval(data_home: &Path, manifest: &Path, text: &str) -> PathBuf {
-    let read = [manifest.as_os_str().as_encoded_bytes(), text.as_bytes()].join(&0);
+/// That a person read one file of a recipe and agreed to it: its bytes,
+/// at this path. A changed byte has no approval, and neither has the same
+/// bytes copied into another folder.
+pub fn file_approval(data_home: &Path, file: &Path, content: &[u8]) -> PathBuf {
+    let mut read = file.as_os_str().as_encoded_bytes().to_vec();
+    read.push(0);
+    read.extend_from_slice(content);
     data_home
         .join("wormhole/approved")
         .join(crate::sha256_hex(&read))
+}
+
+/// The manifest's own text, approved by its place and bytes.
+pub fn recipe_approval(data_home: &Path, manifest: &Path, text: &str) -> PathBuf {
+    file_approval(data_home, manifest, text.as_bytes())
 }
 
 /// Beside the checkout, never inside it: the checkout is the fetched repository byte for byte.

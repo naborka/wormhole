@@ -32,7 +32,7 @@ use crate::records::{kept_boxes, live_boxes, report_problems};
 use crate::secrets::{forget_secret, keep_secret, secret_cmd, try_read_secrets};
 use crate::start::init_cmd;
 use crate::store::{gc_cmd, store_items, sweep_store};
-use wormhole_core::{doctor, gc, help, home, paths, product, recipe, tui};
+use wormhole_core::{doctor, gc, help, home, paths, product, recipe, run, ssh, tui};
 
 const MANIFEST: &str = "wormhole.toml";
 
@@ -71,6 +71,16 @@ fn main() {
         tui();
     };
     let rest = &args[1..];
+    // `--help` before any `--` is the command's own help; after `--` it
+    // is an argument of the command run inside the box.
+    if !name.starts_with("__")
+        && rest
+            .iter()
+            .take_while(|arg| arg.as_str() != "--")
+            .any(|arg| arg == "--help" || arg == "-h")
+    {
+        help_cmd(&[name.to_owned()]);
+    }
     match name {
         "--help" | "-h" => help_cmd(rest),
         "--version" | "-V" => version_cmd(rest),
@@ -85,8 +95,15 @@ fn main() {
 }
 
 /// Asked for, so it goes to stdout and exits 0.
-fn help_cmd(_: &[String]) -> ! {
-    print!("{}", help::page());
+fn help_cmd(args: &[String]) -> ! {
+    match args {
+        [] => print!("{}", help::page()),
+        [name] => match help::command_page(name) {
+            Some(page) => print!("{page}"),
+            None => usage(&format!("no help for {name}")),
+        },
+        _ => usage(&help::usage("help")),
+    }
     std::process::exit(0);
 }
 
@@ -337,6 +354,26 @@ impl panel::Host for Machine {
     fn untrusted_ssh(&mut self, aliases: &[String]) -> Vec<String> {
         ssh_agent::untrusted_aliases(aliases)
     }
+
+    fn gather_async(
+        &mut self,
+        tab: tui::Tab,
+        widened: bool,
+    ) -> Option<std::sync::mpsc::Receiver<tui::Sheet>> {
+        // Walking the store, discovering SSH hosts and probing the host
+        // can each wait on the disk, child processes or systemd. The
+        // small tabs read a few files and stay on this thread.
+        if !matches!(tab, tui::Tab::Store | tui::Tab::Ssh | tui::Tab::Doctor) {
+            return None;
+        }
+        let data_home = self.data_home.clone();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut machine = Machine { data_home };
+            let _ = sender.send(panel::Host::gather(&mut machine, tab, widened));
+        });
+        Some(receiver)
+    }
 }
 
 /// The record behind a row the panel handed back, or nothing when the box
@@ -394,7 +431,12 @@ fn start_somewhere(data_home: &Path, id: &str) {
 /// with the recipe under it, and whether the answer was yes.
 fn widening(data_home: &Path, record: &home::Record, here: &Path) -> bool {
     let role = record.role_ref();
-    let resolved = match roles::try_resolve_manifest(role.as_deref()) {
+    let roles::Resolved {
+        manifest,
+        approval,
+        files,
+        ..
+    } = match roles::try_resolve_manifest(role.as_deref()) {
         Ok(resolved) => resolved,
         Err(why) => {
             say(&why);
@@ -404,8 +446,7 @@ fn widening(data_home: &Path, record: &home::Record, here: &Path) -> bool {
     // Reachable: a role edited to drop the product this box records
     // still lists and still has a home. One unstartable box must not take
     // the list of every other one with it.
-    let approval = resolved.approval;
-    let shown = match product::bound(resolved.manifest, record.agent.as_deref()) {
+    let shown = match product::bound(manifest, record.agent.as_deref()) {
         Ok(shown) => shown,
         Err(why) => {
             say(&why.to_string());
@@ -413,13 +454,24 @@ fn widening(data_home: &Path, record: &home::Record, here: &Path) -> bool {
         }
     };
     let image = paths::image_dir(data_home, &recipe::digest(&shown.image));
+    let store = ssh_agent::try_read_store().unwrap_or_else(|e| fail(&e));
+    let manifest_ssh = shown.access.ssh.as_ref();
+    let manifest_hosts = manifest_ssh.map_or(&[][..], |ssh| ssh.hosts.as_slice());
+    let ssh_hosts =
+        ssh::effective_hosts(record.ssh_hosts.as_deref(), &store.defaults, manifest_hosts);
     let text = tui::widening(&record.id, here)
         + "\n"
-        + &tui::preview(
-            &shown,
-            role.as_deref().unwrap_or(WORKSPACE_LABEL),
-            image.is_dir(),
-        );
+        + &roles::preview_text(&roles::PreviewInput {
+            manifest: &shown,
+            files: &files,
+            label: role.as_deref().unwrap_or(WORKSPACE_LABEL),
+            image_ready: image.is_dir(),
+            credentials: shown.access.credentials,
+            ssh_hosts: &ssh_hosts,
+            ssh_key: manifest_ssh.and_then(|ssh| ssh.key.as_deref()),
+            env_extra: &[],
+            command: None,
+        });
     if !panel::confirm(&text).unwrap_or_else(|e| fail(&e)) {
         return false;
     }
@@ -488,11 +540,6 @@ fn new_box_from_panel(data_home: &Path) {
         } else {
             None
         };
-        let approval = resolved.approval;
-        let shown = product::bound(resolved.manifest, run.as_deref())
-            .unwrap_or_else(|e| fail(&e.to_string()));
-        let digest = recipe::digest(&shown.image);
-        let image = paths::image_dir(data_home, &digest);
         // Everything a start can be told, before the screen that shows
         // what the box will see. `--new`, because the key is `n` for new:
         // an idle box is resumed with Enter on its own row, where you can
@@ -501,7 +548,72 @@ fn new_box_from_panel(data_home: &Path) {
         let Some(args) = panel::show(form).unwrap_or_else(|e| fail(&e)) else {
             continue;
         };
-        let text = wormhole_core::tui::preview(&shown, &labels[index], image.is_dir());
+        // The form may have changed the recipe, product, login, variables
+        // or command. The preview must come from the arguments that will
+        // actually run, never from the pick before the form.
+        let parsed = match run::parse_box_args(&args) {
+            Ok(parsed) => parsed,
+            Err(why) => {
+                say(&format!("{why}\n"));
+                continue;
+            }
+        };
+        let roles::Resolved {
+            manifest,
+            approval,
+            files,
+            ..
+        } = match roles::try_resolve_manifest(parsed.role.as_deref()) {
+            Ok(resolved) => resolved,
+            Err(why) => {
+                say(&format!("{why}\n"));
+                continue;
+            }
+        };
+        if parsed.run.is_none()
+            && let Some(names) = tui::pick_run(&manifest)
+        {
+            say(&format!("{}\n", product::need_run(names)));
+            continue;
+        }
+        let product = match product::bind(&manifest, parsed.run.as_deref()) {
+            Ok(product) => product,
+            Err(why) => {
+                say(&format!("{why}\n"));
+                continue;
+            }
+        };
+        let credentials = parsed.credentials.unwrap_or(manifest.access.credentials);
+        if let Some(product) = product
+            && let Some(refusal) = product.credentials_refusal(credentials)
+        {
+            say(&format!("{refusal}\n"));
+            continue;
+        }
+        let shown = match product::bound(manifest, parsed.run.as_deref()) {
+            Ok(shown) => shown,
+            Err(why) => {
+                say(&format!("{why}\n"));
+                continue;
+            }
+        };
+        let image = paths::image_dir(data_home, &recipe::digest(&shown.image));
+        let store = ssh_agent::try_read_store().unwrap_or_else(|e| fail(&e));
+        let manifest_ssh = shown.access.ssh.as_ref();
+        let manifest_hosts = manifest_ssh.map_or(&[][..], |ssh| ssh.hosts.as_slice());
+        let ssh_hosts = ssh::effective_hosts(None, &store.defaults, manifest_hosts);
+        let env_extra: Vec<String> = parsed.env.iter().map(|arg| arg.name.clone()).collect();
+        let text = roles::preview_text(&roles::PreviewInput {
+            manifest: &shown,
+            files: &files,
+            label: approval.label(),
+            image_ready: image.is_dir(),
+            credentials,
+            ssh_hosts: &ssh_hosts,
+            ssh_key: manifest_ssh.and_then(|ssh| ssh.key.as_deref()),
+            env_extra: &env_extra,
+            command: parsed.command.as_deref(),
+        });
         if panel::confirm(&text).unwrap_or_else(|e| fail(&e)) {
             // The preview just agreed to is the approval: the start it
             // leads to must not ask again.
