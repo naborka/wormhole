@@ -21,12 +21,21 @@ Run `wormhole box --role ./roles/go-triad` from this repository. Enter a
 personal OpenCode Go key at the masked `ANTHROPIC_AUTH_TOKEN` prompt. For
 DeepSeek, a workspace owner or admin selects **Global** once under **Settings
 › Privacy › Regions** in OpenCode Console. Wormhole configures Claude Code on
-every start. It points Claude Code at DeepSeek V4.1 Flash 1017 for every
-task, including subagents and background calls, and offers no other model.
-The provider retains requests and says it does not train on them.
+every start. It points Claude Code at DeepSeek V4.1 Flash for every task,
+including subagents and background calls, and offers no other model. OpenCode
+picks the release behind that name. Retention and training terms change: read
+the privacy page before you send private code.
 [OpenCode Go setup](https://opencode.ai/docs/console/harnesses/claude-code/#go)
 · [Region settings](https://opencode.ai/docs/console/go/#enable-restricted-models)
 · [Go privacy](https://opencode.ai/docs/console/go/#privacy)
+
+`ROLE.md` holds one method for any work, code or not: problem, requirements,
+decisions, whole, trial. Before it changes a file, the agent posts a short
+brief: the requirements as yes-or-no questions, and each decision with the
+approach it turned down. It goes on without waiting, so interrupt it when the
+brief is wrong. What only code needs is in `rules/code.md`. The hook adds one
+line, `rules/reminder.md`, beside every request, because the agent otherwise
+skips the brief on work it finds easy.
 
 ## Role and product
 

@@ -1,0 +1,1 @@
+Before changing any file: read what is here that bears on this, then post the brief. Before the report: trial the finished thing against each requirement and fix what fails. A fix whose result is already given needs neither.

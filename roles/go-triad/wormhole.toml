@@ -30,6 +30,7 @@ into = "/tmp/claude-code-linux-x64.tgz"
 [agent]
 run = "claude"
 instructions = "ROLE.md"
+rules = "rules"
 preflight = "hooks/preflight.sh"
 
 [access]

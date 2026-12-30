@@ -17,7 +17,11 @@ rm -f "$dir/agents/implement.md" "$dir/agents/scout.md"
 
 tmp=$(mktemp "$dir/settings.XXXXXX")
 trap 'rm -f -- "$tmp"' EXIT
-jq -es --arg model "$model" '
+# Claude skips the brief on work it finds easy; a line beside every request
+# does not let it.
+# shellcheck disable=SC2016
+reminder='cat "$HOME/rules/reminder.md"'
+jq -es --arg model "$model" --arg reminder "$reminder" '
     if length == 1 and (.[0] | type == "object") then .[0]
     else error("Claude settings must contain one JSON object") end
     | del(.modelPicker, .fallbackModel)
@@ -31,6 +35,8 @@ jq -es --arg model "$model" '
         ANTHROPIC_DEFAULT_HAIKU_MODEL: $model,
         CLAUDE_CODE_SUBAGENT_MODEL: $model
     }
+    | [{hooks: [{type: "command", command: $reminder}]}] as $ours
+    | .hooks.UserPromptSubmit |= ((. // []) - $ours + $ours)
 ' "$settings" >"$tmp"
 mv -- "$tmp" "$settings"
 trap - EXIT

@@ -173,6 +173,11 @@ Newest first, in plain words. Details are in the git history.
 
 ### Features
 
+- **`go-triad` has a method.** One path for any work, a program or a quiz:
+  find the problem, list requirements, compare approaches, fit the choices
+  together, try the result. The agent shows a short brief before it changes
+  a file. Rules only code needs are in their own file. Before, its
+  instructions only named the model.
 - **`go-triad` can open pull requests.** It installs `gh` and asks for
   `GITHUB_TOKEN`, as `alphaca` does; use a fine-grained token.
 - **Boxes run Arch Linux, as it stood on one day.** A recipe names a day

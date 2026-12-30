@@ -702,3 +702,47 @@ fn go_triad_uses_one_model_for_everything() {
     assert!(!claude.join("agents/implement.md").exists());
     assert!(!claude.join("agents/scout.md").exists());
 }
+
+#[test]
+fn go_triad_reminds_of_the_brief_once_and_keeps_other_hooks() {
+    let home = TempDir::new().expect("temp dir");
+    let claude = home.path().join(".claude");
+    fs::create_dir_all(&claude).expect("Claude home");
+    let settings_file = claude.join("settings.json");
+    let own = json!({"hooks": [{"type": "command", "command": "echo own"}]});
+    fs::write(
+        &settings_file,
+        json!({"hooks": {"UserPromptSubmit": [own]}}).to_string(),
+    )
+    .expect("existing settings");
+    let role = repo_root().join("roles/go-triad");
+    let manifest = fs::read_to_string(role.join("wormhole.toml")).expect("manifest");
+    let manifest = wormhole_core::manifest::parse(&manifest).expect("valid manifest");
+    let rules = role.join(manifest.agent.rules.expect("role names its rules"));
+    let seeded = home.path().join("rules");
+    fs::create_dir(&seeded).expect("rules in the home");
+    for rule in fs::read_dir(rules).expect("rules folder").flatten() {
+        fs::copy(rule.path(), seeded.join(rule.file_name())).expect("seeded rule");
+    }
+
+    for _ in 0..2 {
+        let output = go_hook(home.path(), Some("oc_sk_test_only"));
+        assert!(output.status.success(), "{}", stderr(&output));
+    }
+
+    let settings = fs::read_to_string(settings_file).expect("Claude settings");
+    let settings: Value = serde_json::from_str(&settings).expect("settings JSON");
+    let hooks = settings["hooks"]["UserPromptSubmit"]
+        .as_array()
+        .expect("hook list");
+    assert_eq!(hooks.len(), 2, "{hooks:?}");
+    assert_eq!(hooks[0], own);
+    let command = hooks[1]["hooks"][0]["command"].as_str().expect("command");
+    let reminder = Command::new("sh")
+        .args(["-c", command])
+        .env("HOME", home.path())
+        .output()
+        .expect("sh runs");
+    assert!(reminder.status.success(), "{}", stderr(&reminder));
+    assert!(String::from_utf8_lossy(&reminder.stdout).contains("brief"));
+}
